@@ -1,4 +1,18 @@
-/** Couleurs en 0xRRGGBB (sRGB). Un atlas de textures remplacera ceci au jalon modding. */
+/** Textures par face (noms complets `mod:nom`, déclarés dans le registre) ; une face sans texture utilise sa couleur. */
+export interface BlockTextures {
+  top?: string;
+  side?: string;
+  bottom?: string;
+}
+
+/** Index de tuile dans l'atlas, par face (0 = tuile blanche : la couleur de la face s'applique). */
+export interface BlockTiles {
+  top: number;
+  side: number;
+  bottom: number;
+}
+
+/** Couleurs en 0xRRGGBB (sRGB), utilisées pour les faces sans texture. */
 export interface BlockDef {
   /** Nom namespacé (`base:stone`) : seule identité stable entre machines et mods. */
   name: string;
@@ -7,8 +21,10 @@ export interface BlockDef {
   top: number;
   side: number;
   bottom: number;
+  textures?: BlockTextures;
 }
 
+export const WHITE_TEXTURE = "base:white";
 export const AIR = 0;
 const MAX_BLOCKS = 256; // les chunks stockent un id sur un octet
 
@@ -16,16 +32,49 @@ const MAX_BLOCKS = 256; // les chunks stockent un id sur un octet
 export class BlockRegistry {
   private defs: BlockDef[] = [];
   private ids = new Map<string, number>();
+  private tiles: BlockTiles[] = [];
+  /** Noms des textures, dans l'ordre des tuiles de l'atlas (0 = blanc). */
+  private textureList: string[] = [WHITE_TEXTURE];
+  private textureIndex = new Map<string, number>([[WHITE_TEXTURE, 0]]);
 
   constructor() {
     this.register({ name: "base:air", solid: false, transparent: true, top: 0, side: 0, bottom: 0 });
   }
 
+  /** Déclare une texture (à faire avant les blocs qui l'utilisent) ; renvoie son index de tuile. */
+  declareTexture(name: string): number {
+    if (this.textureIndex.has(name)) throw new Error(`Texture déjà déclarée : ${name}`);
+    const index = this.textureList.length;
+    this.textureList.push(name);
+    this.textureIndex.set(name, index);
+    return index;
+  }
+
+  get textureNames(): readonly string[] {
+    return this.textureList;
+  }
+
+  get textureCount(): number {
+    return this.textureList.length;
+  }
+
+  tilesOf(id: number): BlockTiles {
+    return this.tiles[id] ?? { top: 0, side: 0, bottom: 0 };
+  }
+
   register(def: BlockDef): number {
     if (this.ids.has(def.name)) throw new Error(`Bloc déjà enregistré : ${def.name}`);
+    const tile = (name: string | undefined): number => {
+      if (name === undefined) return 0;
+      const i = this.textureIndex.get(name);
+      if (i === undefined) throw new Error(`Texture inconnue « ${name} » pour le bloc ${def.name}`);
+      return i;
+    };
+    const tiles = { top: tile(def.textures?.top), side: tile(def.textures?.side), bottom: tile(def.textures?.bottom) };
     if (this.defs.length >= MAX_BLOCKS) throw new Error("Registre de blocs plein (256 max)");
     const id = this.defs.length;
     this.defs.push(def);
+    this.tiles.push(tiles);
     this.ids.set(def.name, id);
     return id;
   }
@@ -52,14 +101,19 @@ export class BlockRegistry {
   }
 }
 
+/** Textures PNG 16×16 du jeu de base (src/assets/textures/<nom>.png), dans l'ordre des tuiles. */
+export const BASE_TEXTURES = ["grass_top", "grass_side", "dirt", "stone", "sand", "wood_top", "wood_side"] as const;
+
 export function createDefaultRegistry(): BlockRegistry {
   const r = new BlockRegistry();
-  const solid = (name: string, top: number, side = top, bottom = side) =>
-    r.register({ name, solid: true, transparent: false, top, side, bottom });
-  solid("base:grass", 0x5aa83c, 0x7a6a45, 0x6b4f2f);
-  solid("base:dirt", 0x6b4f2f);
-  solid("base:stone", 0x7d7d80);
-  solid("base:sand", 0xdcc98a);
-  solid("base:wood", 0x8a6a3d, 0x6e5230, 0x8a6a3d);
+  for (const t of BASE_TEXTURES) r.declareTexture(`base:${t}`);
+  const solid = (name: string, top: number, side: number, bottom: number, textures: BlockTextures) =>
+    r.register({ name, solid: true, transparent: false, top, side, bottom, textures });
+  const tx = (top: string, side = top, bottom = side): BlockTextures => ({ top: `base:${top}`, side: `base:${side}`, bottom: `base:${bottom}` });
+  solid("base:grass", 0x5aa83c, 0x7a6a45, 0x6b4f2f, tx("grass_top", "grass_side", "dirt"));
+  solid("base:dirt", 0x6b4f2f, 0x6b4f2f, 0x6b4f2f, tx("dirt"));
+  solid("base:stone", 0x7d7d80, 0x7d7d80, 0x7d7d80, tx("stone"));
+  solid("base:sand", 0xdcc98a, 0xdcc98a, 0xdcc98a, tx("sand"));
+  solid("base:wood", 0x8a6a3d, 0x6e5230, 0x8a6a3d, tx("wood_top", "wood_side", "wood_top"));
   return r;
 }

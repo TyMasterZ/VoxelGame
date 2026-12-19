@@ -1,7 +1,7 @@
 // Mod exemple : montre l'API de script (voir src/modding/api.ts).
 export default function init(api) {
   // Un bloc déclaré par script (en plus de ceux de blocks.json).
-  api.registerBlock({ name: "or", top: "#e6c619", side: "#c9a60f" });
+  api.registerBlock({ name: "or", texture: "or", top: "#e6c619", side: "#c9a60f" });
 
   // Événement : compte les rubis cassés et l'affiche dans le HUD.
   let rubis = 0;

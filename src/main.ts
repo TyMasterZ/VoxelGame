@@ -5,6 +5,7 @@ import { createSandboxWorker } from "./modding/workerFactory";
 import { JoinRequest } from "./net/client";
 import { HostSession } from "./net/host";
 import { hostRoom, joinRoom } from "./net/peer";
+import { createAtlas } from "./render/atlas";
 import { SoloSession } from "./net/session";
 import { AutoSaver, IdbSaveStorage, MemorySaveStorage, type SaveStorage, applySave, sameMods } from "./save/save";
 import { modLog, runGame } from "./run";
@@ -20,11 +21,14 @@ const randomSeed = () => (Math.random() * 2 ** 31) | 0;
 const chosenSeed = () => (params.has("seed") ? Number(params.get("seed")) | 0 : randomSeed());
 
 /** Crée le monde : même registre (blocs des mods) et mêmes règles de génération chez tous les joueurs. */
-function createWorld(seed: number, active: ActiveMods) {
+async function createWorld(seed: number, active: ActiveMods) {
   const registry = createDefaultRegistry();
   active.registerBlocks(registry);
   const world = new World(registry, createGenerator(seed, registry, active.oreRules(registry)));
-  return { world, game: new Game(world) };
+  const atlas = createAtlas(registry, active.textureData());
+  const missing = await atlas.ready;
+  if (missing.length > 0) console.warn("[textures] images illisibles :", missing.join(", "));
+  return { world, game: new Game(world), atlas };
 }
 
 const noticesOf = (active: ActiveMods) => active.failures.map((f) => `Mod « ${f.id} » ignoré : ${f.error}`);
@@ -66,10 +70,10 @@ async function start(choice: MenuChoice): Promise<string | null> {
   if (choice.kind === "solo") {
     const active = await manager.prepare();
     const seed = chosenSeed();
-    const { world, game } = createWorld(seed, active);
+    const { world, game, atlas } = await createWorld(seed, active);
     await saves.clear().catch(() => {});
     const saver = new AutoSaver(world, game, seed, active.refs, saves, 10, saveError);
-    runGame({ world, game, session: new SoloSession(name), seed, active, notices: noticesOf(active), viewDistance: savedViewDistance(), saver });
+    runGame({ atlas, world, game, session: new SoloSession(name), seed, active, notices: noticesOf(active), viewDistance: savedViewDistance(), saver });
     void saver.flush();
     return null;
   }
@@ -78,13 +82,13 @@ async function start(choice: MenuChoice): Promise<string | null> {
     const save = await saves.load().catch(() => null);
     if (!save) return "Sauvegarde introuvable ou illisible";
     const active = await manager.prepare();
-    const { world, game } = createWorld(save.seed, active);
+    const { world, game, atlas } = await createWorld(save.seed, active);
     const { skipped } = applySave(world, game, save);
     const notices = noticesOf(active);
     if (!sameMods(save.mods, active.refs)) notices.push("Les mods actifs ne sont pas ceux de la sauvegarde : certains blocs peuvent manquer.");
     if (skipped > 0) notices.push(`${skipped} modification(s) ignorée(s) (bloc inconnu).`);
     const saver = new AutoSaver(world, game, save.seed, active.refs, saves, 10, saveError);
-    runGame({ world, game, session: new SoloSession(name), seed: save.seed, active, notices, viewDistance: savedViewDistance(), saver });
+    runGame({ atlas, world, game, session: new SoloSession(name), seed: save.seed, active, notices, viewDistance: savedViewDistance(), saver });
     return null;
   }
 
@@ -98,11 +102,11 @@ async function start(choice: MenuChoice): Promise<string | null> {
       throw e;
     }
     const seed = chosenSeed();
-    const { world, game } = createWorld(seed, active);
+    const { world, game, atlas } = await createWorld(seed, active);
     const session = new HostSession(game, seed, name, active.refs);
     room.onConnection((conn) => session.addConnection(conn));
     const hosted = room;
-    runGame({ world, game, session, seed, active, notices: noticesOf(active), viewDistance: savedViewDistance(), roomCode: hosted.code, cleanup: () => hosted.close() });
+    runGame({ atlas, world, game, session, seed, active, notices: noticesOf(active), viewDistance: savedViewDistance(), roomCode: hosted.code, cleanup: () => hosted.close() });
     return null;
   }
 
@@ -113,13 +117,13 @@ async function start(choice: MenuChoice): Promise<string | null> {
     const welcome = await request.ready;
     // L'hôte impose ses mods : on charge exactement cette liste ou on refuse avec la raison.
     active = await manager.prepare(welcome.mods);
-    const { world, game } = createWorld(welcome.seed, active);
+    const { world, game, atlas } = await createWorld(welcome.seed, active);
     const session = request.attach(game, welcome);
     session.onClosed(() => {
       sessionStorage.setItem(MSG_KEY, "La partie a été fermée par l'hôte");
       location.reload();
     });
-    runGame({ world, game, session, seed: welcome.seed, active, viewDistance: savedViewDistance(), cleanup: () => joined.peer.destroy() });
+    runGame({ atlas, world, game, session, seed: welcome.seed, active, viewDistance: savedViewDistance(), cleanup: () => joined.peer.destroy() });
     return null;
   } catch (e) {
     active?.dispose();

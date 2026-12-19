@@ -9,9 +9,10 @@ monmod/
   blocks.json     blocs (données)
   worldgen.json   minerais générés dans le terrain
   main.js         script optionnel (module ES)
+  textures/       images PNG 16×16 des blocs (facultatif)
 ```
 
-Seuls ces quatre fichiers sont lus ; chacun fait 256 Kio maximum.
+Seuls ces fichiers sont lus (le reste du dossier est ignoré) ; les fichiers texte font 256 Kio maximum.
 
 ## mod.json
 
@@ -38,9 +39,22 @@ Seuls ces quatre fichiers sont lus ; chacun fait 256 Kio maximum.
 ```
 
 - `name` : nom court ; le nom réel est `monmod:rubis` (utilisé partout : réseau, sauvegarde, minerais).
-- `top` obligatoire (`"#rrggbb"` ou entier) ; `side` et `bottom` valent `top` par défaut.
+- `top` : couleur (`"#rrggbb"` ou entier), obligatoire sauf si le bloc a une texture ; `side` et `bottom` valent `top` par défaut. La couleur sert aux faces sans texture.
+- `texture` : nom d'une texture appliquée à toutes les faces. `textures` : `{ "top": …, "side": …, "bottom": … }` pour les distinguer ; `side` vaut `top` par défaut, `bottom` vaut `side`. Un nom `rubis` désigne le fichier `textures/rubis.png` du mod.
 - `solid` (défaut `true`), `transparent` (défaut `false`).
-- 64 blocs maximum par mod, 255 au total dans le jeu. Les textures PNG ne sont pas encore gérées : les blocs ont des couleurs unies.
+- 64 blocs maximum par mod, 255 au total dans le jeu.
+
+## Textures
+
+```json
+{ "blocks": [ { "name": "rubis", "textures": { "top": "rubis_haut", "side": "rubis" } } ] }
+```
+
+- Fichiers `textures/<nom>.png`, `<nom>` en `a-z`, `0-9`, `_` (commence par une lettre).
+- **Exactement 16×16 pixels**, 16 Kio maximum, 64 textures par mod. Un autre format ou une autre taille fait refuser le mod avec un message.
+- Le jeu assemble toutes les textures (jeu de base et mods) dans un atlas ; l'affichage est net, sans lissage. Pour changer l'aspect d'un bloc, changez le PNG : le hash du mod change, donc les joueurs doivent tous avoir la même version.
+- Les blocs déclarés par script (`api.registerBlock`) acceptent les mêmes champs `texture` / `textures` ; une texture absente du dossier fait écarter le mod.
+- Le mod exemple montre `rubis.png` (données) et `or.png` (script).
 
 ## worldgen.json
 
@@ -54,7 +68,7 @@ Remplace de la pierre dans `[minY, maxY]` (0 à 63) avec la probabilité `chance
 
 ```js
 export default function init(api) {
-  api.registerBlock({ name: "or", top: "#e6c619" });          // pendant init uniquement
+  api.registerBlock({ name: "or", texture: "or", top: "#e6c619" });          // pendant init uniquement
   api.on("blockBroken", (e) => { /* e = { x, y, z, block } */ });
   api.addCommand("tour", async ({ player, args }) => { /* … */ }, "aide affichée par /help");
 }

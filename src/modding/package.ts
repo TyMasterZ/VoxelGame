@@ -5,6 +5,8 @@ import {
   MAX_DEPENDENCIES,
   MAX_FILE_BYTES,
   MAX_ORES_PER_MOD,
+  MAX_TEXTURES_PER_MOD,
+  MAX_TEXTURE_BYTES,
   MOD_ID_RE,
   type ModManifest,
   type ModRef,
@@ -12,6 +14,7 @@ import {
   SHORT_NAME_RE,
   VERSION_RE,
 } from "./api";
+import { TILE_SIZE } from "../world/atlasLayout";
 
 /** Fichiers lus dans un dossier de mod ; tout le reste (README, images…) est ignoré. */
 export const MOD_FILE_NAMES = ["mod.json", "blocks.json", "worldgen.json", "main.js"] as const;
@@ -20,6 +23,8 @@ export interface ModPackage {
   manifest: ModManifest;
   blocks: BlockSpec[];
   ores: OreSpec[];
+  /** Textures PNG du mod : nom court → contenu en base64. */
+  textures: Map<string, string>;
   /** Source du script (module ES), ou null pour un mod de données pur. */
   mainSource: string | null;
   /** Empreinte de contenu (égalité entre joueurs, non cryptographique). */
@@ -70,9 +75,30 @@ export function normalizeFiles(raw: ReadonlyMap<string, string>): Map<string, st
     const p = path.replace(/\\/g, "/");
     if (!p.startsWith(prefix)) continue;
     const rest = p.slice(prefix.length);
-    if ((MOD_FILE_NAMES as readonly string[]).includes(rest)) out.set(rest, text);
+    if ((MOD_FILE_NAMES as readonly string[]).includes(rest) || TEXTURE_PATH_RE.test(rest)) out.set(rest, text);
   }
   return out;
+}
+
+const TEXTURE_PATH_RE = /^textures\/([a-z][a-z0-9_]{0,31})\.png$/;
+
+/** Vérifie qu'un contenu base64 est bien un PNG de TILE_SIZE×TILE_SIZE (en-tête seulement : le navigateur décode le reste). */
+export function validatePng(base64: string, name: string): void {
+  let bytes: Uint8Array;
+  try {
+    bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+  } catch {
+    throw new Error(`textures/${name}.png : contenu base64 invalide`);
+  }
+  if (bytes.length > MAX_TEXTURE_BYTES) throw new Error(`textures/${name}.png dépasse ${MAX_TEXTURE_BYTES / 1024} Kio`);
+  const sig = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+  const ihdr = [0x49, 0x48, 0x44, 0x52];
+  if (bytes.length < 24 || sig.some((b, i) => bytes[i] !== b) || ihdr.some((b, i) => bytes[12 + i] !== b)) {
+    throw new Error(`textures/${name}.png n'est pas un fichier PNG`);
+  }
+  const u32 = (o: number) => ((bytes[o]! << 24) | (bytes[o + 1]! << 16) | (bytes[o + 2]! << 8) | bytes[o + 3]!) >>> 0;
+  const [w, h] = [u32(16), u32(20)];
+  if (w !== TILE_SIZE || h !== TILE_SIZE) throw new Error(`textures/${name}.png fait ${w}×${h} : ${TILE_SIZE}×${TILE_SIZE} exigé`);
 }
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -92,14 +118,45 @@ export function parseColor(v: unknown): number | null {
   return null;
 }
 
+/** `texture` (toutes les faces) et/ou `textures` {top, side, bottom} ; side retombe sur top, bottom sur side. */
+function parseBlockTextures(raw: Record<string, unknown>, where: string): BlockSpec["textures"] | undefined {
+  const name = (v: unknown, what: string): string => {
+    if (typeof v !== "string" || !SHORT_NAME_RE.test(v)) throw new Error(`${where} : nom de texture invalide pour "${what}"`);
+    return v;
+  };
+  const all = raw.texture === undefined ? undefined : name(raw.texture, "texture");
+  let top = all;
+  let side = all;
+  let bottom = all;
+  if (raw.textures !== undefined) {
+    if (!isObj(raw.textures)) throw new Error(`${where} : "textures" doit être un objet { top, side, bottom }`);
+    if (raw.textures.top !== undefined) top = name(raw.textures.top, "textures.top");
+    if (raw.textures.side !== undefined) side = name(raw.textures.side, "textures.side");
+    if (raw.textures.bottom !== undefined) bottom = name(raw.textures.bottom, "textures.bottom");
+  }
+  if (top === undefined && side === undefined && bottom === undefined) return undefined;
+  side ??= top;
+  bottom ??= side;
+  const out: NonNullable<BlockSpec["textures"]> = {};
+  if (top !== undefined) out.top = top;
+  if (side !== undefined) out.side = side;
+  if (bottom !== undefined) out.bottom = bottom;
+  return out;
+}
+
+/** Noms de textures qu'un bloc référence. */
+export const texturesUsedBy = (b: BlockSpec): string[] => (b.textures ? Object.values(b.textures).filter((t): t is string => t !== undefined) : []);
+
 /** Valide un bloc déclaré par un mod (JSON ou script). Lève une Error explicite. */
 export function parseBlockSpec(raw: unknown, where: string): BlockSpec {
   if (!isObj(raw)) throw new Error(`${where} : bloc invalide`);
   if (typeof raw.name !== "string" || !SHORT_NAME_RE.test(raw.name)) {
     throw new Error(`${where} : nom de bloc invalide (a-z, 0-9, _ ; commence par une lettre)`);
   }
-  const top = parseColor(raw.top);
-  if (top === null) throw new Error(`${where} : "${raw.name}" a besoin d'une couleur "top" (#rrggbb)`);
+  const textures = parseBlockTextures(raw, where);
+  // Sans couleur, un bloc texturé reste blanc là où la texture manque.
+  const top = raw.top === undefined && textures ? 0xffffff : parseColor(raw.top);
+  if (top === null) throw new Error(`${where} : "${raw.name}" a besoin d'une couleur "top" (#rrggbb) ou d'une texture`);
   const side = raw.side === undefined ? top : parseColor(raw.side);
   const bottom = raw.bottom === undefined ? (side ?? top) : parseColor(raw.bottom);
   if (side === null || bottom === null) throw new Error(`${where} : couleur invalide pour "${raw.name}"`);
@@ -113,6 +170,7 @@ export function parseBlockSpec(raw: unknown, where: string): BlockSpec {
     top,
     side,
     bottom,
+    ...(textures ? { textures } : {}),
   };
 }
 
@@ -182,6 +240,20 @@ export function parseModPackage(files: ReadonlyMap<string, string>): ParseResult
     const ores = oresText === undefined ? [] : parseOres(parseJson(oresText, "worldgen.json"));
     const mainSource = files.get("main.js") ?? null;
 
+    const textures = new Map<string, string>();
+    for (const [path, data] of files) {
+      const m = TEXTURE_PATH_RE.exec(path);
+      if (!m) continue;
+      validatePng(data, m[1]!);
+      textures.set(m[1]!, data);
+    }
+    if (textures.size > MAX_TEXTURES_PER_MOD) throw new Error(`${MAX_TEXTURES_PER_MOD} textures maximum par mod`);
+    for (const b of blocks) {
+      for (const t of texturesUsedBy(b)) {
+        if (!textures.has(t)) throw new Error(`blocks.json : le bloc "${b.name}" utilise la texture "${t}" absente de textures/${t}.png`);
+      }
+    }
+
     // Un minerai ne peut référencer que ses propres blocs ou un bloc d'une autre namespace.
     for (const o of ores) {
       if (!o.block.includes(":") && !blocks.some((b) => b.name === o.block)) {
@@ -197,7 +269,11 @@ export function parseModPackage(files: ReadonlyMap<string, string>): ParseResult
       stored[name] = text;
       material += `${name}\0${text}\0`;
     }
-    return { ok: true, pkg: { manifest, blocks, ores, mainSource, hash: contentHash(material), files: stored } };
+    for (const name of [...textures.keys()].sort()) {
+      stored[`textures/${name}.png`] = textures.get(name)!;
+      material += `textures/${name}.png\0${textures.get(name)}\0`;
+    }
+    return { ok: true, pkg: { manifest, blocks, ores, textures, mainSource, hash: contentHash(material), files: stored } };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : String(e) };
   }

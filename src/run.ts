@@ -7,6 +7,7 @@ import type { AutoSaver } from "./save/save";
 import { ModRuntime } from "./modding/runtime";
 import { bindModEvents, createModServices } from "./modding/services";
 import type { Session } from "./net/session";
+import type { Atlas } from "./render/atlas";
 import { Avatars } from "./render/avatars";
 import { ChunkRenderer } from "./render/chunkRenderer";
 import { createRenderer } from "./render/renderer";
@@ -33,6 +34,8 @@ export interface RunOptions {
   notices?: string[];
   /** Code de salle affiché (hôte). */
   roomCode?: string;
+  /** Atlas de textures du registre du monde. */
+  atlas?: Atlas;
   /** Rayon de chargement en chunks (réglé dans le menu). */
   viewDistance?: number;
   /** Sauvegarde automatique (solo). */
@@ -42,9 +45,9 @@ export interface RunOptions {
 }
 
 /** Démarre la boucle de jeu : entrées → simulation → réseau/mods → rendu. */
-export function runGame({ world, game, session, seed, active, notices = [], roomCode, cleanup, viewDistance = 7, saver }: RunOptions): void {
+export function runGame({ world, game, session, seed, active, notices = [], roomCode, cleanup, viewDistance = 7, saver, atlas }: RunOptions): void {
   const view = createRenderer(document.body);
-  const chunks = new ChunkRenderer(view.scene, world, { viewDistance, meshBudget: 4, meshBudgetMs: 6 });
+  const chunks = new ChunkRenderer(view.scene, world, { viewDistance, meshBudget: 4, meshBudgetMs: 6, atlas: atlas?.texture });
   const avatars = new Avatars(view.scene);
   const input = new Input(view.renderer.domElement);
   const hud = new Hud(document.body, game);
