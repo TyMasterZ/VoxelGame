@@ -5,6 +5,8 @@ import { buildCsp } from "./config/csp";
 
 export default defineConfig(({ mode }) => ({
   server: { host: true },
+  // Vitest et le serveur de dev ne doivent pas partager le cache d'optimisation : sinon les tests échouent (« reading 'config' »).
+  cacheDir: process.env.VITEST ? "node_modules/.vite-vitest" : "node_modules/.vite",
   plugins: [
     {
       // Diagnostic (dev uniquement) : la page envoie ses mesures de performance à /__perf, écrites dans sim/out/perf.log.
