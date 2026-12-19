@@ -4,6 +4,7 @@ import { ClientSession, JoinRequest, SILENCE_TIMEOUT_MS } from "../src/net/clien
 import { HostSession } from "../src/net/host";
 import { MAX_CHAT_LENGTH, MAX_PLAYERS, PROTOCOL_VERSION, cleanChat, parseClientMsg, parseHostMsg, sanitizeName } from "../src/net/protocol";
 import { RemotePlayer } from "../src/net/remotePlayers";
+import { AutoSaver, MemorySaveStorage, applySave } from "../src/save/save";
 import { CODE_LENGTH, generateCode, normalizeCode, peerIdFor } from "../src/net/roomCode";
 import { type Connection, memoryPair } from "../src/net/transport";
 import { AIR, createDefaultRegistry } from "../src/world/blocks";
@@ -448,6 +449,47 @@ describe("silence réseau", () => {
     vi.advanceTimersByTime(2000);
     a.session.tick(0.05);
     expect(closed).toBe(true);
+  });
+});
+
+describe("sauvegarde côté hôte", () => {
+  test("les modifications des clients et de l'hôte survivent à un redémarrage de l'hôte", async () => {
+    const host = makeHost("Hôte");
+    const storage = new MemorySaveStorage();
+    const saver = new AutoSaver(host.world, host.game, SEED, [], storage);
+    const alice = await join(host, "Alice");
+
+    const stone = host.registry.require("base:stone");
+    const y = groundY(host.world);
+    alice.world.setBlock(1, y + 1, 0, stone);
+    alice.game.onEdit?.(1, y + 1, 0, stone); // intention de la cliente, validée par l'hôte
+    expect(host.world.getBlock(1, y + 1, 0)).toBe(stone);
+    host.world.setBlock(-2, y + 1, 0, stone); // modification de l'hôte lui-même
+    host.game.player.setPosition(5.5, y + 3, 5.5);
+    await saver.flush();
+
+    // « redémarrage » : monde neuf, sauvegarde rejouée avant l'ouverture de la salle
+    host.session.dispose();
+    const save = await storage.load();
+    expect(save?.edits.length).toBe(2);
+    const reborn = makeHost("Hôte");
+    expect(applySave(reborn.world, reborn.game, save!)).toEqual({ skipped: 0 });
+    expect(reborn.game.player.x).toBe(5.5);
+
+    const bob = await join(reborn, "Bob");
+    expect(bob.welcome.edits.length).toBe(2);
+    expect(bob.world.getBlock(1, y + 1, 0)).toBe(stone);
+    expect(bob.world.getBlock(-2, y + 1, 0)).toBe(stone);
+    expect(bob.world.getBlock(3, y + 1, 0)).toBe(AIR); // une modification absente reste absente
+  });
+
+  test("une modification d'un client fait changer la révision du monde de l'hôte (déclenche la sauvegarde)", async () => {
+    const host = makeHost();
+    const alice = await join(host, "Alice");
+    const before = host.world.revision;
+    alice.world.setBlock(2, groundY(alice.world) + 1, 0, alice.registry.require("base:sand"));
+    alice.game.onEdit?.(2, groundY(alice.world) + 1, 0, alice.registry.require("base:sand"));
+    expect(host.world.revision).toBeGreaterThan(before);
   });
 });
 

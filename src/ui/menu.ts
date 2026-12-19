@@ -2,6 +2,7 @@ export type MenuChoice =
   | { kind: "solo"; name: string }
   | { kind: "continue"; name: string }
   | { kind: "host"; name: string }
+  | { kind: "continue-host"; name: string }
   | { kind: "join"; name: string; code: string };
 
 const NAME_KEY = "agaf.name";
@@ -18,13 +19,15 @@ export interface MenuOptions {
   onMods?: () => void;
   /** Description de la sauvegarde solo existante (ex. date), le cas échéant. */
   save?: string;
+  /** Idem pour la partie hébergée. */
+  hostSave?: string;
 }
 
 /**
  * Menu principal. `onChoose` démarre la partie et renvoie un message d'erreur (le menu
  * reste ouvert) ou null (le menu se ferme). La promesse se résout quand une partie démarre.
  */
-export function showMenu(onChoose: (choice: MenuChoice) => Promise<string | null>, message?: string, { onMods, save }: MenuOptions = {}): Promise<void> {
+export function showMenu(onChoose: (choice: MenuChoice) => Promise<string | null>, message?: string, { onMods, save, hostSave }: MenuOptions = {}): Promise<void> {
   return new Promise((resolve) => {
     const style = document.createElement("style");
     style.textContent = `
@@ -53,7 +56,8 @@ export function showMenu(onChoose: (choice: MenuChoice) => Promise<string | null
         <input id="m-name" maxlength="16" placeholder="Votre pseudo" autocomplete="off" />
         ${save ? `<button id="m-continue">Continuer la partie solo<br><small>${save}</small></button>` : ""}
         <button id="m-solo">${save ? "Nouvelle partie solo" : "Jouer en solo"}</button>
-        <button id="m-host">Héberger une partie</button>
+        ${hostSave ? `<button id="m-host-continue">Reprendre la partie hébergée<br><small>${hostSave}</small></button>` : ""}
+        <button id="m-host">${hostSave ? "Héberger une nouvelle partie" : "Héberger une partie"}</button>
         <button id="m-mods">Mods…</button>
         <div class="menu-row">
           <input id="m-code" maxlength="9" placeholder="Code de salle" autocomplete="off" />
@@ -112,7 +116,11 @@ export function showMenu(onChoose: (choice: MenuChoice) => Promise<string | null
       if (save && !confirm("Une partie solo est déjà sauvegardée : une nouvelle partie va la remplacer. Continuer ?")) return;
       void go((name) => ({ kind: "solo", name }));
     });
-    $("m-host").addEventListener("click", () => void go((name) => ({ kind: "host", name })));
+    root.querySelector("#m-host-continue")?.addEventListener("click", () => void go((name) => ({ kind: "continue-host", name })));
+    $("m-host").addEventListener("click", () => {
+      if (hostSave && !confirm("Une partie hébergée est déjà sauvegardée : une nouvelle partie va la remplacer. Continuer ?")) return;
+      void go((name) => ({ kind: "host", name }));
+    });
     $("m-join").addEventListener("click", () => void go((name) => ({ kind: "join", name, code: codeInput.value })));
     codeInput.addEventListener("keydown", (e) => {
       if (e.key === "Enter") $<HTMLButtonElement>("m-join").click();

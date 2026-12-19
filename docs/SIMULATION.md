@@ -17,7 +17,7 @@ player_b  172.30.2.10 (net_b) ─┘
 
 ```
 npm run sim:up     # build du jeu (mode sim) + images + conteneurs
-npm run sim:test   # scénarios (≈ 1 min, dont deux attentes de 20 s)
+npm run sim:test   # scénarios (≈ 1 min, dont une attente de 20 s)
 npm run sim:down
 ```
 
@@ -33,6 +33,7 @@ Latence et perte se règlent par `SIM_DELAY_MS` et `SIM_LOSS_PCT` avant `sim:up`
 7. Coupure réseau de B (`docker network disconnect`) → l'hôte le retire après 20 s de silence.
 8. Reconnexion de B : il rejoint à nouveau.
 9. L'hôte quitte : B est prévenu.
+10. L'hôte reprend sa partie sauvegardée (`?autostart=host-continue`) : un client qui la rejoint retrouve le bloc posé avant le départ.
 
 Le pilotage passe par `?autostart=host|join&code=…` et par `window.__agaf`, actifs uniquement dans un build `--mode sim` (`VITE_SIM=true`).
 
