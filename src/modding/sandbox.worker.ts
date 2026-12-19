@@ -8,8 +8,9 @@ const ctx = self as unknown as {
 };
 
 // Réduit la surface d'attaque : un mod n'a pas à parler au réseau ni à écrire sur le disque.
-// Ce n'est PAS une frontière de sécurité complète (ex. import() d'une URL distante reste
-// possible sans en-tête CSP) : n'activer que des mods de confiance.
+// `import()` distant, eval et new Function sont bloqués par la CSP du build (config/csp.ts), que ce
+// Worker (créé depuis un blob : voir workerFactory.ts) hérite de la page. Ce n'est PAS une frontière
+// de sécurité complète : n'activer que des mods de confiance.
 const BLOCKED = [
   "fetch", "XMLHttpRequest", "WebSocket", "WebSocketStream", "EventSource", "WebTransport",
   "importScripts", "indexedDB", "caches", "BroadcastChannel", "SharedWorker", "Worker", "RTCPeerConnection",
