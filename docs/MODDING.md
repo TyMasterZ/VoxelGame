@@ -1,6 +1,6 @@
 # Créer un mod
 
-Un mod est un **dossier** que l'on importe depuis `Menu → Mods… → Importer un dossier de mod…`.
+Un mod est un **dossier**, ou une archive **zip** de ce dossier, que l'on importe depuis `Menu → Mods…` (`Importer un dossier de mod…` ou `Importer un zip…`).
 Le mod exemple (`mods/example/`) est installable d'un clic depuis le même écran.
 
 ```
@@ -13,6 +13,12 @@ monmod/
 ```
 
 Seuls ces fichiers sont lus (le reste du dossier est ignoré) ; les fichiers texte font 256 Kio maximum.
+
+### Archive zip
+
+- Le zip peut contenir un dossier racine (`monmod/mod.json`) ou non (`mod.json` à la racine) ; les dossiers `__MACOSX/` sont ignorés.
+- 4 Mio maximum, entrées stockées ou compressées (deflate). Refusés avec un message : chiffrement, ZIP64, archive en plusieurs parties, fichier en double, somme de contrôle fausse, fichier plus gros que sa limite une fois décompressé.
+- Importer un zip ou le dossier correspondant donne exactement le même mod (même hash), donc les deux se mélangent en multijoueur.
 
 ## mod.json
 
