@@ -1,4 +1,4 @@
-import SandboxWorker from "./sandbox.worker?worker";
+import SandboxWorker from "./sandbox.worker?worker&inline";
 import type { WorkerLike } from "./scripted";
 
 /** Crée le Worker d'un mod scripté (spécifique au navigateur : absent des tests). */

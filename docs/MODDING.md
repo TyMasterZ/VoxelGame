@@ -96,7 +96,13 @@ export default function init(api) {
 Limites appliquées par le jeu : 10 000 `setBlock`/s, 20 `say`/s, 8 lignes de HUD de 200 caractères, `init` en 5 s, commande en 5 s. Un script qui lève 20 erreurs est désactivé ; une erreur dans un script n'arrête jamais le jeu.
 
 Pas d'accès au DOM, au réseau (`fetch`, `WebSocket`…), au stockage ni à `three.js` : le script tourne dans un Web Worker dont ces API sont retirées.
-**Ce n'est pas une frontière de sécurité complète** (par exemple `import()` d'une URL distante n'est pas bloqué) : n'activez que des mods de confiance. Un mod à script n'est jamais activé sans confirmation.
+### Sécurité
+
+- Dans un **build** du jeu (`npm run build`), une politique CSP est posée sur la page (`config/csp.ts`) et héritée par le Worker du mod, créé depuis un blob. Un script ne peut donc pas charger de code distant (`import("https://…")`), ni utiliser `eval` ou `new Function`, ni contacter un autre serveur que celui de signalisation PeerJS (le `connect-src` est limité à ce serveur). Un mod ne peut ainsi pas révéler l'adresse IP d'un joueur ni envoyer de données à l'extérieur par ce moyen. Si vous hébergez le jeu, reproduisez cette politique en en-tête HTTP `Content-Security-Policy` (la balise `<meta>` suffit pour la page, pas pour un autre mode d'hébergement).
+- Le **serveur de développement** (`npm run dev`) n'applique pas cette politique : testez les mods non fiables sur un build.
+- Un mod peut toujours charger du code depuis un blob local, et fait ce que l'API lui permet (blocs, chat, HUD) à pleine vitesse jusqu'aux limites ci-dessus.
+
+**Ce n'est pas une frontière de sécurité complète** : n'activez que des mods de confiance. Un mod à script n'est jamais activé sans confirmation.
 
 ## Multijoueur
 
