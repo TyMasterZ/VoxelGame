@@ -1,0 +1,164 @@
+import type { Game } from "../game";
+import {
+  type HostMsg,
+  PROTOCOL_VERSION,
+  type ClientMsg,
+  type WelcomeMsg,
+  parseHostMsg,
+} from "./protocol";
+import { RemotePlayer } from "./remotePlayers";
+import type { Session } from "./session";
+import type { Connection } from "./transport";
+
+const HANDSHAKE_TIMEOUT_MS = 10_000;
+const SEND_INTERVAL = 0.05;
+
+/**
+ * Première étape côté client : `hello` → `welcome`. Le monde n'existe pas encore (il
+ * dépend de la seed reçue) ; les messages arrivés après le welcome sont mis en file
+ * jusqu'à `attach`.
+ */
+export class JoinRequest {
+  readonly ready: Promise<WelcomeMsg>;
+  private queue: HostMsg[] = [];
+  private welcomed = false;
+  private closed = false;
+
+  constructor(
+    private conn: Connection,
+    private name: string,
+    timeoutMs = HANDSHAKE_TIMEOUT_MS,
+  ) {
+    this.ready = new Promise<WelcomeMsg>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        reject(new Error("Délai dépassé : l'hôte ne répond pas"));
+        conn.close();
+      }, timeoutMs);
+      const fail = (reason: string) => {
+        clearTimeout(timer);
+        reject(new Error(reason));
+        conn.close();
+      };
+      conn.onMessage((raw) => {
+        const msg = parseHostMsg(raw);
+        if (!msg) return;
+        if (this.welcomed) {
+          this.queue.push(msg);
+        } else if (msg.t === "reject") {
+          fail(msg.reason);
+        } else if (msg.t === "welcome") {
+          if (msg.v !== PROTOCOL_VERSION) return fail("Version du protocole incompatible");
+          this.welcomed = true;
+          clearTimeout(timer);
+          resolve(msg);
+        }
+      });
+      conn.onClose(() => {
+        this.closed = true;
+        if (!this.welcomed) fail("Connexion fermée par l'hôte");
+      });
+    });
+    conn.send({ t: "hello", v: PROTOCOL_VERSION, name } satisfies ClientMsg);
+  }
+
+  /** À appeler une fois le monde créé à partir de `welcome.seed`. */
+  attach(game: Game, welcome: WelcomeMsg): ClientSession {
+    return new ClientSession(this.conn, game, welcome, this.name, this.queue, this.closed);
+  }
+}
+
+export class ClientSession implements Session {
+  readonly mode = "client" as const;
+  readonly localId: number;
+  readonly remotes = new Map<number, RemotePlayer>();
+  private sinceSend = 0;
+  private closeListeners: (() => void)[] = [];
+  private closed = false;
+  /** Modifications du journal de l'hôte dont le bloc est inconnu localement (mod manquant). */
+  skippedEdits = 0;
+
+  constructor(
+    private conn: Connection,
+    private game: Game,
+    welcome: WelcomeMsg,
+    readonly localName: string,
+    queued: HostMsg[],
+    alreadyClosed: boolean,
+  ) {
+    this.localId = welcome.id;
+    for (const [x, y, z, name] of welcome.edits) if (!this.applyBlock(x, y, z, name)) this.skippedEdits++;
+    for (const p of welcome.players) {
+      if (p.id !== this.localId) this.remotes.set(p.id, new RemotePlayer(p.id, p.name, p.state));
+    }
+
+    conn.onMessage((raw) => {
+      const msg = parseHostMsg(raw);
+      if (msg) this.handle(msg);
+    });
+    conn.onClose(() => this.markClosed());
+    for (const m of queued) this.handle(m);
+    if (alreadyClosed) this.markClosed();
+    this.sendState();
+  }
+
+  onClosed(fn: () => void): void {
+    if (this.closed) fn();
+    else this.closeListeners.push(fn);
+  }
+
+  onLocalEdit(x: number, y: number, z: number, blockId: number): void {
+    this.conn.send({ t: "setBlock", x, y, z, b: this.game.world.registry.get(blockId).name } satisfies ClientMsg);
+  }
+
+  tick(dt: number): void {
+    for (const r of this.remotes.values()) r.smooth(dt);
+    this.sinceSend += dt;
+    if (this.sinceSend >= SEND_INTERVAL) {
+      this.sinceSend = 0;
+      this.sendState();
+    }
+  }
+
+  dispose(): void {
+    this.conn.close();
+  }
+
+  private sendState(): void {
+    const p = this.game.player;
+    this.conn.send({ t: "state", s: { x: p.x, y: p.y, z: p.z, yaw: p.yaw, pitch: p.pitch } } satisfies ClientMsg);
+  }
+
+  private markClosed(): void {
+    if (this.closed) return;
+    this.closed = true;
+    for (const fn of this.closeListeners) fn();
+  }
+
+  private applyBlock(x: number, y: number, z: number, name: string): boolean {
+    const id = this.game.world.registry.idOf(name);
+    if (id === undefined) return false;
+    this.game.world.setBlock(x, y, z, id);
+    return true;
+  }
+
+  private handle(msg: HostMsg): void {
+    switch (msg.t) {
+      case "setBlock":
+        this.applyBlock(msg.x, msg.y, msg.z, msg.b);
+        break;
+      case "states":
+        for (const [id, x, y, z, yaw, pitch] of msg.s) {
+          if (id !== this.localId) this.remotes.get(id)?.setTarget({ x, y, z, yaw, pitch });
+        }
+        break;
+      case "join":
+        if (msg.p.id !== this.localId) this.remotes.set(msg.p.id, new RemotePlayer(msg.p.id, msg.p.name, msg.p.state));
+        break;
+      case "leave":
+        this.remotes.delete(msg.id);
+        break;
+      default:
+        break; // welcome / reject hors handshake : ignorés
+    }
+  }
+}

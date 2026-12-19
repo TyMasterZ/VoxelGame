@@ -13,6 +13,8 @@ export class Game {
   readonly hotbar: number[] = [];
   selected = 0;
   target: RayHit | null = null;
+  /** Appelé après chaque modification faite par le joueur local (pour le réseau). */
+  onEdit?: (x: number, y: number, z: number, blockId: number) => void;
 
   constructor(
     readonly world: World,
@@ -58,7 +60,9 @@ export class Game {
   breakTarget(): boolean {
     const t = this.target;
     if (!t) return false;
-    return this.world.setBlock(t.x, t.y, t.z, AIR);
+    const changed = this.world.setBlock(t.x, t.y, t.z, AIR);
+    if (changed) this.onEdit?.(t.x, t.y, t.z, AIR);
+    return changed;
   }
 
   placeTarget(): boolean {
@@ -71,6 +75,8 @@ export class Game {
     const z = t.z + t.nz;
     if (this.world.registry.get(this.world.getBlock(x, y, z)).solid) return false;
     if (this.player.intersectsBlock(x, y, z)) return false;
-    return this.world.setBlock(x, y, z, id);
+    const changed = this.world.setBlock(x, y, z, id);
+    if (changed) this.onEdit?.(x, y, z, id);
+    return changed;
   }
 }

@@ -7,6 +7,8 @@ export class Hud {
   private slots: HTMLElement[] = [];
   private prompt: HTMLElement;
   private shown = -1;
+  private info: HTMLElement;
+  private infoText = "";
 
   constructor(
     parent: HTMLElement,
@@ -23,6 +25,8 @@ export class Hud {
       .hud-slot.sel { border-color: #fff; }
       .hud-slot i { position: absolute; inset: 6px; display: block; }
       .hud-slot b { position: absolute; left: 3px; top: 1px; font: 11px monospace; color: #fff; }
+      .hud-info { position: fixed; left: 10px; top: 10px; color: #fff; font: 14px sans-serif; background: rgba(0,0,0,.45); padding: 6px 10px; border-radius: 6px; white-space: pre; user-select: none; }
+      .hud-info.click { cursor: pointer; }
       .hud-prompt { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 8px;
         background: rgba(0,0,0,.45); color: #fff; font: 20px sans-serif; text-align: center; pointer-events: none; }
       .hud-prompt small { font-size: 14px; opacity: .8; }
@@ -46,11 +50,26 @@ export class Hud {
     });
     parent.appendChild(bar);
 
+    this.info = document.createElement("div");
+    this.info.className = "hud-info";
+    this.info.style.display = "none";
+    parent.appendChild(this.info);
+
     this.prompt = document.createElement("div");
     this.prompt.className = "hud-prompt";
     this.prompt.innerHTML =
       "Cliquer pour jouer<small>ZQSD / WASD : se déplacer · Espace : sauter · Maj : courir<br>Clic gauche : casser · Clic droit : poser · 1-9 / molette : bloc · Échap : pause</small>";
     parent.appendChild(this.prompt);
+  }
+
+  /** Texte d'information en haut à gauche (code de salle, joueurs). Vide = masqué. */
+  setInfo(text: string, onClick?: () => void): void {
+    if (text === this.infoText) return;
+    this.infoText = text;
+    this.info.textContent = text;
+    this.info.style.display = text ? "block" : "none";
+    this.info.classList.toggle("click", !!onClick);
+    this.info.onclick = onClick ?? null;
   }
 
   setLocked(locked: boolean): void {

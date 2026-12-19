@@ -1,66 +1,64 @@
-import * as THREE from "three";
 import { Game } from "./game";
-import { Input } from "./core/input";
-import { startLoop } from "./core/loop";
-import { ChunkRenderer } from "./render/chunkRenderer";
-import { createRenderer } from "./render/renderer";
-import { Hud } from "./ui/hud";
+import { JoinRequest } from "./net/client";
+import { HostSession } from "./net/host";
+import { hostRoom, joinRoom } from "./net/peer";
+import { SoloSession } from "./net/session";
+import { runGame } from "./run";
+import { type MenuChoice, showMenu } from "./ui/menu";
 import { createDefaultRegistry } from "./world/blocks";
 import { World } from "./world/world";
 import { createGenerator } from "./world/worldgen";
 
+const MSG_KEY = "agaf.msg";
 const params = new URLSearchParams(location.search);
-const seed = Number(params.get("seed") ?? 1337) | 0;
-const MOUSE_SENSITIVITY = 0.0022;
+const randomSeed = () => (Math.random() * 2 ** 31) | 0;
+const chosenSeed = () => (params.has("seed") ? Number(params.get("seed")) | 0 : randomSeed());
 
-const registry = createDefaultRegistry();
-const world = new World(registry, createGenerator(seed, registry));
-const game = new Game(world);
-const view = createRenderer(document.body);
-const chunks = new ChunkRenderer(view.scene, world, { viewDistance: 7, meshBudget: 2 });
-const input = new Input(view.renderer.domElement);
-const hud = new Hud(document.body, game);
-input.onLockChange((locked) => hud.setLocked(locked));
+function createWorld(seed: number) {
+  const registry = createDefaultRegistry();
+  const world = new World(registry, createGenerator(seed, registry));
+  return { world, game: new Game(world) };
+}
 
-view.camera.rotation.order = "YXZ";
+/** Démarre la partie choisie ; renvoie un message d'erreur pour rester dans le menu. */
+async function start(choice: MenuChoice): Promise<string | null> {
+  const name = choice.name || "Joueur";
 
-// Contour du bloc visé.
-const outline = new THREE.LineSegments(
-  new THREE.EdgesGeometry(new THREE.BoxGeometry(1.004, 1.004, 1.004)),
-  new THREE.LineBasicMaterial({ color: 0x000000 }),
-);
-outline.visible = false;
-view.scene.add(outline);
-
-startLoop((dt) => {
-  const { dx, dy } = input.consumeLook();
-  game.player.look(-dx * MOUSE_SENSITIVITY, -dy * MOUSE_SENSITIVITY);
-
-  const slot = input.consumeSlotKey();
-  if (slot !== null) game.select(slot);
-  const wheel = input.consumeWheel();
-  if (wheel !== 0) game.select(game.selected + wheel);
-
-  game.update(dt, input.move());
-  for (const click of input.consumeClicks()) {
-    if (click === "break") game.breakTarget();
-    else game.placeTarget();
-    game.updateTarget();
+  if (choice.kind === "solo") {
+    const seed = chosenSeed();
+    const { world, game } = createWorld(seed);
+    runGame({ world, game, session: new SoloSession(name), seed });
+    return null;
   }
 
-  const p = game.player;
-  const [ex, ey, ez] = p.eye();
-  view.camera.position.set(ex, ey, ez);
-  view.camera.rotation.set(p.pitch, p.yaw, 0);
+  if (choice.kind === "host") {
+    const room = await hostRoom();
+    const seed = chosenSeed();
+    const { world, game } = createWorld(seed);
+    const session = new HostSession(game, seed, name);
+    room.onConnection((conn) => session.addConnection(conn));
+    runGame({ world, game, session, seed, roomCode: room.code, cleanup: () => room.close() });
+    return null;
+  }
 
-  const t = game.target;
-  outline.visible = t !== null;
-  if (t) outline.position.set(t.x + 0.5, t.y + 0.5, t.z + 0.5);
+  const joined = await joinRoom(choice.code);
+  try {
+    const request = new JoinRequest(joined.conn, name);
+    const welcome = await request.ready;
+    const { world, game } = createWorld(welcome.seed);
+    const session = request.attach(game, welcome);
+    session.onClosed(() => {
+      sessionStorage.setItem(MSG_KEY, "La partie a été fermée par l'hôte");
+      location.reload();
+    });
+    runGame({ world, game, session, seed: welcome.seed, cleanup: () => joined.peer.destroy() });
+    return null;
+  } catch (e) {
+    joined.peer.destroy();
+    return e instanceof Error ? e.message : String(e);
+  }
+}
 
-  chunks.update(ex, ez);
-  hud.update();
-  view.render();
-});
-
-// Hook de debug (dev uniquement) : pilotage depuis les tests navigateur.
-if (import.meta.env.DEV) (window as unknown as { __agaf: unknown }).__agaf = { world, chunks, game, seed };
+const notice = sessionStorage.getItem(MSG_KEY) ?? undefined;
+sessionStorage.removeItem(MSG_KEY);
+void showMenu(start, notice);
