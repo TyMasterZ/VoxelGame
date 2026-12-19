@@ -1,0 +1,65 @@
+import type { Game } from "../game";
+
+const css = (n: number) => "#" + n.toString(16).padStart(6, "0");
+
+/** Réticule, hotbar et message « cliquer pour jouer ». */
+export class Hud {
+  private slots: HTMLElement[] = [];
+  private prompt: HTMLElement;
+  private shown = -1;
+
+  constructor(
+    parent: HTMLElement,
+    private game: Game,
+  ) {
+    const style = document.createElement("style");
+    style.textContent = `
+      .hud-cross { position: fixed; left: 50%; top: 50%; width: 18px; height: 18px; margin: -9px 0 0 -9px; pointer-events: none; }
+      .hud-cross::before, .hud-cross::after { content: ""; position: absolute; background: #fff; mix-blend-mode: difference; }
+      .hud-cross::before { left: 8px; top: 0; width: 2px; height: 18px; }
+      .hud-cross::after { top: 8px; left: 0; height: 2px; width: 18px; }
+      .hud-bar { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); display: flex; gap: 6px; pointer-events: none; }
+      .hud-slot { width: 48px; height: 48px; box-sizing: border-box; border: 3px solid #444; background: rgba(0,0,0,.45); position: relative; }
+      .hud-slot.sel { border-color: #fff; }
+      .hud-slot i { position: absolute; inset: 6px; display: block; }
+      .hud-slot b { position: absolute; left: 3px; top: 1px; font: 11px monospace; color: #fff; }
+      .hud-prompt { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 8px;
+        background: rgba(0,0,0,.45); color: #fff; font: 20px sans-serif; text-align: center; pointer-events: none; }
+      .hud-prompt small { font-size: 14px; opacity: .8; }
+    `;
+    document.head.appendChild(style);
+
+    const cross = document.createElement("div");
+    cross.className = "hud-cross";
+    parent.appendChild(cross);
+
+    const bar = document.createElement("div");
+    bar.className = "hud-bar";
+    game.hotbar.forEach((id, i) => {
+      const def = game.world.registry.get(id);
+      const slot = document.createElement("div");
+      slot.className = "hud-slot";
+      slot.title = def.name;
+      slot.innerHTML = `<i style="background:linear-gradient(${css(def.top)} 30%, ${css(def.side)} 30%)"></i><b>${i + 1}</b>`;
+      bar.appendChild(slot);
+      this.slots.push(slot);
+    });
+    parent.appendChild(bar);
+
+    this.prompt = document.createElement("div");
+    this.prompt.className = "hud-prompt";
+    this.prompt.innerHTML =
+      "Cliquer pour jouer<small>ZQSD / WASD : se déplacer · Espace : sauter · Maj : courir<br>Clic gauche : casser · Clic droit : poser · 1-9 / molette : bloc · Échap : pause</small>";
+    parent.appendChild(this.prompt);
+  }
+
+  setLocked(locked: boolean): void {
+    this.prompt.style.display = locked ? "none" : "flex";
+  }
+
+  update(): void {
+    if (this.shown === this.game.selected) return;
+    this.shown = this.game.selected;
+    this.slots.forEach((s, i) => s.classList.toggle("sel", i === this.shown));
+  }
+}

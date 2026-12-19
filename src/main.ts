@@ -1,29 +1,66 @@
+import * as THREE from "three";
+import { Game } from "./game";
+import { Input } from "./core/input";
 import { startLoop } from "./core/loop";
 import { ChunkRenderer } from "./render/chunkRenderer";
 import { createRenderer } from "./render/renderer";
+import { Hud } from "./ui/hud";
 import { createDefaultRegistry } from "./world/blocks";
 import { World } from "./world/world";
 import { createGenerator } from "./world/worldgen";
 
 const params = new URLSearchParams(location.search);
 const seed = Number(params.get("seed") ?? 1337) | 0;
+const MOUSE_SENSITIVITY = 0.0022;
 
 const registry = createDefaultRegistry();
 const world = new World(registry, createGenerator(seed, registry));
-const game = createRenderer(document.body);
-const chunks = new ChunkRenderer(game.scene, world, { viewDistance: 7, meshBudget: 2 });
+const game = new Game(world);
+const view = createRenderer(document.body);
+const chunks = new ChunkRenderer(view.scene, world, { viewDistance: 7, meshBudget: 2 });
+const input = new Input(view.renderer.domElement);
+const hud = new Hud(document.body, game);
+input.onLockChange((locked) => hud.setLocked(locked));
 
-// Caméra en orbite lente au-dessus du terrain (provisoire : le contrôleur FPS arrive au jalon 3).
-let t = 0;
+view.camera.rotation.order = "YXZ";
+
+// Contour du bloc visé.
+const outline = new THREE.LineSegments(
+  new THREE.EdgesGeometry(new THREE.BoxGeometry(1.004, 1.004, 1.004)),
+  new THREE.LineBasicMaterial({ color: 0x000000 }),
+);
+outline.visible = false;
+view.scene.add(outline);
+
 startLoop((dt) => {
-  t += dt * 0.15;
-  const x = Math.cos(t) * 40;
-  const z = Math.sin(t) * 40;
-  game.camera.position.set(x, 55, z);
-  game.camera.lookAt(0, 25, 0);
-  chunks.update(game.camera.position.x, game.camera.position.z);
-  game.render();
+  const { dx, dy } = input.consumeLook();
+  game.player.look(-dx * MOUSE_SENSITIVITY, -dy * MOUSE_SENSITIVITY);
+
+  const slot = input.consumeSlotKey();
+  if (slot !== null) game.select(slot);
+  const wheel = input.consumeWheel();
+  if (wheel !== 0) game.select(game.selected + wheel);
+
+  game.update(dt, input.move());
+  for (const click of input.consumeClicks()) {
+    if (click === "break") game.breakTarget();
+    else game.placeTarget();
+    game.updateTarget();
+  }
+
+  const p = game.player;
+  const [ex, ey, ez] = p.eye();
+  view.camera.position.set(ex, ey, ez);
+  view.camera.rotation.set(p.pitch, p.yaw, 0);
+
+  const t = game.target;
+  outline.visible = t !== null;
+  if (t) outline.position.set(t.x + 0.5, t.y + 0.5, t.z + 0.5);
+
+  chunks.update(ex, ez);
+  hud.update();
+  view.render();
 });
 
-// Hook de debug (dev uniquement).
-if (import.meta.env.DEV) (window as unknown as { __agaf: unknown }).__agaf = { world, chunks, seed };
+// Hook de debug (dev uniquement) : pilotage depuis les tests navigateur.
+if (import.meta.env.DEV) (window as unknown as { __agaf: unknown }).__agaf = { world, chunks, game, seed };
