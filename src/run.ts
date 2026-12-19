@@ -13,6 +13,7 @@ import { ChunkRenderer } from "./render/chunkRenderer";
 import { createRenderer } from "./render/renderer";
 import { ChatUi } from "./ui/chat";
 import { Hud } from "./ui/hud";
+import { InventoryScreen } from "./ui/inventoryScreen";
 import { PerfOverlay } from "./ui/perf";
 import { startPerfReport } from "./ui/perfReport";
 import type { World } from "./world/world";
@@ -86,13 +87,27 @@ export function runGame({ world, game, session, seed, active, notices = [], room
   const chat = new ChatUi(document.body, {
     onSubmit: (text) => session.sendChat(text),
     onClose: () => {
-      hud.setChatOpen(false);
+      hud.setOverlayOpen(false);
       input.relock();
     },
   });
   input.onChatKey((prefill) => {
-    hud.setChatOpen(true);
+    hud.setOverlayOpen(true);
     chat.open(prefill);
+  });
+  const inventory = new InventoryScreen(
+    document.body,
+    game,
+    atlas?.tileUrl ?? (() => null),
+    () => {
+      hud.setOverlayOpen(false);
+      input.relock();
+    },
+  );
+  input.onInventoryKey(() => {
+    hud.setOverlayOpen(true);
+    inventory.open();
+    document.exitPointerLock();
   });
   session.onChatMessage = (from, text) => chat.add(from, text);
   modLog.sink = (modId, level, text) => {
@@ -177,6 +192,7 @@ export function runGame({ world, game, session, seed, active, notices = [], room
     const t1 = performance.now();
     hud.setInfo(infoText(), copyCode);
     hud.update();
+    inventory.update();
     view.render();
     const t2 = performance.now();
     const info = view.renderer.info.render;
@@ -196,6 +212,6 @@ export function runGame({ world, game, session, seed, active, notices = [], room
 
   // Hook de debug (dev uniquement) : pilotage depuis les tests navigateur.
   if (import.meta.env.DEV || import.meta.env.VITE_SIM === "true") {
-    (window as unknown as { __agaf: unknown }).__agaf = { world, chunks, game, session, seed, active, chat, roomCode, saver };
+    (window as unknown as { __agaf: unknown }).__agaf = { world, chunks, game, session, seed, active, chat, roomCode, saver, inventory };
   }
 }

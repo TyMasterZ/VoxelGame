@@ -3,14 +3,15 @@ import { CHUNK_HEIGHT } from "./world/chunk";
 import type { World } from "./world/world";
 import { type MoveInput, Player } from "./player/controller";
 import { raycast, type RayHit } from "./player/raycast";
+import { HOTBAR_SIZE, Inventory } from "./inventory";
 
 export const REACH = 6;
-export const HOTBAR_SIZE = 9;
 
-/** État de jeu local : joueur, bloc visé, hotbar, actions poser/casser. Aucune dépendance au DOM ni à three.js. */
+/** État de jeu local : joueur, bloc visé, inventaire, actions poser/casser. Aucune dépendance au DOM ni à three.js. */
 export class Game {
   readonly player: Player;
-  readonly hotbar: number[] = [];
+  /** Les 9 premiers emplacements forment la hotbar. Local au joueur : l'hôte ne le contrôle pas. */
+  readonly inventory = new Inventory();
   selected = 0;
   target: RayHit | null = null;
   /** Appelé après chaque modification faite par le joueur local (pour le réseau). */
@@ -23,10 +24,6 @@ export class Game {
   ) {
     this.player = new Player(world);
     this.player.setPosition(spawnX, Game.surfaceY(world, spawnX, spawnZ) + 0.01, spawnZ);
-
-    for (let id = 1; id < world.registry.size && this.hotbar.length < HOTBAR_SIZE; id++) {
-      if (world.registry.get(id).solid) this.hotbar.push(id);
-    }
   }
 
   /** Hauteur des pieds posés sur le dessus de la colonne (x,z). */
@@ -49,19 +46,22 @@ export class Game {
   }
 
   selectedBlock(): number {
-    return this.hotbar[this.selected] ?? AIR;
+    return this.inventory.slots[this.selected]?.id ?? AIR;
   }
 
   select(slot: number): void {
-    if (this.hotbar.length === 0) return;
-    this.selected = ((slot % this.hotbar.length) + this.hotbar.length) % this.hotbar.length;
+    this.selected = ((slot % HOTBAR_SIZE) + HOTBAR_SIZE) % HOTBAR_SIZE;
   }
 
   breakTarget(): boolean {
     const t = this.target;
     if (!t) return false;
+    const id = this.world.getBlock(t.x, t.y, t.z);
     const changed = this.world.setBlock(t.x, t.y, t.z, AIR);
-    if (changed) this.onEdit?.(t.x, t.y, t.z, AIR);
+    if (changed) {
+      this.inventory.add(id); // inventaire plein : le bloc est perdu
+      this.onEdit?.(t.x, t.y, t.z, AIR);
+    }
     return changed;
   }
 
@@ -76,7 +76,10 @@ export class Game {
     if (this.world.registry.get(this.world.getBlock(x, y, z)).solid) return false;
     if (this.player.intersectsBlock(x, y, z)) return false;
     const changed = this.world.setBlock(x, y, z, id);
-    if (changed) this.onEdit?.(x, y, z, id);
+    if (changed) {
+      this.inventory.takeOne(this.selected);
+      this.onEdit?.(x, y, z, id);
+    }
     return changed;
   }
 }

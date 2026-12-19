@@ -137,7 +137,6 @@ describe("hôte / client (lien mémoire)", () => {
     host.game.onEdit = (x, yy, z, id) => host.session.onLocalEdit(x, yy, z, id);
     host.game.player.pitch = -Math.PI / 2 + 0.01;
     host.game.updateTarget();
-    host.game.select(host.game.hotbar.indexOf(stone));
     host.game.breakTarget();
     const t = host.game.target!;
     for (const c of [a, b]) expect(c.world.getBlock(t.x, t.y, t.z)).toBe(AIR);
