@@ -1,6 +1,6 @@
-import { MAX_FILE_BYTES, MAX_TEXTURE_BYTES } from "../modding/api";
+import { decodeModFile, modFileLimit, readModZip } from "../modding/files";
 import type { ModManager } from "../modding/manager";
-import { MOD_FILE_NAMES } from "../modding/package";
+import { MAX_ZIP_BYTES } from "../modding/zip";
 
 // Le mod exemple est embarqué dans le jeu et peut être installé d'un clic.
 const exampleSources = import.meta.glob("../../mods/example/*", { query: "?raw", import: "default", eager: true }) as Record<string, string>;
@@ -8,31 +8,21 @@ const exampleSources = import.meta.glob("../../mods/example/*", { query: "?raw",
 // Textures PNG du mod exemple, en URL de données (« data:image/png;base64,… »).
 const exampleTextures = import.meta.glob("../../mods/example/textures/*.png", { query: "?inline", import: "default", eager: true }) as Record<string, string>;
 
-const TEXTURE_FILE_RE = /(^|[\\/])textures[\\/][^\\/]+\.png$/;
-
-/** Octets → base64 (par blocs, pour ne pas dépasser la pile d'appels). */
-function toBase64(buffer: ArrayBuffer): string {
-  const bytes = new Uint8Array(buffer);
-  let bin = "";
-  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return btoa(bin);
-}
-
 async function readFolder(files: FileList): Promise<Map<string, string>> {
   const out = new Map<string, string>();
   for (const f of Array.from(files)) {
-    const path = (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name;
-    const base = path.split(/[\\/]/).pop() ?? "";
-    if (TEXTURE_FILE_RE.test(path)) {
-      if (f.size > MAX_TEXTURE_BYTES) throw new Error(`${base} dépasse ${MAX_TEXTURE_BYTES / 1024} Kio`);
-      out.set(path.replace(/\\/g, "/"), toBase64(await f.arrayBuffer()));
-      continue;
-    }
-    if (!(MOD_FILE_NAMES as readonly string[]).includes(base)) continue;
-    if (f.size > MAX_FILE_BYTES) throw new Error(`${base} dépasse ${MAX_FILE_BYTES / 1024} Kio`);
-    out.set(path, await f.text());
+    const path = ((f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name).replace(/\\/g, "/");
+    const max = modFileLimit(path);
+    if (max === null) continue;
+    if (f.size > max) throw new Error(`${path.split("/").pop()} dépasse ${max / 1024} Kio`);
+    out.set(path, decodeModFile(path, new Uint8Array(await f.arrayBuffer())));
   }
   return out;
+}
+
+async function readZipFile(file: File): Promise<Map<string, string>> {
+  if (file.size > MAX_ZIP_BYTES) throw new Error(`Archive trop lourde (${MAX_ZIP_BYTES / 1024 / 1024} Mio maximum)`);
+  return readModZip(new Uint8Array(await file.arrayBuffer()));
 }
 
 /** Écran de gestion des mods (installation depuis un dossier, activation, suppression). */
@@ -76,6 +66,10 @@ export function showModsScreen(manager: ModManager, onClose: () => void): void {
   picker.multiple = true;
   picker.setAttribute("webkitdirectory", "");
   picker.style.display = "none";
+  const zipPicker = document.createElement("input");
+  zipPicker.type = "file";
+  zipPicker.accept = ".zip,application/zip";
+  zipPicker.style.display = "none";
 
   const render = () => {
     box.replaceChildren();
@@ -143,6 +137,9 @@ export function showModsScreen(manager: ModManager, onClose: () => void): void {
     const importBtn = document.createElement("button");
     importBtn.textContent = "Importer un dossier de mod…";
     importBtn.addEventListener("click", () => picker.click());
+    const zipBtn = document.createElement("button");
+    zipBtn.textContent = "Importer un zip…";
+    zipBtn.addEventListener("click", () => zipPicker.click());
     const exampleBtn = document.createElement("button");
     exampleBtn.className = "sec";
     exampleBtn.textContent = "Installer le mod exemple";
@@ -159,8 +156,8 @@ export function showModsScreen(manager: ModManager, onClose: () => void): void {
       style.remove();
       onClose();
     });
-    actions.append(importBtn, exampleBtn, close);
-    box.append(actions, status, picker);
+    actions.append(importBtn, zipBtn, exampleBtn, close);
+    box.append(actions, status, picker, zipPicker);
   };
 
   const install = async (files: Map<string, string>) => {
@@ -181,6 +178,16 @@ export function showModsScreen(manager: ModManager, onClose: () => void): void {
       setStatus(`Installation impossible : ${e instanceof Error ? e.message : String(e)}`, true);
     }
     picker.value = "";
+  });
+
+  zipPicker.addEventListener("change", async () => {
+    try {
+      const file = zipPicker.files?.[0];
+      if (file) await install(await readZipFile(file));
+    } catch (e) {
+      setStatus(`Installation impossible : ${e instanceof Error ? e.message : String(e)}`, true);
+    }
+    zipPicker.value = "";
   });
 
   render();
