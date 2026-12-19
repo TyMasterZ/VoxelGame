@@ -139,5 +139,7 @@ export function runGame({ world, game, session, seed, active, notices = [], room
   });
 
   // Hook de debug (dev uniquement) : pilotage depuis les tests navigateur.
-  if (import.meta.env.DEV) (window as unknown as { __agaf: unknown }).__agaf = { world, chunks, game, session, seed, active, chat };
+  if (import.meta.env.DEV || import.meta.env.VITE_SIM === "true") {
+    (window as unknown as { __agaf: unknown }).__agaf = { world, chunks, game, session, seed, active, chat, roomCode };
+  }
 }

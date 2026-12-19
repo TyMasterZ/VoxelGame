@@ -20,6 +20,8 @@ import type { Connection } from "./transport";
 /** Marge sur la portée pour absorber la latence et les 20 Hz d'envoi de position. */
 const REACH_SLACK = 4;
 const SEND_INTERVAL = 0.05;
+/** Silence (ms) au bout duquel un client est considéré perdu : une coupure réseau ne ferme pas toujours la liaison WebRTC. */
+export const SILENCE_TIMEOUT_MS = 20_000;
 const MAX_INVALID_MESSAGES = 50;
 
 interface ClientEntry {
@@ -30,6 +32,8 @@ interface ClientEntry {
   state: PlayerState | null;
   invalid: number;
   chatLimit: RateLimit;
+  /** Date du dernier message reçu. */
+  lastSeen: number;
 }
 
 /**
@@ -67,7 +71,7 @@ export class HostSession implements Session {
 
   /** Branche un nouveau pair (le premier message devra être `hello`). */
   addConnection(conn: Connection): void {
-    const entry: ClientEntry = { conn, id: null, name: "", state: null, invalid: 0, chatLimit: new RateLimit(5, 3000) };
+    const entry: ClientEntry = { conn, id: null, name: "", state: null, invalid: 0, chatLimit: new RateLimit(5, 3000), lastSeen: Date.now() };
     this.entries.add(entry);
     conn.onMessage((raw) => this.handle(entry, raw));
     conn.onClose(() => this.drop(entry));
@@ -88,6 +92,8 @@ export class HostSession implements Session {
   }
 
   tick(dt: number): void {
+    const now = Date.now();
+    for (const e of [...this.entries]) if (now - e.lastSeen > SILENCE_TIMEOUT_MS) e.conn.close();
     for (const r of this.remotes.values()) r.smooth(dt);
     this.sinceSend += dt;
     if (this.sinceSend < SEND_INTERVAL) return;
@@ -97,7 +103,8 @@ export class HostSession implements Session {
     for (const e of this.ready()) all.push(tuple(e.id, e.state!));
     for (const e of this.ready()) {
       const others = all.filter((t) => t[0] !== e.id);
-      if (others.length > 0) e.conn.send({ t: "states", s: others } satisfies HostMsg);
+      // Envoyé même vide : sert de signe de vie pour le client.
+      e.conn.send({ t: "states", s: others } satisfies HostMsg);
     }
   }
 
@@ -127,6 +134,7 @@ export class HostSession implements Session {
   }
 
   private handle(entry: ClientEntry, raw: unknown): void {
+    entry.lastSeen = Date.now();
     const msg = parseClientMsg(raw);
     if (!msg) {
       if (++entry.invalid > MAX_INVALID_MESSAGES) entry.conn.close();

@@ -2,3 +2,4 @@ node_modules
 dist
 sim/out
 .playwright-mcp
+dist-sim

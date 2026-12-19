@@ -12,6 +12,8 @@ import type { Connection } from "./transport";
 
 const HANDSHAKE_TIMEOUT_MS = 10_000;
 const SEND_INTERVAL = 0.05;
+/** Silence (ms) de l'hôte au bout duquel la liaison est jugée perdue. */
+export const SILENCE_TIMEOUT_MS = 20_000;
 
 /**
  * Première étape côté client : `hello` → `welcome`. Le monde n'existe pas encore (il
@@ -72,6 +74,7 @@ export class ClientSession implements Session {
   readonly localId: number;
   readonly remotes = new Map<number, RemotePlayer>();
   private sinceSend = 0;
+  private lastSeen = Date.now();
   private closeListeners: (() => void)[] = [];
   private closed = false;
   /** Modifications du journal de l'hôte dont le bloc est inconnu localement (ne devrait pas arriver : mods vérifiés). */
@@ -95,6 +98,7 @@ export class ClientSession implements Session {
     }
 
     conn.onMessage((raw) => {
+      this.lastSeen = Date.now();
       const msg = parseHostMsg(raw);
       if (msg) this.handle(msg);
     });
@@ -118,6 +122,7 @@ export class ClientSession implements Session {
   }
 
   tick(dt: number): void {
+    if (!this.closed && Date.now() - this.lastSeen > SILENCE_TIMEOUT_MS) this.conn.close();
     for (const r of this.remotes.values()) r.smooth(dt);
     this.sinceSend += dt;
     if (this.sinceSend >= SEND_INTERVAL) {

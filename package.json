@@ -9,7 +9,11 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "signal": "peerjs --port 9000 --path /",
-    "dev:local": "vite --mode signal-local"
+    "dev:local": "vite --mode signal-local",
+    "build:sim": "vite build --mode sim --outDir dist-sim",
+    "sim:up": "npm run build:sim && docker compose -f sim/docker-compose.yml up -d --build",
+    "sim:test": "node sim/run.mjs",
+    "sim:down": "docker compose -f sim/docker-compose.yml down"
   },
   "keywords": [],
   "author": "",

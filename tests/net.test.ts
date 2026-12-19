@@ -1,6 +1,6 @@
-import { describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { Game } from "../src/game";
-import { ClientSession, JoinRequest } from "../src/net/client";
+import { ClientSession, JoinRequest, SILENCE_TIMEOUT_MS } from "../src/net/client";
 import { HostSession } from "../src/net/host";
 import { MAX_CHAT_LENGTH, MAX_PLAYERS, PROTOCOL_VERSION, cleanChat, parseClientMsg, parseHostMsg, sanitizeName } from "../src/net/protocol";
 import { RemotePlayer } from "../src/net/remotePlayers";
@@ -410,6 +410,44 @@ describe("discussion et annonce des mods", () => {
     const b = await join(host, "B");
     b.conn.close();
     expect(events).toEqual(["host+1:A", "a+2:B", "host+2:B", "a-2:B", "host-2:B"]);
+  });
+});
+
+describe("silence réseau", () => {
+  afterEach(() => vi.useRealTimers());
+
+  test("l hôte retire un client muet, pas un client qui parle", async () => {
+    const host = makeHost();
+    const quiet = await join(host, "Muet");
+    const chatty = await join(host, "Bavard");
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.now());
+    vi.advanceTimersByTime(SILENCE_TIMEOUT_MS - 1000);
+    chatty.session.tick(0.05); // le bavard envoie son état
+    host.session.tick(0.05);
+    expect(host.session.remotes.size).toBe(2);
+    vi.advanceTimersByTime(2000);
+    host.session.tick(0.05);
+    expect([...host.session.remotes.values()].map((r) => r.name)).toEqual(["Bavard"]);
+    expect([...chatty.session.remotes.values()].map((r) => r.name)).not.toContain("Muet");
+  });
+
+  test("le client détecte un hôte muet, et l hôte envoie un signe de vie même seul", async () => {
+    const host = makeHost();
+    const a = await join(host, "A");
+    let closed = false;
+    a.session.onClosed(() => (closed = true));
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.now());
+    vi.advanceTimersByTime(SILENCE_TIMEOUT_MS - 1000);
+    host.session.tick(0.05); // signe de vie (liste vide) reçu par le client
+    a.session.tick(0.05);
+    vi.advanceTimersByTime(SILENCE_TIMEOUT_MS - 1000);
+    a.session.tick(0.05);
+    expect(closed).toBe(false);
+    vi.advanceTimersByTime(2000);
+    a.session.tick(0.05);
+    expect(closed).toBe(true);
   });
 });
 

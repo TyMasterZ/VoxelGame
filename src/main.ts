@@ -101,4 +101,21 @@ async function start(choice: MenuChoice): Promise<string | null> {
 
 const notice = sessionStorage.getItem(MSG_KEY) ?? loadWarning;
 sessionStorage.removeItem(MSG_KEY);
-void showMenu(start, notice ?? undefined, () => showModsScreen(manager, () => {}));
+/** Démarrage sans interface (simulation, tests) : ?autostart=host | ?autostart=join&code=ABC123[&name=..]. */
+async function autostart(): Promise<boolean> {
+  const mode = params.get("autostart");
+  if (!mode || import.meta.env.VITE_SIM !== "true") return false;
+  const name = params.get("name") ?? "Bot";
+  const err =
+    mode === "host"
+      ? await start({ kind: "host", name })
+      : await start({ kind: "join", name, code: params.get("code") ?? "" });
+  if (err) (window as unknown as { __agafError?: string }).__agafError = err;
+  return true;
+}
+
+if (!(await autostart())) {
+  void showMenu(start, notice ?? undefined, () => showModsScreen(manager, () => {}));
+} else if ((window as unknown as { __agafError?: string }).__agafError) {
+  void showMenu(start, (window as unknown as { __agafError?: string }).__agafError);
+}
