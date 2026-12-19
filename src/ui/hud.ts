@@ -1,6 +1,5 @@
 import type { Game } from "../game";
-
-const css = (n: number) => "#" + n.toString(16).padStart(6, "0");
+import { slotIcon } from "./hotbarIcon";
 
 /** Réticule, hotbar et message « cliquer pour jouer ». */
 export class Hud {
@@ -17,6 +16,8 @@ export class Hud {
   constructor(
     parent: HTMLElement,
     private game: Game,
+    /** Fournit l'image d'une tuile de texture (atlas) pour les icônes de la hotbar. */
+    tileUrl: (tile: number) => string | null = () => null,
   ) {
     const style = document.createElement("style");
     style.textContent = `
@@ -27,7 +28,8 @@ export class Hud {
       .hud-bar { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); display: flex; gap: 6px; pointer-events: none; }
       .hud-slot { width: 48px; height: 48px; box-sizing: border-box; border: 3px solid #444; background: rgba(0,0,0,.45); position: relative; }
       .hud-slot.sel { border-color: #fff; }
-      .hud-slot i { position: absolute; inset: 6px; display: block; }
+      .hud-slot i { position: absolute; inset: 6px; display: block; overflow: hidden; image-rendering: pixelated; }
+      .hud-slot i s { display: block; text-decoration: none; }
       .hud-slot b { position: absolute; left: 3px; top: 1px; font: 11px monospace; color: #fff; }
       .hud-info { position: fixed; left: 10px; top: 10px; color: #fff; font: 14px sans-serif; background: rgba(0,0,0,.45); padding: 6px 10px; border-radius: 6px; white-space: pre; user-select: none; }
       .hud-info.click { cursor: pointer; }
@@ -50,7 +52,16 @@ export class Hud {
       const slot = document.createElement("div");
       slot.className = "hud-slot";
       slot.title = def.name;
-      slot.innerHTML = `<i style="background:linear-gradient(${css(def.top)} 30%, ${css(def.side)} 30%)"></i><b>${i + 1}</b>`;
+      const icon = slotIcon(def, game.world.registry.tilesOf(id), tileUrl);
+      const face = document.createElement("i");
+      const top = document.createElement("s");
+      const side = document.createElement("s");
+      top.style.cssText = `height:30%;background:${icon.top}`;
+      side.style.cssText = `height:70%;background:${icon.side}`;
+      face.append(top, side);
+      const label = document.createElement("b");
+      label.textContent = String(i + 1);
+      slot.append(face, label);
       bar.appendChild(slot);
       this.slots.push(slot);
     });
