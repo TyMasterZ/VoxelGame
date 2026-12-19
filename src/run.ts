@@ -50,7 +50,7 @@ export function runGame({ world, game, session, seed, active, notices = [], room
   const chunks = new ChunkRenderer(view.scene, world, { viewDistance, meshBudget: 4, meshBudgetMs: 6, atlas: atlas?.texture });
   const avatars = new Avatars(view.scene);
   const input = new Input(view.renderer.domElement);
-  const hud = new Hud(document.body, game);
+  const hud = new Hud(document.body, game, atlas?.tileUrl);
   input.onLockChange((locked) => hud.setLocked(locked));
   view.camera.rotation.order = "YXZ";
 

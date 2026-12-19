@@ -7,6 +7,8 @@ const baseUrls = import.meta.glob("../assets/textures/*.png", { query: "?url", i
 
 export interface Atlas {
   texture: THREE.CanvasTexture;
+  /** Image PNG (URL de données) d'une tuile, pour l'interface ; null pour la tuile 0 (blanche). À appeler après `ready`. */
+  tileUrl(tile: number): string | null;
   /** Se résout quand toutes les images sont dessinées ; contient les textures qui n'ont pas pu être chargées. */
   ready: Promise<string[]>;
 }
@@ -64,5 +66,19 @@ export function createAtlas(registry: BlockRegistry, modTextures: ReadonlyMap<st
     texture.needsUpdate = true;
     return r.filter((n): n is string => n !== null);
   });
-  return { texture, ready };
+  const urlCache = new Map<number, string>();
+  const tileUrl = (tile: number): string | null => {
+    if (tile <= 0 || tile >= registry.textureCount) return null;
+    let url = urlCache.get(tile);
+    if (!url) {
+      const one = document.createElement("canvas");
+      one.width = TILE_SIZE;
+      one.height = TILE_SIZE;
+      one.getContext("2d")?.drawImage(canvas, (tile % ATLAS_COLS) * TILE_SIZE, Math.floor(tile / ATLAS_COLS) * TILE_SIZE, TILE_SIZE, TILE_SIZE, 0, 0, TILE_SIZE, TILE_SIZE);
+      url = one.toDataURL("image/png");
+      urlCache.set(tile, url);
+    }
+    return url;
+  };
+  return { texture, ready, tileUrl };
 }
