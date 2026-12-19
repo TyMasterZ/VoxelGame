@@ -3,6 +3,7 @@ import type { Game } from "./game";
 import { Input } from "./core/input";
 import { startLoop } from "./core/loop";
 import type { ActiveMods } from "./modding/manager";
+import type { AutoSaver } from "./save/save";
 import { ModRuntime } from "./modding/runtime";
 import { bindModEvents, createModServices } from "./modding/services";
 import type { Session } from "./net/session";
@@ -32,14 +33,18 @@ export interface RunOptions {
   notices?: string[];
   /** Code de salle affiché (hôte). */
   roomCode?: string;
+  /** Rayon de chargement en chunks (réglé dans le menu). */
+  viewDistance?: number;
+  /** Sauvegarde automatique (solo). */
+  saver?: AutoSaver;
   /** Libère le réseau à la fermeture de la page. */
   cleanup?: () => void;
 }
 
 /** Démarre la boucle de jeu : entrées → simulation → réseau/mods → rendu. */
-export function runGame({ world, game, session, seed, active, notices = [], roomCode, cleanup }: RunOptions): void {
+export function runGame({ world, game, session, seed, active, notices = [], roomCode, cleanup, viewDistance = 7, saver }: RunOptions): void {
   const view = createRenderer(document.body);
-  const chunks = new ChunkRenderer(view.scene, world, { viewDistance: 7, meshBudget: 2 });
+  const chunks = new ChunkRenderer(view.scene, world, { viewDistance, meshBudget: 4, meshBudgetMs: 6 });
   const avatars = new Avatars(view.scene);
   const input = new Input(view.renderer.domElement);
   const hud = new Hud(document.body, game);
@@ -114,6 +119,7 @@ export function runGame({ world, game, session, seed, active, notices = [], room
     }
 
     session.tick(dt);
+    saver?.tick(dt);
     runtime.tick(dt);
     avatars.update(session.remotes);
 
@@ -132,7 +138,12 @@ export function runGame({ world, game, session, seed, active, notices = [], room
     view.render();
   });
 
+  // Dernier enregistrement quand l'onglet est masqué ou fermé (au mieux : l'écriture est asynchrone).
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") void saver?.flush();
+  });
   window.addEventListener("pagehide", () => {
+    void saver?.flush();
     session.dispose();
     active.dispose();
     cleanup?.();
@@ -140,6 +151,6 @@ export function runGame({ world, game, session, seed, active, notices = [], room
 
   // Hook de debug (dev uniquement) : pilotage depuis les tests navigateur.
   if (import.meta.env.DEV || import.meta.env.VITE_SIM === "true") {
-    (window as unknown as { __agaf: unknown }).__agaf = { world, chunks, game, session, seed, active, chat, roomCode };
+    (window as unknown as { __agaf: unknown }).__agaf = { world, chunks, game, session, seed, active, chat, roomCode, saver };
   }
 }

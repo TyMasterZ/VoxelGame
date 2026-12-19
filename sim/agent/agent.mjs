@@ -30,13 +30,15 @@ const browser = await chromium.launch({
     "--ignore-gpu-blocklist",
   ],
 });
+const context = await browser.newContext();
 let page = null;
 let logs = [];
 
 async function openPage(url) {
   if (page) await page.close().catch(() => {});
   logs = [];
-  page = await browser.newPage({ viewport: { width: 640, height: 360 } });
+  page = await context.newPage();
+  await page.setViewportSize({ width: 640, height: 360 });
   page.on("console", (m) => logs.push(`[${m.type()}] ${m.text()}`));
   page.on("pageerror", (e) => logs.push(`[pageerror] ${e.message}`));
   await page.goto(url);

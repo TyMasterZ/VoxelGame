@@ -8,6 +8,8 @@ export interface ChunkRendererOptions {
   viewDistance: number;
   /** Nombre maximal de chunks (re)maillés par frame. */
   meshBudget: number;
+  /** Temps maximal (ms) consacré au maillage par frame ; au moins un chunk est toujours traité. */
+  meshBudgetMs?: number;
 }
 
 export class ChunkRenderer {
@@ -27,6 +29,10 @@ export class ChunkRenderer {
 
   get viewDistance(): number {
     return this.options.viewDistance;
+  }
+
+  setViewDistance(chunks: number): void {
+    this.options.viewDistance = Math.max(2, Math.min(16, Math.round(chunks)));
   }
 
   /** À appeler à chaque frame avec la position du point de vue (coordonnées monde). */
@@ -63,9 +69,14 @@ export class ChunkRenderer {
     }
     queue.sort((a, b) => a.score - b.score);
 
-    for (const { cx, cz, key } of queue.slice(0, this.options.meshBudget)) {
+    const start = performance.now();
+    const maxMs = this.options.meshBudgetMs ?? Infinity;
+    let built = 0;
+    for (const { cx, cz, key } of queue) {
+      if (built >= this.options.meshBudget || (built > 0 && performance.now() - start > maxMs)) break;
       this.buildMesh(cx, cz, key);
       this.remesh.delete(key);
+      built++;
     }
   }
 

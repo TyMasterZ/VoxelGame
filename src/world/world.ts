@@ -18,6 +18,8 @@ export class World {
   /** Journal des modifications par chunk : survit au déchargement, seul état à synchroniser. */
   private edits = new Map<string, Map<number, number>>();
   private dirty = new Set<string>();
+  /** Incrémenté à chaque modification : sert à savoir si une sauvegarde est à jour. */
+  revision = 0;
   /** Appelé après chaque modification effective d'un bloc (toutes origines : local, réseau, mod). */
   onChange?: (x: number, y: number, z: number, previous: number, next: number) => void;
 
@@ -70,6 +72,7 @@ export class World {
     let log = this.edits.get(key);
     if (!log) this.edits.set(key, (log = new Map()));
     log.set(blockIndex(lx, y, lz), id);
+    this.revision++;
 
     this.dirty.add(key);
     if (lx === 0) this.dirty.add(chunkKey(cx - 1, cz));

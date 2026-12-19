@@ -1,0 +1,165 @@
+import type { Game } from "../game";
+import type { ModRef } from "../modding/api";
+import type { World } from "../world/world";
+
+export const SAVE_VERSION = 1;
+/** Garde-fou à la lecture : une sauvegarde bien plus grande n'a pas pu être produite par le jeu. */
+const MAX_EDITS = 5_000_000;
+
+/** Sauvegarde d'une partie solo : seed + journal des modifications (par nom de bloc) + joueur. */
+export interface SaveData {
+  version: typeof SAVE_VERSION;
+  seed: number;
+  savedAt: number;
+  player: { x: number; y: number; z: number; yaw: number; pitch: number };
+  edits: [number, number, number, string][];
+  mods: ModRef[];
+}
+
+export function createSave(world: World, game: Game, seed: number, mods: ModRef[], now = Date.now()): SaveData {
+  const p = game.player;
+  const edits: SaveData["edits"] = [];
+  for (const e of world.allEdits()) edits.push([e.x, e.y, e.z, world.registry.get(e.id).name]);
+  return { version: SAVE_VERSION, seed, savedAt: now, player: { x: p.x, y: p.y, z: p.z, yaw: p.yaw, pitch: p.pitch }, edits, mods: mods.map((m) => ({ ...m })) };
+}
+
+const isInt = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && Math.abs(v) < 2 ** 30;
+const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+const isRec = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** Valide une sauvegarde lue du disque / importée (donnée non fiable). */
+export function parseSave(raw: unknown): SaveData | null {
+  if (!isRec(raw) || raw.version !== SAVE_VERSION || !isInt(raw.seed) || !isNum(raw.savedAt)) return null;
+  const p = raw.player;
+  if (!isRec(p) || !isNum(p.x) || !isNum(p.y) || !isNum(p.z) || !isNum(p.yaw) || !isNum(p.pitch)) return null;
+  if (!Array.isArray(raw.edits) || raw.edits.length > MAX_EDITS || !Array.isArray(raw.mods)) return null;
+  const edits: SaveData["edits"] = [];
+  for (const e of raw.edits) {
+    if (!Array.isArray(e) || e.length !== 4 || !isInt(e[0]) || !isInt(e[1]) || !isInt(e[2]) || typeof e[3] !== "string" || e[3].length > 100) return null;
+    edits.push([e[0], e[1], e[2], e[3]]);
+  }
+  const mods: ModRef[] = [];
+  for (const m of raw.mods) {
+    if (!isRec(m) || typeof m.id !== "string" || typeof m.version !== "string" || typeof m.hash !== "string") return null;
+    mods.push({ id: m.id, version: m.version, hash: m.hash });
+  }
+  return { version: SAVE_VERSION, seed: raw.seed, savedAt: raw.savedAt, player: { x: p.x, y: p.y, z: p.z, yaw: p.yaw, pitch: p.pitch }, edits, mods };
+}
+
+/** Rejoue la sauvegarde ; renvoie le nombre de modifications ignorées (bloc d'un mod absent, hors limites). */
+export function applySave(world: World, game: Game, save: SaveData): { skipped: number } {
+  let skipped = 0;
+  for (const [x, y, z, name] of save.edits) {
+    const id = world.registry.idOf(name);
+    if (id === undefined || y < 0 || y >= 64) skipped++;
+    else world.setBlock(x, y, z, id);
+  }
+  const p = save.player;
+  game.player.setPosition(p.x, p.y, p.z);
+  game.player.yaw = p.yaw;
+  game.player.pitch = p.pitch;
+  return { skipped };
+}
+
+/** Les mods de la sauvegarde sont-ils exactement ceux qui sont actifs ? */
+export function sameMods(a: ModRef[], b: ModRef[]): boolean {
+  const key = (m: ModRef) => `${m.id}@${m.version}#${m.hash}`;
+  const sa = a.map(key).sort();
+  const sb = b.map(key).sort();
+  return sa.length === sb.length && sa.every((k, i) => k === sb[i]);
+}
+
+export interface SaveStorage {
+  load(): Promise<SaveData | null>;
+  save(data: SaveData): Promise<void>;
+  clear(): Promise<void>;
+}
+
+export class MemorySaveStorage implements SaveStorage {
+  private data: SaveData | null = null;
+  async load() {
+    return this.data ? parseSave(structuredClone(this.data)) : null;
+  }
+  async save(data: SaveData) {
+    this.data = structuredClone(data);
+  }
+  async clear() {
+    this.data = null;
+  }
+}
+
+const DB_NAME = "agaf-saves";
+const STORE = "saves";
+const SLOT = "solo";
+
+const wrap = <T>(req: IDBRequest<T>): Promise<T> =>
+  new Promise((resolve, reject) => {
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error ?? new Error("IndexedDB : erreur"));
+  });
+
+/** Emplacement unique de sauvegarde solo dans IndexedDB. */
+export class IdbSaveStorage implements SaveStorage {
+  private db: Promise<IDBDatabase> | null = null;
+
+  private store(mode: IDBTransactionMode): Promise<IDBObjectStore> {
+    this.db ??= new Promise((resolve, reject) => {
+      const req = indexedDB.open(DB_NAME, 1);
+      req.onupgradeneeded = () => req.result.createObjectStore(STORE);
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error ?? new Error("IndexedDB indisponible"));
+    });
+    return this.db.then((db) => db.transaction(STORE, mode).objectStore(STORE));
+  }
+
+  async load() {
+    return parseSave(await wrap((await this.store("readonly")).get(SLOT)));
+  }
+  async save(data: SaveData) {
+    await wrap((await this.store("readwrite")).put(data, SLOT));
+  }
+  async clear() {
+    await wrap((await this.store("readwrite")).delete(SLOT));
+  }
+}
+
+/** Enregistre la partie quand le monde a changé, à intervalle régulier, et à la demande. */
+export class AutoSaver {
+  private elapsed = 0;
+  private savedRevision: number;
+  private writing = false;
+
+  constructor(
+    private world: World,
+    private game: Game,
+    private seed: number,
+    private mods: ModRef[],
+    private storage: SaveStorage,
+    private intervalSec = 10,
+    private onError: (e: unknown) => void = () => {},
+  ) {
+    this.savedRevision = world.revision;
+  }
+
+  tick(dt: number): void {
+    this.elapsed += dt;
+    if (this.elapsed < this.intervalSec) return;
+    this.elapsed = 0;
+    if (this.world.revision !== this.savedRevision) void this.flush();
+  }
+
+  /** Écrit maintenant (sans attendre l'intervalle). */
+  async flush(): Promise<void> {
+    if (this.writing) return;
+    this.writing = true;
+    const revision = this.world.revision;
+    try {
+      await this.storage.save(createSave(this.world, this.game, this.seed, this.mods));
+      this.savedRevision = revision;
+    } catch (e) {
+      this.onError(e);
+    } finally {
+      this.writing = false;
+    }
+  }
+}

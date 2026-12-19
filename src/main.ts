@@ -6,8 +6,9 @@ import { JoinRequest } from "./net/client";
 import { HostSession } from "./net/host";
 import { hostRoom, joinRoom } from "./net/peer";
 import { SoloSession } from "./net/session";
+import { AutoSaver, IdbSaveStorage, MemorySaveStorage, type SaveStorage, applySave, sameMods } from "./save/save";
 import { modLog, runGame } from "./run";
-import { type MenuChoice, showMenu } from "./ui/menu";
+import { type MenuChoice, savedViewDistance, showMenu } from "./ui/menu";
 import { showModsScreen } from "./ui/modsScreen";
 import { createDefaultRegistry } from "./world/blocks";
 import { World } from "./world/world";
@@ -37,6 +38,16 @@ async function openStorage(): Promise<{ storage: ModStorage; warning?: string }>
   }
 }
 
+function openSaves(): SaveStorage {
+  try {
+    if (typeof indexedDB === "undefined") throw new Error("IndexedDB indisponible");
+    return new IdbSaveStorage();
+  } catch {
+    return new MemorySaveStorage();
+  }
+}
+
+const saves = openSaves();
 const { storage, warning } = await openStorage();
 const manager = new ModManager(storage, { createWorker: createSandboxWorker, log: (m, l, t) => modLog.sink(m, l, t) });
 let loadWarning = warning;
@@ -46,6 +57,8 @@ try {
   loadWarning = `Lecture des mods impossible : ${e instanceof Error ? e.message : String(e)}`;
 }
 
+const saveError = (e: unknown) => console.warn("[save] échec de la sauvegarde", e);
+
 /** Démarre la partie choisie ; renvoie un message d'erreur pour rester dans le menu. */
 async function start(choice: MenuChoice): Promise<string | null> {
   const name = choice.name || "Joueur";
@@ -54,7 +67,24 @@ async function start(choice: MenuChoice): Promise<string | null> {
     const active = await manager.prepare();
     const seed = chosenSeed();
     const { world, game } = createWorld(seed, active);
-    runGame({ world, game, session: new SoloSession(name), seed, active, notices: noticesOf(active) });
+    await saves.clear().catch(() => {});
+    const saver = new AutoSaver(world, game, seed, active.refs, saves, 10, saveError);
+    runGame({ world, game, session: new SoloSession(name), seed, active, notices: noticesOf(active), viewDistance: savedViewDistance(), saver });
+    void saver.flush();
+    return null;
+  }
+
+  if (choice.kind === "continue") {
+    const save = await saves.load().catch(() => null);
+    if (!save) return "Sauvegarde introuvable ou illisible";
+    const active = await manager.prepare();
+    const { world, game } = createWorld(save.seed, active);
+    const { skipped } = applySave(world, game, save);
+    const notices = noticesOf(active);
+    if (!sameMods(save.mods, active.refs)) notices.push("Les mods actifs ne sont pas ceux de la sauvegarde : certains blocs peuvent manquer.");
+    if (skipped > 0) notices.push(`${skipped} modification(s) ignorée(s) (bloc inconnu).`);
+    const saver = new AutoSaver(world, game, save.seed, active.refs, saves, 10, saveError);
+    runGame({ world, game, session: new SoloSession(name), seed: save.seed, active, notices, viewDistance: savedViewDistance(), saver });
     return null;
   }
 
@@ -72,7 +102,7 @@ async function start(choice: MenuChoice): Promise<string | null> {
     const session = new HostSession(game, seed, name, active.refs);
     room.onConnection((conn) => session.addConnection(conn));
     const hosted = room;
-    runGame({ world, game, session, seed, active, notices: noticesOf(active), roomCode: hosted.code, cleanup: () => hosted.close() });
+    runGame({ world, game, session, seed, active, notices: noticesOf(active), viewDistance: savedViewDistance(), roomCode: hosted.code, cleanup: () => hosted.close() });
     return null;
   }
 
@@ -89,7 +119,7 @@ async function start(choice: MenuChoice): Promise<string | null> {
       sessionStorage.setItem(MSG_KEY, "La partie a été fermée par l'hôte");
       location.reload();
     });
-    runGame({ world, game, session, seed: welcome.seed, active, cleanup: () => joined.peer.destroy() });
+    runGame({ world, game, session, seed: welcome.seed, active, viewDistance: savedViewDistance(), cleanup: () => joined.peer.destroy() });
     return null;
   } catch (e) {
     active?.dispose();
@@ -115,7 +145,9 @@ async function autostart(): Promise<boolean> {
 }
 
 if (notice || !(await autostart())) {
-  void showMenu(start, notice ?? undefined, () => showModsScreen(manager, () => {}));
+  const existing = await saves.load().catch(() => null);
+  const saveInfo = existing ? `${new Date(existing.savedAt).toLocaleString("fr-FR")} · ${existing.edits.length} modification(s)` : undefined;
+  void showMenu(start, notice ?? undefined, { onMods: () => showModsScreen(manager, () => {}), save: saveInfo });
 } else if ((window as unknown as { __agafError?: string }).__agafError) {
   void showMenu(start, (window as unknown as { __agafError?: string }).__agafError);
 }
