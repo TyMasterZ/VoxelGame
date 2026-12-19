@@ -114,7 +114,7 @@ async function autostart(): Promise<boolean> {
   return true;
 }
 
-if (!(await autostart())) {
+if (notice || !(await autostart())) {
   void showMenu(start, notice ?? undefined, () => showModsScreen(manager, () => {}));
 } else if ((window as unknown as { __agafError?: string }).__agafError) {
   void showMenu(start, (window as unknown as { __agafError?: string }).__agafError);
