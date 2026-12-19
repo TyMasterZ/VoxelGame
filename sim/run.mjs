@@ -127,6 +127,8 @@ async function main() {
     });
 
     await step("fermeture de l'hôte : B est prévenu", async () => {
+      // l'hôte laisse une trace dans le monde et force l'écriture de sa sauvegarde avant de partir
+      await ev("a", "(async () => { const a = window.__agaf; a.world.setBlock(7, 40, 7, 1); a.game.onEdit(7, 40, 7, 1); await a.saver.flush(); return true; })()");
       agent("a", "open", { query: "?" }); // quitte la partie, ferme la salle
       await waitFor(
         "B averti",
@@ -134,6 +136,17 @@ async function main() {
         "sessionStorage.getItem('agaf.msg') !== null || document.body.innerText.includes('fermée')",
         60000,
       );
+    });
+
+    await step("l'hôte reprend sa partie sauvegardée : un client retrouve le monde", async () => {
+      agent("a", "open", { query: "?autostart=host-continue&name=Alice" });
+      const code = await waitFor("nouveau code de salle", "a", "window.__agaf && window.__agaf.roomCode");
+      if (await ev("a", "window.__agaf.world.getBlock(7, 40, 7)") !== 1) throw new Error("le bloc sauvegardé manque chez l'hôte relancé");
+      agent("b", "open", { query: `?autostart=join&code=${code}&name=Bob` });
+      await waitFor("B en partie", "b", "window.__agaf && window.__agaf.session.mode === 'client'", 30000);
+      await waitFor("B voit le bloc sauvegardé", "b", "window.__agaf.world.getBlock(7, 40, 7) === 1");
+      const seed = await ev("b", "window.__agaf.seed");
+      if (seed !== 7) throw new Error(`seed inattendue : ${seed}`);
     });
   } catch {
     // le détail est déjà affiché ; on garde les journaux pour le diagnostic
@@ -146,7 +159,7 @@ async function main() {
 
   const failed = results.filter((r) => !r.ok).length;
   console.log(failed === 0 ? `\nTout est passé (${results.length} étapes).` : `\n${failed} échec(s).`);
-  process.exit(failed === 0 && results.length === 8 + 1 ? 0 : 1);
+  process.exit(failed === 0 && results.length === 10 ? 0 : 1);
 }
 
 main();

@@ -6,7 +6,7 @@ export const SAVE_VERSION = 1;
 /** Garde-fou à la lecture : une sauvegarde bien plus grande n'a pas pu être produite par le jeu. */
 const MAX_EDITS = 5_000_000;
 
-/** Sauvegarde d'une partie solo : seed + journal des modifications (par nom de bloc) + joueur. */
+/** Sauvegarde d'une partie (solo ou hébergée) : seed + journal des modifications (par nom de bloc) + joueur local. */
 export interface SaveData {
   version: typeof SAVE_VERSION;
   seed: number;
@@ -61,6 +61,9 @@ export function applySave(world: World, game: Game, save: SaveData): { skipped: 
   return { skipped };
 }
 
+/** Texte du menu pour une sauvegarde : date et nombre de modifications. */
+export const describeSave = (save: SaveData): string => `${new Date(save.savedAt).toLocaleString("fr-FR")} · ${save.edits.length} modification(s)`;
+
 /** Les mods de la sauvegarde sont-ils exactement ceux qui sont actifs ? */
 export function sameMods(a: ModRef[], b: ModRef[]): boolean {
   const key = (m: ModRef) => `${m.id}@${m.version}#${m.hash}`;
@@ -90,7 +93,8 @@ export class MemorySaveStorage implements SaveStorage {
 
 const DB_NAME = "agaf-saves";
 const STORE = "saves";
-const SLOT = "solo";
+/** Emplacements de sauvegarde : une partie solo et une partie hébergée. */
+export type SaveSlot = "solo" | "host";
 
 const wrap = <T>(req: IDBRequest<T>): Promise<T> =>
   new Promise((resolve, reject) => {
@@ -98,9 +102,11 @@ const wrap = <T>(req: IDBRequest<T>): Promise<T> =>
     req.onerror = () => reject(req.error ?? new Error("IndexedDB : erreur"));
   });
 
-/** Emplacement unique de sauvegarde solo dans IndexedDB. */
+/** Un emplacement de sauvegarde dans IndexedDB. */
 export class IdbSaveStorage implements SaveStorage {
   private db: Promise<IDBDatabase> | null = null;
+
+  constructor(private slot: SaveSlot = "solo") {}
 
   private store(mode: IDBTransactionMode): Promise<IDBObjectStore> {
     this.db ??= new Promise((resolve, reject) => {
@@ -113,13 +119,13 @@ export class IdbSaveStorage implements SaveStorage {
   }
 
   async load() {
-    return parseSave(await wrap((await this.store("readonly")).get(SLOT)));
+    return parseSave(await wrap((await this.store("readonly")).get(this.slot)));
   }
   async save(data: SaveData) {
-    await wrap((await this.store("readwrite")).put(data, SLOT));
+    await wrap((await this.store("readwrite")).put(data, this.slot));
   }
   async clear() {
-    await wrap((await this.store("readwrite")).delete(SLOT));
+    await wrap((await this.store("readwrite")).delete(this.slot));
   }
 }
 
