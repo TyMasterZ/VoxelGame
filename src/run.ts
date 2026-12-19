@@ -13,6 +13,7 @@ import { ChunkRenderer } from "./render/chunkRenderer";
 import { createRenderer } from "./render/renderer";
 import { ChatUi } from "./ui/chat";
 import { Hud } from "./ui/hud";
+import { PerfOverlay } from "./ui/perf";
 import type { World } from "./world/world";
 
 const MOUSE_SENSITIVITY = 0.0022;
@@ -50,6 +51,10 @@ export function runGame({ world, game, session, seed, active, notices = [], room
   const chunks = new ChunkRenderer(view.scene, world, { viewDistance, meshBudget: 4, meshBudgetMs: 6, atlas: atlas?.texture });
   const avatars = new Avatars(view.scene);
   const input = new Input(view.renderer.domElement);
+  const perf = new PerfOverlay(document.body, () => {
+    const r = view.renderer;
+    return `écran ${r.domElement.width}×${r.domElement.height} · pixelRatio ${r.getPixelRatio()} · vue ${chunks.viewDistance} chunks · F3 : masquer`;
+  });
   const hud = new Hud(document.body, game, atlas?.tileUrl);
   input.onLockChange((locked) => hud.setLocked(locked));
   view.camera.rotation.order = "YXZ";
@@ -106,7 +111,11 @@ export function runGame({ world, game, session, seed, active, notices = [], room
     return "";
   };
 
+  let lastFrame = performance.now();
   startLoop((dt) => {
+    const frameStart = performance.now();
+    const frameMs = frameStart - lastFrame;
+    lastFrame = frameStart;
     const { dx, dy } = input.consumeLook();
     game.player.look(-dx * MOUSE_SENSITIVITY, -dy * MOUSE_SENSITIVITY);
     const slot = input.consumeSlotKey();
@@ -135,10 +144,15 @@ export function runGame({ world, game, session, seed, active, notices = [], room
     outline.visible = t !== null;
     if (t) outline.position.set(t.x + 0.5, t.y + 0.5, t.z + 0.5);
 
+    const t0 = performance.now();
     chunks.update(ex, ez);
+    const t1 = performance.now();
     hud.setInfo(infoText(), copyCode);
     hud.update();
     view.render();
+    const t2 = performance.now();
+    const info = view.renderer.info.render;
+    perf.frame({ frameMs, chunksMs: t1 - t0, renderMs: t2 - t1, calls: info.calls, triangles: info.triangles, meshes: chunks.loadedMeshes });
   });
 
   // Dernier enregistrement quand l'onglet est masqué ou fermé (au mieux : l'écriture est asynchrone).
