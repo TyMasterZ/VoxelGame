@@ -36,6 +36,8 @@ export class PerfOverlay {
   constructor(
     parent: HTMLElement,
     private extra: () => string,
+    /** Reçoit un résumé toutes les 500 ms (diagnostic). */
+    private sink?: (summary: ReturnType<typeof summarize>, top: number[]) => void,
   ) {
     this.el = document.createElement("div");
     this.el.style.cssText =
@@ -54,8 +56,9 @@ export class PerfOverlay {
     this.samples.push(stats);
     const now = performance.now();
     if (now - this.since < 500) return;
+    const s = summarize(this.samples);
+    this.sink?.(s, this.samples.map((f) => +f.frameMs.toFixed(1)).sort((a, b) => b - a).slice(0, 5));
     if (this.visible) {
-      const s = summarize(this.samples);
       this.el.textContent =
         `${s.fps.toFixed(0)} FPS · pire frame ${s.worstMs.toFixed(1)} ms · ${s.slow} saut(s)\n` +
         `chunks ${s.chunksMs.toFixed(2)} ms · rendu (CPU) ${s.renderMs.toFixed(2)} ms\n` +

@@ -14,6 +14,7 @@ import { createRenderer } from "./render/renderer";
 import { ChatUi } from "./ui/chat";
 import { Hud } from "./ui/hud";
 import { PerfOverlay } from "./ui/perf";
+import { startPerfReport } from "./ui/perfReport";
 import type { World } from "./world/world";
 
 const MOUSE_SENSITIVITY = 0.0022;
@@ -51,10 +52,26 @@ export function runGame({ world, game, session, seed, active, notices = [], room
   const chunks = new ChunkRenderer(view.scene, world, { viewDistance, meshBudget: 4, meshBudgetMs: 6, atlas: atlas?.texture });
   const avatars = new Avatars(view.scene);
   const input = new Input(view.renderer.domElement);
-  const perf = new PerfOverlay(document.body, () => {
+  const report = import.meta.env.DEV ? startPerfReport() : undefined;
+  let prev = { yaw: 0, x: 0, z: 0, at: performance.now() };
+  const perf = new PerfOverlay(
+    document.body,
+    () => {
     const r = view.renderer;
-    return `écran ${r.domElement.width}×${r.domElement.height} · pixelRatio ${r.getPixelRatio()} · vue ${chunks.viewDistance} chunks · F3 : masquer`;
-  });
+      return `écran ${r.domElement.width}×${r.domElement.height} · pixelRatio ${r.getPixelRatio()} · vue ${chunks.viewDistance} chunks · F3 : masquer`;
+    },
+    report &&
+      ((s, top) => {
+        // ce que faisait le joueur pendant la fenêtre : tourne-t-il, avance-t-il, la souris est-elle capturée ?
+        const p = game.player;
+        const now = performance.now();
+        const dt = Math.max(0.001, (now - prev.at) / 1000);
+        const turn = Math.abs(p.yaw - prev.yaw) / dt;
+        const speed = Math.hypot(p.x - prev.x, p.z - prev.z) / dt;
+        prev = { yaw: p.yaw, x: p.x, z: p.z, at: now };
+        report({ fps: +s.fps.toFixed(1), worstMs: +s.worstMs.toFixed(1), slow: s.slow, top, chunksMs: +s.chunksMs.toFixed(2), renderMs: +s.renderMs.toFixed(2), calls: s.calls, triangles: s.triangles, meshes: s.meshes, turn: +turn.toFixed(2), speed: +speed.toFixed(1), locked: document.pointerLockElement !== null, hidden: document.hidden });
+      }),
+  );
   const hud = new Hud(document.body, game, atlas?.tileUrl);
   input.onLockChange((locked) => hud.setLocked(locked));
   view.camera.rotation.order = "YXZ";
