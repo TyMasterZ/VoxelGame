@@ -1,36 +1,34 @@
 import type { Game } from "../game";
-import { slotIcon } from "./hotbarIcon";
+import { HOTBAR_SIZE } from "../inventory";
+import { CELL_CSS, renderCell } from "./itemCell";
 
 /** Réticule, hotbar et message « cliquer pour jouer ». */
 export class Hud {
   private slots: HTMLElement[] = [];
   private prompt: HTMLElement;
   private shown = -1;
+  private shownRev = -1;
   private info: HTMLElement;
   private infoText = "";
   private modBox: HTMLElement;
   private modLines = new Map<string, HTMLElement>();
   private locked = false;
-  private chatOpen = false;
+  private overlayOpen = false;
 
   constructor(
     parent: HTMLElement,
     private game: Game,
     /** Fournit l'image d'une tuile de texture (atlas) pour les icônes de la hotbar. */
-    tileUrl: (tile: number) => string | null = () => null,
+    private tileUrl: (tile: number) => string | null = () => null,
   ) {
     const style = document.createElement("style");
-    style.textContent = `
+    style.textContent = `${CELL_CSS}
       .hud-cross { position: fixed; left: 50%; top: 50%; width: 18px; height: 18px; margin: -9px 0 0 -9px; pointer-events: none; }
       .hud-cross::before, .hud-cross::after { content: ""; position: absolute; background: #fff; mix-blend-mode: difference; }
       .hud-cross::before { left: 8px; top: 0; width: 2px; height: 18px; }
       .hud-cross::after { top: 8px; left: 0; height: 2px; width: 18px; }
       .hud-bar { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); display: flex; gap: 6px; pointer-events: none; }
-      .hud-slot { width: 48px; height: 48px; box-sizing: border-box; border: 3px solid #444; background: rgba(0,0,0,.45); position: relative; }
-      .hud-slot.sel { border-color: #fff; }
-      .hud-slot i { position: absolute; inset: 6px; display: block; overflow: hidden; image-rendering: pixelated; }
-      .hud-slot i s { display: block; text-decoration: none; }
-      .hud-slot b { position: absolute; left: 3px; top: 1px; font: 11px monospace; color: #fff; }
+      .cell.sel { border-color: #fff; }
       .hud-info { position: fixed; left: 10px; top: 10px; color: #fff; font: 14px sans-serif; background: rgba(0,0,0,.45); padding: 6px 10px; border-radius: 6px; white-space: pre; user-select: none; }
       .hud-info.click { cursor: pointer; }
       .hud-mods { position: fixed; right: 10px; top: 10px; display: flex; flex-direction: column; gap: 4px; align-items: flex-end; pointer-events: none; }
@@ -47,24 +45,12 @@ export class Hud {
 
     const bar = document.createElement("div");
     bar.className = "hud-bar";
-    game.hotbar.forEach((id, i) => {
-      const def = game.world.registry.get(id);
+    for (let i = 0; i < HOTBAR_SIZE; i++) {
       const slot = document.createElement("div");
-      slot.className = "hud-slot";
-      slot.title = def.name;
-      const icon = slotIcon(def, game.world.registry.tilesOf(id), tileUrl);
-      const face = document.createElement("i");
-      const top = document.createElement("s");
-      const side = document.createElement("s");
-      top.style.cssText = `height:30%;background:${icon.top}`;
-      side.style.cssText = `height:70%;background:${icon.side}`;
-      face.append(top, side);
-      const label = document.createElement("b");
-      label.textContent = String(i + 1);
-      slot.append(face, label);
+      slot.className = "cell";
       bar.appendChild(slot);
       this.slots.push(slot);
-    });
+    }
     parent.appendChild(bar);
 
     this.info = document.createElement("div");
@@ -79,7 +65,7 @@ export class Hud {
     this.prompt = document.createElement("div");
     this.prompt.className = "hud-prompt";
     this.prompt.innerHTML =
-      "Cliquer pour jouer<small>ZQSD / WASD : se déplacer · Espace : sauter · Maj : courir<br>Clic gauche : casser · Clic droit : poser · 1-9 / molette : bloc · Échap : pause</small>";
+      "Cliquer pour jouer<small>ZQSD / WASD : se déplacer · Espace : sauter · Maj : courir<br>Clic gauche : casser (le bloc est ramassé) · Clic droit : poser (consomme un bloc) · 1-9 / molette : bloc · E : inventaire · Échap : pause</small>";
     parent.appendChild(this.prompt);
   }
 
@@ -98,14 +84,14 @@ export class Hud {
     this.refreshPrompt();
   }
 
-  /** Masque le message « cliquer pour jouer » pendant la saisie du chat. */
-  setChatOpen(open: boolean): void {
-    this.chatOpen = open;
+  /** Masque le message « cliquer pour jouer » pendant la saisie du chat ou l'écran d'inventaire. */
+  setOverlayOpen(open: boolean): void {
+    this.overlayOpen = open;
     this.refreshPrompt();
   }
 
   private refreshPrompt(): void {
-    this.prompt.style.display = this.locked || this.chatOpen ? "none" : "flex";
+    this.prompt.style.display = this.locked || this.overlayOpen ? "none" : "flex";
   }
 
   /** Ligne d'information ajoutée par un mod (null la retire). Texte brut uniquement. */
@@ -125,6 +111,12 @@ export class Hud {
   }
 
   update(): void {
+    const inv = this.game.inventory;
+    if (this.shownRev !== inv.revision) {
+      this.shownRev = inv.revision;
+      const registry = this.game.world.registry;
+      this.slots.forEach((s, i) => renderCell(s, inv.slots[i] ?? null, registry, this.tileUrl, String(i + 1)));
+    }
     if (this.shown === this.game.selected) return;
     this.shown = this.game.selected;
     this.slots.forEach((s, i) => s.classList.toggle("sel", i === this.shown));

@@ -1,4 +1,5 @@
 import type { Game } from "../game";
+import { INVENTORY_SIZE, MAX_STACK, type SavedSlot } from "../inventory";
 import type { ModRef } from "../modding/api";
 import type { World } from "../world/world";
 
@@ -14,13 +15,15 @@ export interface SaveData {
   player: { x: number; y: number; z: number; yaw: number; pitch: number };
   edits: [number, number, number, string][];
   mods: ModRef[];
+  /** Absent des sauvegardes antérieures à l'inventaire. */
+  inventory?: SavedSlot[];
 }
 
 export function createSave(world: World, game: Game, seed: number, mods: ModRef[], now = Date.now()): SaveData {
   const p = game.player;
   const edits: SaveData["edits"] = [];
   for (const e of world.allEdits()) edits.push([e.x, e.y, e.z, world.registry.get(e.id).name]);
-  return { version: SAVE_VERSION, seed, savedAt: now, player: { x: p.x, y: p.y, z: p.z, yaw: p.yaw, pitch: p.pitch }, edits, mods: mods.map((m) => ({ ...m })) };
+  return { version: SAVE_VERSION, seed, savedAt: now, player: { x: p.x, y: p.y, z: p.z, yaw: p.yaw, pitch: p.pitch }, edits, mods: mods.map((m) => ({ ...m })), inventory: game.inventory.toSaved(world.registry) };
 }
 
 const isInt = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && Math.abs(v) < 2 ** 30;
@@ -43,7 +46,17 @@ export function parseSave(raw: unknown): SaveData | null {
     if (!isRec(m) || typeof m.id !== "string" || typeof m.version !== "string" || typeof m.hash !== "string") return null;
     mods.push({ id: m.id, version: m.version, hash: m.hash });
   }
-  return { version: SAVE_VERSION, seed: raw.seed, savedAt: raw.savedAt, player: { x: p.x, y: p.y, z: p.z, yaw: p.yaw, pitch: p.pitch }, edits, mods };
+  let inventory: SavedSlot[] | undefined;
+  if (raw.inventory !== undefined) {
+    if (!Array.isArray(raw.inventory) || raw.inventory.length > INVENTORY_SIZE) return null;
+    inventory = [];
+    for (const s of raw.inventory) {
+      if (s === null) inventory.push(null);
+      else if (Array.isArray(s) && s.length === 2 && typeof s[0] === "string" && s[0].length <= 100 && isInt(s[1]) && s[1] >= 1 && s[1] <= MAX_STACK) inventory.push([s[0], s[1]]);
+      else return null;
+    }
+  }
+  return { version: SAVE_VERSION, seed: raw.seed, savedAt: raw.savedAt, player: { x: p.x, y: p.y, z: p.z, yaw: p.yaw, pitch: p.pitch }, edits, mods, ...(inventory ? { inventory } : {}) };
 }
 
 /** Rejoue la sauvegarde ; renvoie le nombre de modifications ignorées (bloc d'un mod absent, hors limites). */
@@ -58,6 +71,7 @@ export function applySave(world: World, game: Game, save: SaveData): { skipped: 
   game.player.setPosition(p.x, p.y, p.z);
   game.player.yaw = p.yaw;
   game.player.pitch = p.pitch;
+  if (save.inventory) skipped += game.inventory.load(save.inventory, world.registry);
   return { skipped };
 }
 

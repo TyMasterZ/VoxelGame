@@ -14,6 +14,7 @@ export class Input {
   private slotKey: number | null = null;
   private lockListeners: ((locked: boolean) => void)[] = [];
   private chatFn: ((prefill: string) => void) | null = null;
+  private inventoryFn: (() => void) | null = null;
 
   constructor(private target: HTMLElement) {
     window.addEventListener("keydown", (e) => {
@@ -22,6 +23,11 @@ export class Input {
       if (this.locked && this.chatFn && (e.code === "Enter" || e.code === "KeyT" || e.key === "/")) {
         e.preventDefault();
         this.chatFn(e.key === "/" ? "/" : "");
+        return;
+      }
+      if (this.locked && this.inventoryFn && e.code === "KeyE") {
+        e.preventDefault();
+        this.inventoryFn();
         return;
       }
       this.keys.add(e.code);
@@ -79,6 +85,11 @@ export class Input {
   /** Appelé quand le joueur ouvre le chat (Entrée, T ou /). */
   onChatKey(fn: (prefill: string) => void): void {
     this.chatFn = fn;
+  }
+
+  /** Appelé quand le joueur appuie sur E (ouvrir l'inventaire) : la souris est alors libérée. */
+  onInventoryKey(fn: () => void): void {
+    this.inventoryFn = fn;
   }
 
   /** Redemande la capture de la souris (après le chat). */

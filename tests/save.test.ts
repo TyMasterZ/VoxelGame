@@ -21,6 +21,8 @@ describe("sauvegarde solo", () => {
     a.world.setBlock(5, surface, 5, AIR);
     a.game.player.setPosition(7.5, 50, -2.5);
     a.game.player.yaw = 1.25;
+    a.game.inventory.add(stone, 70); // 64 + 6 : deux piles
+    a.game.inventory.add(a.registry.idOf("base:sand")!, 3);
 
     const json = JSON.parse(JSON.stringify(createSave(a.world, a.game, 99, [])));
     const save = parseSave(json);
@@ -33,6 +35,11 @@ describe("sauvegarde solo", () => {
     expect(b.world.getBlock(5, surface, 5)).toBe(AIR);
     expect(b.game.player.x).toBe(7.5);
     expect(b.game.player.yaw).toBe(1.25);
+    expect(b.game.inventory.slots.slice(0, 3)).toEqual([
+      { id: stone, count: 64 },
+      { id: stone, count: 6 },
+      { id: b.registry.idOf("base:sand"), count: 3 },
+    ]);
     expect([...b.world.allEdits()].length).toBe([...a.world.allEdits()].length);
   });
 
@@ -43,6 +50,35 @@ describe("sauvegarde solo", () => {
     const b = make();
     expect(applySave(b.world, b.game, save).skipped).toBe(1);
     expect(b.world.getBlock(2, 30, 2)).toBe(b.registry.idOf("base:stone"));
+  });
+
+  test("une sauvegarde sans inventaire (ancien format) se charge, inventaire vide", () => {
+    const a = make();
+    const save = createSave(a.world, a.game, 99, []);
+    delete save.inventory;
+    const parsed = parseSave(JSON.parse(JSON.stringify(save)));
+    expect(parsed).not.toBeNull();
+    const b = make();
+    b.game.inventory.add(1, 5);
+    expect(applySave(b.world, b.game, parsed!)).toEqual({ skipped: 0 });
+    expect(b.game.inventory.count(1)).toBe(5); // inchangé : rien à restaurer
+  });
+
+  test("un bloc de mod absent dans l'inventaire est ignoré et compté", () => {
+    const a = make();
+    const save = createSave(a.world, a.game, 99, []);
+    save.inventory = [["mod:absent", 4], ["base:stone", 2]];
+    const b = make();
+    expect(applySave(b.world, b.game, save).skipped).toBe(1);
+    expect(b.game.inventory.slots[0]).toBeNull();
+    expect(b.game.inventory.slots[1]).toEqual({ id: b.registry.idOf("base:stone"), count: 2 });
+  });
+
+  test("parseSave refuse un inventaire mal formé", () => {
+    const good = createSave(make().world, make().game, 1, []);
+    const bads: unknown[] = ["x", [["a", 0]], [["a", 65]], [["a", 1.5]], [[1, 2]], [["a"]], Array(37).fill(null)];
+    for (const inv of bads) expect(parseSave({ ...good, inventory: inv })).toBeNull();
+    expect(parseSave({ ...good, inventory: [null, ["base:stone", 64]] })).not.toBeNull();
   });
 
   test("parseSave refuse les données mal formées", () => {

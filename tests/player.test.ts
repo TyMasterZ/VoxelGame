@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { Game, REACH } from "../src/game";
 import { NO_INPUT, PLAYER_HEIGHT, Player } from "../src/player/controller";
+import { HOTBAR_SIZE } from "../src/inventory";
 import { raycast } from "../src/player/raycast";
 import { AIR, createDefaultRegistry } from "../src/world/blocks";
 import { World } from "../src/world/world";
@@ -152,11 +153,11 @@ describe("Game : poser / casser", () => {
     g.updateTarget();
   };
 
-  test("apparaît sur la surface et a une hotbar de blocs solides", () => {
+  test("apparaît sur la surface avec un inventaire vide", () => {
     const g = new Game(flatWorld(), 3.5, 3.5);
     expect(g.player.y).toBeCloseTo(11.01);
-    expect(g.hotbar.length).toBeGreaterThan(0);
-    expect(g.hotbar.every((id) => g.world.registry.get(id).solid)).toBe(true);
+    expect(g.inventory.slots.every((s) => s === null)).toBe(true);
+    expect(g.selectedBlock()).toBe(AIR);
   });
 
   test("casse le bloc visé", () => {
@@ -164,8 +165,10 @@ describe("Game : poser / casser", () => {
     for (let i = 0; i < 60; i++) g.update(1 / 60, NO_INPUT);
     lookDown(g);
     expect(g.target).toMatchObject({ x: 3, y: 10, z: 3 });
+    const id = g.world.getBlock(3, 10, 3);
     expect(g.breakTarget()).toBe(true);
     expect(g.world.getBlock(3, 10, 3)).toBe(AIR);
+    expect(g.inventory.count(id)).toBe(1); // le bloc cassé est ramassé
   });
 
   test("ne peut pas casser sans cible ni hors portée", () => {
@@ -190,18 +193,46 @@ describe("Game : poser / casser", () => {
     g.player.yaw = Math.PI / 2; // regarde vers -X
     g.player.pitch = -0.5;
     g.updateTarget();
-    g.select(2);
+    const stone = g.world.registry.require("base:stone");
+    g.inventory.add(stone, 2);
+    g.select(0);
     expect(g.placeTarget()).toBe(true);
     const t = g.target!;
-    expect(g.world.getBlock(t.x + t.nx, t.y + t.ny, t.z + t.nz)).toBe(g.hotbar[2]);
+    expect(g.world.getBlock(t.x + t.nx, t.y + t.ny, t.z + t.nz)).toBe(stone);
+    expect(g.inventory.count(stone)).toBe(1); // la pose consomme un bloc
+  });
+
+  test("sans bloc dans la case sélectionnée, rien n'est posé", () => {
+    const g = new Game(flatWorld(), 3.5, 3.5);
+    for (let i = 0; i < 60; i++) g.update(1 / 60, NO_INPUT);
+    g.player.setPosition(6.5, 11.01, 3.5);
+    g.player.yaw = Math.PI / 2;
+    g.player.pitch = -0.5;
+    g.updateTarget();
+    expect(g.placeTarget()).toBe(false);
+    const stone = g.world.registry.require("base:stone");
+    g.inventory.add(stone);
+    g.select(3); // case vide
+    expect(g.placeTarget()).toBe(false);
+  });
+
+  test("la dernière pile posée vide la case", () => {
+    const g = new Game(flatWorld(), 3.5, 3.5);
+    for (let i = 0; i < 60; i++) g.update(1 / 60, NO_INPUT);
+    g.player.setPosition(6.5, 11.01, 3.5);
+    g.player.yaw = Math.PI / 2;
+    g.player.pitch = -0.5;
+    g.updateTarget();
+    g.inventory.add(g.world.registry.require("base:dirt"));
+    expect(g.placeTarget()).toBe(true);
+    expect(g.inventory.slots[0]).toBeNull();
   });
 
   test("select boucle sur la hotbar", () => {
     const g = new Game(flatWorld());
-    const n = g.hotbar.length;
     g.select(-1);
-    expect(g.selected).toBe(n - 1);
-    g.select(n);
+    expect(g.selected).toBe(HOTBAR_SIZE - 1);
+    g.select(HOTBAR_SIZE);
     expect(g.selected).toBe(0);
   });
 });
