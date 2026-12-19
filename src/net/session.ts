@@ -1,0 +1,45 @@
+import type { RemotePlayer } from "./remotePlayers";
+
+/** Ce que la boucle de jeu voit d'une partie, qu'elle soit solo, hébergée ou rejointe. */
+export interface Session {
+  readonly mode: "solo" | "host" | "client";
+  readonly localId: number;
+  readonly localName: string;
+  readonly remotes: ReadonlyMap<number, RemotePlayer>;
+  /** Le joueur local vient de modifier un bloc. */
+  onLocalEdit(x: number, y: number, z: number, blockId: number): void;
+  /** Le joueur local envoie une ligne de discussion (ou une commande « /… »). */
+  sendChat(text: string): void;
+  /** Affichage d'un message de discussion reçu (ou émis localement par l'hôte). */
+  onChatMessage?: (from: string, text: string) => void;
+  /** Hôte et solo uniquement : branché par la partie pour traiter les lignes tapées (commandes de mods comprises). */
+  onChatRequest?: (player: { id: number; name: string }, text: string) => void;
+  /** Hôte et solo uniquement : diffuse un message à tous les joueurs. */
+  say?(from: string, text: string): void;
+  /** Un joueur arrive / part (hôte et client). */
+  onPlayerJoin?: (id: number, name: string) => void;
+  onPlayerLeave?: (id: number, name: string) => void;
+  /** Appelé à chaque frame : envois périodiques + lissage des joueurs distants. */
+  tick(dt: number): void;
+  dispose(): void;
+}
+
+export class SoloSession implements Session {
+  readonly mode = "solo" as const;
+  readonly localId = 0;
+  readonly remotes = new Map<number, RemotePlayer>();
+  onChatMessage?: (from: string, text: string) => void;
+  /** Branché par la partie : traite la ligne (commandes de mods comprises). */
+  onChatRequest?: (player: { id: number; name: string }, text: string) => void;
+  constructor(readonly localName: string) {}
+  sendChat(text: string): void {
+    this.onChatRequest?.({ id: this.localId, name: this.localName }, text);
+  }
+  /** Diffusion (ici : affichage local). */
+  say(from: string, text: string): void {
+    this.onChatMessage?.(from, text);
+  }
+  onLocalEdit(): void {}
+  tick(): void {}
+  dispose(): void {}
+}

@@ -1,0 +1,5 @@
+{
+  "ores": [
+    { "block": "rubis", "minY": 2, "maxY": 22, "chance": 0.006 }
+  ]
+}

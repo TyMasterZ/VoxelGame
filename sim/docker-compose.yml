@@ -1,0 +1,62 @@
+# Simulation de deux joueurs sur deux machines / deux sous-réseaux distincts.
+#
+#   player_a (net_a 172.30.1.0/24) --\                      /-- peerserver (net_c 172.30.3.10)
+#                                     router (.254 partout)
+#   player_b (net_b 172.30.2.0/24) --/
+#
+# net_a et net_b sont « internal » : aucune sortie vers l'extérieur, et aucun chemin direct
+# entre eux. Tout passe par le routeur, qui ajoute latence/perte (tc netem).
+name: agaf-sim
+
+networks:
+  net_a:
+    driver_opts: { com.docker.network.bridge.enable_ip_masquerade: "false" }
+    ipam: { config: [{ subnet: 172.30.1.0/24 }] }
+  net_b:
+    driver_opts: { com.docker.network.bridge.enable_ip_masquerade: "false" }
+    ipam: { config: [{ subnet: 172.30.2.0/24 }] }
+  net_c:
+    driver_opts: { com.docker.network.bridge.enable_ip_masquerade: "false" }
+    ipam: { config: [{ subnet: 172.30.3.0/24 }] }
+
+x-player: &player
+  build: { context: ., dockerfile: Dockerfile.player }
+  cap_add: [NET_ADMIN] # uniquement pour ajouter la route vers les autres sous-réseaux
+  shm_size: 512m
+  volumes:
+    - ../dist-sim:/app:ro
+    - ./agent:/opt/agent/sim:ro
+    - ./out:/out
+  depends_on: [router, peerserver]
+
+services:
+  router:
+    build: { context: ., dockerfile: Dockerfile.router }
+    cap_add: [NET_ADMIN]
+    sysctls: { net.ipv4.ip_forward: "1" }
+    environment:
+      DELAY_MS: ${SIM_DELAY_MS:-40}
+      LOSS_PCT: ${SIM_LOSS_PCT:-1}
+    networks:
+      net_a: { ipv4_address: 172.30.1.254 }
+      net_b: { ipv4_address: 172.30.2.254 }
+      net_c: { ipv4_address: 172.30.3.254 }
+
+  peerserver:
+    build: { context: ., dockerfile: Dockerfile.peerserver }
+    cap_add: [NET_ADMIN]
+    environment: { GW: 172.30.3.254 }
+    networks:
+      net_c: { ipv4_address: 172.30.3.10 }
+
+  player_a:
+    <<: *player
+    environment: { GW: 172.30.1.254 }
+    networks:
+      net_a: { ipv4_address: 172.30.1.10 }
+
+  player_b:
+    <<: *player
+    environment: { GW: 172.30.2.254 }
+    networks:
+      net_b: { ipv4_address: 172.30.2.10 }

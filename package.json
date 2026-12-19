@@ -7,7 +7,13 @@
     "build": "vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "signal": "peerjs --port 9000 --path /",
+    "dev:local": "vite --mode signal-local",
+    "build:sim": "vite build --mode sim --outDir dist-sim",
+    "sim:up": "npm run build:sim && docker compose -f sim/docker-compose.yml up -d --build",
+    "sim:test": "node sim/run.mjs",
+    "sim:down": "docker compose -f sim/docker-compose.yml down"
   },
   "keywords": [],
   "author": "",
@@ -19,6 +25,7 @@
   },
   "devDependencies": {
     "@types/three": "^0.187.0",
+    "peer": "^1.0.2",
     "typescript": "^7.1.2",
     "vite": "^8.4.4",
     "vitest": "^5.1.2"

@@ -1,0 +1,105 @@
+import { AIR, type BlockRegistry } from "./blocks";
+import { blockIndex, CHUNK_HEIGHT, CHUNK_SIZE, Chunk, chunkKey } from "./chunk";
+
+export type ChunkGenerator = (chunk: Chunk) => void;
+
+export interface BlockEdit {
+  x: number;
+  y: number;
+  z: number;
+  id: number;
+}
+
+const floorDiv = (a: number, b: number) => Math.floor(a / b);
+const mod = (a: number, b: number) => ((a % b) + b) % b;
+
+export class World {
+  private chunks = new Map<string, Chunk>();
+  /** Journal des modifications par chunk : survit au déchargement, seul état à synchroniser. */
+  private edits = new Map<string, Map<number, number>>();
+  private dirty = new Set<string>();
+  /** Incrémenté à chaque modification : sert à savoir si une sauvegarde est à jour. */
+  revision = 0;
+  /** Appelé après chaque modification effective d'un bloc (toutes origines : local, réseau, mod). */
+  onChange?: (x: number, y: number, z: number, previous: number, next: number) => void;
+
+  constructor(
+    readonly registry: BlockRegistry,
+    private generate: ChunkGenerator,
+  ) {}
+
+  /** Charge (génère + applique le journal) le chunk s'il n'est pas en mémoire. */
+  getChunk(cx: number, cz: number): Chunk {
+    const key = chunkKey(cx, cz);
+    let chunk = this.chunks.get(key);
+    if (!chunk) {
+      chunk = new Chunk(cx, cz);
+      this.generate(chunk);
+      const edits = this.edits.get(key);
+      if (edits) for (const [index, id] of edits) chunk.data[index] = id;
+      this.chunks.set(key, chunk);
+    }
+    return chunk;
+  }
+
+  hasChunk(cx: number, cz: number): boolean {
+    return this.chunks.has(chunkKey(cx, cz));
+  }
+
+  unloadChunk(cx: number, cz: number): void {
+    this.chunks.delete(chunkKey(cx, cz));
+  }
+
+  getBlock(x: number, y: number, z: number): number {
+    if (y < 0 || y >= CHUNK_HEIGHT) return AIR;
+    const chunk = this.getChunk(floorDiv(x, CHUNK_SIZE), floorDiv(z, CHUNK_SIZE));
+    return chunk.get(mod(x, CHUNK_SIZE), y, mod(z, CHUNK_SIZE));
+  }
+
+  /** Modifie un bloc, l'inscrit au journal et marque les chunks à remailler. */
+  setBlock(x: number, y: number, z: number, id: number): boolean {
+    if (y < 0 || y >= CHUNK_HEIGHT) return false;
+    const cx = floorDiv(x, CHUNK_SIZE);
+    const cz = floorDiv(z, CHUNK_SIZE);
+    const lx = mod(x, CHUNK_SIZE);
+    const lz = mod(z, CHUNK_SIZE);
+    const chunk = this.getChunk(cx, cz);
+    const previous = chunk.get(lx, y, lz);
+    if (previous === id) return false;
+    chunk.set(lx, y, lz, id);
+
+    const key = chunkKey(cx, cz);
+    let log = this.edits.get(key);
+    if (!log) this.edits.set(key, (log = new Map()));
+    log.set(blockIndex(lx, y, lz), id);
+    this.revision++;
+
+    this.dirty.add(key);
+    if (lx === 0) this.dirty.add(chunkKey(cx - 1, cz));
+    if (lx === CHUNK_SIZE - 1) this.dirty.add(chunkKey(cx + 1, cz));
+    if (lz === 0) this.dirty.add(chunkKey(cx, cz - 1));
+    if (lz === CHUNK_SIZE - 1) this.dirty.add(chunkKey(cx, cz + 1));
+    this.onChange?.(x, y, z, previous, id);
+    return true;
+  }
+
+  /** Récupère et vide la liste des chunks à remailler. */
+  takeDirty(): string[] {
+    const keys = [...this.dirty];
+    this.dirty.clear();
+    return keys;
+  }
+
+  /** Toutes les modifications (pour sauvegarde / synchronisation réseau). */
+  *allEdits(): Generator<BlockEdit> {
+    for (const [key, log] of this.edits) {
+      const [cx, cz] = key.split(",").map(Number) as [number, number];
+      for (const [index, id] of log) {
+        const lx = index % CHUNK_SIZE;
+        const lz = Math.floor(index / CHUNK_SIZE) % CHUNK_SIZE;
+        const y = Math.floor(index / (CHUNK_SIZE * CHUNK_SIZE));
+        yield { x: cx * CHUNK_SIZE + lx, y, z: cz * CHUNK_SIZE + lz, id };
+      }
+    }
+  }
+}

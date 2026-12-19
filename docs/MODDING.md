@@ -1,0 +1,85 @@
+# Créer un mod
+
+Un mod est un **dossier** que l'on importe depuis `Menu → Mods… → Importer un dossier de mod…`.
+Le mod exemple (`mods/example/`) est installable d'un clic depuis le même écran.
+
+```
+monmod/
+  mod.json        obligatoire
+  blocks.json     blocs (données)
+  worldgen.json   minerais générés dans le terrain
+  main.js         script optionnel (module ES)
+```
+
+Seuls ces quatre fichiers sont lus ; chacun fait 256 Kio maximum.
+
+## mod.json
+
+```json
+{
+  "id": "monmod",
+  "name": "Mon mod",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "description": "Facultatif.",
+  "dependencies": ["autre_mod"]
+}
+```
+
+- `id` : `a-z`, `0-9`, `_`, 2 à 32 caractères, commence par une lettre ; `base` est réservé.
+- `version` : `majeur.mineur.correctif`.
+- `apiVersion` : doit valoir `1` (version actuelle de l'API).
+- `dependencies` : ids de mods chargés avant celui-ci. Dépendance absente ou circulaire → le mod est écarté (les autres se chargent).
+
+## blocks.json
+
+```json
+{ "blocks": [ { "name": "rubis", "top": "#c4142e", "side": "#9d1024", "bottom": "#9d1024" } ] }
+```
+
+- `name` : nom court ; le nom réel est `monmod:rubis` (utilisé partout : réseau, sauvegarde, minerais).
+- `top` obligatoire (`"#rrggbb"` ou entier) ; `side` et `bottom` valent `top` par défaut.
+- `solid` (défaut `true`), `transparent` (défaut `false`).
+- 64 blocs maximum par mod, 255 au total dans le jeu. Les textures PNG ne sont pas encore gérées : les blocs ont des couleurs unies.
+
+## worldgen.json
+
+```json
+{ "ores": [ { "block": "rubis", "minY": 2, "maxY": 22, "chance": 0.006 } ] }
+```
+
+Remplace de la pierre dans `[minY, maxY]` (0 à 63) avec la probabilité `chance` (]0 ; 0,5]) par bloc. `block` est un bloc du mod (nom court) ou d'une dépendance (`autre:bloc`). Le résultat est déterministe : mêmes mods + même seed = même monde chez tous les joueurs.
+
+## main.js (script)
+
+```js
+export default function init(api) {
+  api.registerBlock({ name: "or", top: "#e6c619" });          // pendant init uniquement
+  api.on("blockBroken", (e) => { /* e = { x, y, z, block } */ });
+  api.addCommand("tour", async ({ player, args }) => { /* … */ }, "aide affichée par /help");
+}
+```
+
+| API | Rôle |
+|---|---|
+| `api.registerBlock(def)` | Déclare un bloc (même format que `blocks.json`). `init` seulement. |
+| `api.on(event, fn)` | `blockPlaced`, `blockBroken` (`{x,y,z,block}`), `playerJoin`, `playerLeave` (`{id,name}`), `tick` (`{dt}`, 20 Hz max), `chat` (`{player,text}`). |
+| `api.getBlock(x,y,z)` | `Promise<string \| null>` : nom du bloc, `null` si hors des chunks chargés. |
+| `api.setBlock(x,y,z,name)` | `Promise<boolean>` : **sans effet sur un client** (`false`) ; hôte et solo seulement. Zone chargée uniquement. |
+| `api.players()` | `Promise<{id,name,x,y,z}[]>` |
+| `api.addCommand(name, fn, help)` | Commande `/name`. Exécutée **sur l'hôte** (un client la transmet). `init` seulement. |
+| `api.say(text)` | Message dans le chat de tous (hôte seulement). |
+| `api.ui.setHud(id, texte)` / `clearHud(id)` | Ligne de texte en haut à droite. |
+| `api.isHost` | `true` sur l'hôte et en solo. |
+| `api.log(...)` | Console du navigateur. |
+
+Limites appliquées par le jeu : 10 000 `setBlock`/s, 20 `say`/s, 8 lignes de HUD de 200 caractères, `init` en 5 s, commande en 5 s. Un script qui lève 20 erreurs est désactivé ; une erreur dans un script n'arrête jamais le jeu.
+
+Pas d'accès au DOM, au réseau (`fetch`, `WebSocket`…), au stockage ni à `three.js` : le script tourne dans un Web Worker dont ces API sont retirées.
+**Ce n'est pas une frontière de sécurité complète** (par exemple `import()` d'une URL distante n'est pas bloqué) : n'activez que des mods de confiance. Un mod à script n'est jamais activé sans confirmation.
+
+## Multijoueur
+
+- L'hôte envoie la liste de ses mods `{id, version, empreinte}` ; le client charge **exactement** cette liste depuis ses mods installés (même version et même contenu), quel que soit ce qu'il a activé. Sinon la connexion est refusée avec la liste de ce qui manque.
+- Les scripts s'exécutent chez tous les joueurs (événements, HUD), mais seul l'hôte modifie le monde.
+- Les blocs s'échangent par nom (`monmod:rubis`), jamais par numéro.
