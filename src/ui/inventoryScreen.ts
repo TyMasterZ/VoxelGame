@@ -77,9 +77,9 @@ export class InventoryScreen {
 
     this.root.addEventListener("mousemove", (e) => this.moveFloating(e));
     this.root.addEventListener("contextmenu", (e) => e.preventDefault());
-    // Clic dans le vide : on garde la pile en main (comme dans Minecraft, on ne la jette pas).
+    // Le même appui sur E qui ouvre l'écran (traité par Input, qui appelle preventDefault) ne doit pas aussitôt le refermer.
     window.addEventListener("keydown", (e) => {
-      if (this.openState && !e.repeat && (e.code === "KeyE" || e.code === "Escape")) {
+      if (this.openState && !e.repeat && !e.defaultPrevented && (e.code === "KeyE" || e.code === "Escape")) {
         e.preventDefault();
         this.close();
       }

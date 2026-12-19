@@ -76,7 +76,7 @@ export function runGame({ world, game, session, seed, active, notices = [], room
         const m = look.sum / Math.max(1, look.frames);
         const sd = Math.sqrt(Math.max(0, look.sumSq / Math.max(1, look.frames) - m * m));
         const suspicious = input.suspicious.splice(0);
-        report({ suspicious, lookFrames: look.frames, lookMoved: look.moved, lookMeanPx: +m.toFixed(2), lookSdPx: +sd.toFixed(2), mouseEvents: look.events - 0, fps: +s.fps.toFixed(1), worstMs: +s.worstMs.toFixed(1), slow: s.slow, top, chunksMs: +s.chunksMs.toFixed(2), renderMs: +s.renderMs.toFixed(2), calls: s.calls, triangles: s.triangles, meshes: s.meshes, turn: +turn.toFixed(2), speed: +speed.toFixed(1), locked: document.pointerLockElement !== null, hidden: document.hidden });
+        report({ slowDetail: slowDetail.splice(0), suspicious, lookFrames: look.frames, lookMoved: look.moved, lookMeanPx: +m.toFixed(2), lookSdPx: +sd.toFixed(2), mouseEvents: look.events - 0, fps: +s.fps.toFixed(1), worstMs: +s.worstMs.toFixed(1), slow: s.slow, top, chunksMs: +s.chunksMs.toFixed(2), renderMs: +s.renderMs.toFixed(2), calls: s.calls, triangles: s.triangles, meshes: s.meshes, turn: +turn.toFixed(2), speed: +speed.toFixed(1), locked: document.pointerLockElement !== null, hidden: document.hidden });
       }),
   );
   const hud = new Hud(document.body, game, atlas?.tileUrl);
@@ -150,10 +150,15 @@ export function runGame({ world, game, session, seed, active, notices = [], room
   };
 
   let lastFrame = performance.now();
+  // Diagnostic : durée des étapes de l'image précédente, jointe aux images lentes (> 25 ms) pour savoir si le temps perdu est dans notre code.
+  let lastPhases = { upd: 0, svc: 0, chunks: 0, hud: 0, render: 0, clicks: 0 };
+  const slowDetail: { frameMs: number; prev: typeof lastPhases }[] = [];
   startLoop((dt) => {
     const frameStart = performance.now();
     const frameMs = frameStart - lastFrame;
     lastFrame = frameStart;
+    if (frameMs > 25 && slowDetail.length < 12) slowDetail.push({ frameMs: +frameMs.toFixed(1), prev: lastPhases });
+    let clicksThisFrame = 0;
     const { dx, dy } = input.consumeLook();
     look.frames++;
     if (dx !== 0 || dy !== 0) look.moved++;
@@ -168,11 +173,13 @@ export function runGame({ world, game, session, seed, active, notices = [], room
 
     game.update(dt, input.move());
     for (const click of input.consumeClicks()) {
+      clicksThisFrame++;
       if (click === "break") game.breakTarget();
       else game.placeTarget();
       game.updateTarget();
     }
 
+    const tSvc = performance.now();
     session.tick(dt);
     saver?.tick(dt);
     runtime.tick(dt);
@@ -193,8 +200,11 @@ export function runGame({ world, game, session, seed, active, notices = [], room
     hud.setInfo(infoText(), copyCode);
     hud.update();
     inventory.update();
+    const tHud = performance.now();
     view.render();
     const t2 = performance.now();
+    const r1 = (n: number) => +n.toFixed(1);
+    lastPhases = { upd: r1(tSvc - frameStart), svc: r1(t0 - tSvc), chunks: r1(t1 - t0), hud: r1(tHud - t1), render: r1(t2 - tHud), clicks: clicksThisFrame };
     const info = view.renderer.info.render;
     perf.frame({ frameMs, chunksMs: t1 - t0, renderMs: t2 - t1, calls: info.calls, triangles: info.triangles, meshes: chunks.loadedMeshes });
   });
