@@ -36,7 +36,7 @@ export class Input {
     document.addEventListener("mousemove", (e) => {
       if (!this.locked) return;
       this.mouseEvents++;
-      const accepted = this.mouseFilter.filter(e.movementX, e.movementY);
+      const accepted = this.mouseFilter.filter(e.movementX, e.movementY, performance.now());
       if (!accepted) {
         if (this.suspicious.length < 12) this.suspicious.push({ dx: e.movementX, dy: e.movementY, prevDx: this.lastEventX, gapMs: 0, rejected: true });
         return;

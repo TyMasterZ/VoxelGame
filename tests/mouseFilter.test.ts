@@ -4,6 +4,23 @@ import { MouseFilter, SPIKE_MIN_PX } from "../src/core/mouseFilter";
 const run = (events: [number, number][], filter = new MouseFilter()) => events.map(([dx, dy]) => filter.filter(dx, dy));
 
 describe("filtre des faux sauts de souris", () => {
+  test("écarte aussi un faux saut simultané d'un vrai mouvement (cas relevés : +275 après 42, −273 après −40, écart 0 ms)", () => {
+    const f = new MouseFilter();
+    expect(f.filter(62, 0, 1000)).not.toBeNull();
+    expect(f.filter(42, 0, 1007)).not.toBeNull();
+    expect(f.filter(275, -1, 1007)).toBeNull(); // même instant que l'événement précédent
+    expect(f.filter(-40, 0, 2000)).not.toBeNull();
+    expect(f.filter(-273, -12, 2000.1)).toBeNull();
+    expect(f.rejected).toBe(2);
+  });
+
+  test("un grand mouvement espacé dans le temps (≥ 2 ms) reste accepté, comme un mouvement de 120 px simultané", () => {
+    const f = new MouseFilter();
+    f.filter(90, 0, 100);
+    expect(f.filter(210, 0, 107)).not.toBeNull(); // 7 ms plus tard : vrai échantillon
+    expect(f.filter(130, 0, 107.1)).not.toBeNull(); // simultané mais sous 200 px : vrai mouvement rapide
+  });
+
   test("écarte les sauts de ±270 px observés après des événements quasi nuls", () => {
     // séquences relevées dans une vraie session : (dx, dy)
     const out = run([[2, 0], [271, 16], [0, 0], [-270, -7], [-4, 0], [-269, -16], [6, 1], [270, 13], [270, 10], [-3, 0]]);
