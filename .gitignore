@@ -3,3 +3,4 @@ dist
 sim/out
 .playwright-mcp
 dist-sim
+graphify-out
