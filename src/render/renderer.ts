@@ -8,8 +8,11 @@ export interface GameRenderer {
 }
 
 export function createRenderer(parent: HTMLElement): GameRenderer {
-  const renderer = new THREE.WebGLRenderer({ antialias: true });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  // Réglages de diagnostic par l'URL : ?aa=0 (sans anticrénelage), ?pr=1 (résolution de rendu, 0,5 à 2).
+  const q = new URLSearchParams(location.search);
+  const pr = Number(q.get("pr"));
+  const renderer = new THREE.WebGLRenderer({ antialias: q.get("aa") !== "0" });
+  renderer.setPixelRatio(pr >= 0.5 && pr <= 2 ? pr : Math.min(window.devicePixelRatio, 2));
   renderer.setSize(window.innerWidth, window.innerHeight);
   parent.appendChild(renderer.domElement);
 

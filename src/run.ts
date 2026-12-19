@@ -13,6 +13,8 @@ import { ChunkRenderer } from "./render/chunkRenderer";
 import { createRenderer } from "./render/renderer";
 import { ChatUi } from "./ui/chat";
 import { Hud } from "./ui/hud";
+import { PerfOverlay } from "./ui/perf";
+import { startPerfReport } from "./ui/perfReport";
 import type { World } from "./world/world";
 
 const MOUSE_SENSITIVITY = 0.0022;
@@ -50,6 +52,32 @@ export function runGame({ world, game, session, seed, active, notices = [], room
   const chunks = new ChunkRenderer(view.scene, world, { viewDistance, meshBudget: 4, meshBudgetMs: 6, atlas: atlas?.texture });
   const avatars = new Avatars(view.scene);
   const input = new Input(view.renderer.domElement);
+  const report = import.meta.env.DEV ? startPerfReport() : undefined;
+  let prev = { yaw: 0, x: 0, z: 0, at: performance.now() };
+  // Régularité de la rotation (diagnostic) : mouvement souris reçu à chaque frame.
+  const look = { frames: 0, moved: 0, sum: 0, sumSq: 0, events: 0 };
+  const perf = new PerfOverlay(
+    document.body,
+    () => {
+    const r = view.renderer;
+      return `écran ${r.domElement.width}×${r.domElement.height} · pixelRatio ${r.getPixelRatio()} · vue ${chunks.viewDistance} chunks · F3 : masquer`;
+    },
+    report &&
+      ((s, top) => {
+        // ce que faisait le joueur pendant la fenêtre : tourne-t-il, avance-t-il, la souris est-elle capturée ?
+        const p = game.player;
+        const now = performance.now();
+        const dt = Math.max(0.001, (now - prev.at) / 1000);
+        const turn = Math.abs(p.yaw - prev.yaw) / dt;
+        const speed = Math.hypot(p.x - prev.x, p.z - prev.z) / dt;
+        prev = { yaw: p.yaw, x: p.x, z: p.z, at: now };
+        Object.assign(look, { frames: 0, moved: 0, sum: 0, sumSq: 0 });
+        const m = look.sum / Math.max(1, look.frames);
+        const sd = Math.sqrt(Math.max(0, look.sumSq / Math.max(1, look.frames) - m * m));
+        const suspicious = input.suspicious.splice(0);
+        report({ suspicious, lookFrames: look.frames, lookMoved: look.moved, lookMeanPx: +m.toFixed(2), lookSdPx: +sd.toFixed(2), mouseEvents: look.events - 0, fps: +s.fps.toFixed(1), worstMs: +s.worstMs.toFixed(1), slow: s.slow, top, chunksMs: +s.chunksMs.toFixed(2), renderMs: +s.renderMs.toFixed(2), calls: s.calls, triangles: s.triangles, meshes: s.meshes, turn: +turn.toFixed(2), speed: +speed.toFixed(1), locked: document.pointerLockElement !== null, hidden: document.hidden });
+      }),
+  );
   const hud = new Hud(document.body, game, atlas?.tileUrl);
   input.onLockChange((locked) => hud.setLocked(locked));
   view.camera.rotation.order = "YXZ";
@@ -106,8 +134,17 @@ export function runGame({ world, game, session, seed, active, notices = [], room
     return "";
   };
 
+  let lastFrame = performance.now();
   startLoop((dt) => {
+    const frameStart = performance.now();
+    const frameMs = frameStart - lastFrame;
+    lastFrame = frameStart;
     const { dx, dy } = input.consumeLook();
+    look.frames++;
+    if (dx !== 0 || dy !== 0) look.moved++;
+    look.sum += Math.abs(dx);
+    look.sumSq += dx * dx;
+    look.events = input.mouseEvents;
     game.player.look(-dx * MOUSE_SENSITIVITY, -dy * MOUSE_SENSITIVITY);
     const slot = input.consumeSlotKey();
     if (slot !== null) game.select(slot);
@@ -135,10 +172,15 @@ export function runGame({ world, game, session, seed, active, notices = [], room
     outline.visible = t !== null;
     if (t) outline.position.set(t.x + 0.5, t.y + 0.5, t.z + 0.5);
 
+    const t0 = performance.now();
     chunks.update(ex, ez);
+    const t1 = performance.now();
     hud.setInfo(infoText(), copyCode);
     hud.update();
     view.render();
+    const t2 = performance.now();
+    const info = view.renderer.info.render;
+    perf.frame({ frameMs, chunksMs: t1 - t0, renderMs: t2 - t1, calls: info.calls, triangles: info.triangles, meshes: chunks.loadedMeshes });
   });
 
   // Dernier enregistrement quand l'onglet est masqué ou fermé (au mieux : l'écriture est asynchrone).
