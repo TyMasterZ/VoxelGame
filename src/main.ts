@@ -1,19 +1,29 @@
-import * as THREE from "three";
 import { startLoop } from "./core/loop";
+import { ChunkRenderer } from "./render/chunkRenderer";
 import { createRenderer } from "./render/renderer";
+import { createDefaultRegistry } from "./world/blocks";
+import { World } from "./world/world";
+import { createGenerator } from "./world/worldgen";
 
+const params = new URLSearchParams(location.search);
+const seed = Number(params.get("seed") ?? 1337) | 0;
+
+const registry = createDefaultRegistry();
+const world = new World(registry, createGenerator(seed, registry));
 const game = createRenderer(document.body);
+const chunks = new ChunkRenderer(game.scene, world, { viewDistance: 7, meshBudget: 2 });
 
-// Cube de test (jalon 1) : sera remplacé par les chunks au jalon 2.
-const cube = new THREE.Mesh(
-  new THREE.BoxGeometry(1, 1, 1),
-  new THREE.MeshLambertMaterial({ color: 0x4caf50 }),
-);
-game.scene.add(cube);
-game.camera.position.set(2, 2, 3);
-game.camera.lookAt(0, 0, 0);
-
+// Caméra en orbite lente au-dessus du terrain (provisoire : le contrôleur FPS arrive au jalon 3).
+let t = 0;
 startLoop((dt) => {
-  cube.rotation.y += dt;
+  t += dt * 0.15;
+  const x = Math.cos(t) * 40;
+  const z = Math.sin(t) * 40;
+  game.camera.position.set(x, 55, z);
+  game.camera.lookAt(0, 25, 0);
+  chunks.update(game.camera.position.x, game.camera.position.z);
   game.render();
 });
+
+// Hook de debug (dev uniquement).
+if (import.meta.env.DEV) (window as unknown as { __agaf: unknown }).__agaf = { world, chunks, seed };

@@ -1,0 +1,90 @@
+import { AIR, type BlockRegistry } from "./blocks";
+import { CHUNK_HEIGHT, CHUNK_SIZE, type Chunk } from "./chunk";
+import type { World } from "./world";
+
+export interface MeshData {
+  positions: Float32Array;
+  normals: Float32Array;
+  colors: Float32Array;
+  indices: Uint32Array;
+  faceCount: number;
+}
+
+interface Face {
+  dir: [number, number, number];
+  corners: [number, number, number][];
+  shade: number;
+  part: "top" | "side" | "bottom";
+}
+
+/** Coins en sens anti-horaire vu de l'extérieur. */
+const FACES: Face[] = [
+  { dir: [1, 0, 0], shade: 0.8, part: "side", corners: [[1, 0, 1], [1, 0, 0], [1, 1, 0], [1, 1, 1]] },
+  { dir: [-1, 0, 0], shade: 0.8, part: "side", corners: [[0, 0, 0], [0, 0, 1], [0, 1, 1], [0, 1, 0]] },
+  { dir: [0, 1, 0], shade: 1, part: "top", corners: [[0, 1, 1], [1, 1, 1], [1, 1, 0], [0, 1, 0]] },
+  { dir: [0, -1, 0], shade: 0.5, part: "bottom", corners: [[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]] },
+  { dir: [0, 0, 1], shade: 0.9, part: "side", corners: [[0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]] },
+  { dir: [0, 0, -1], shade: 0.7, part: "side", corners: [[1, 0, 0], [0, 0, 0], [0, 1, 0], [1, 1, 0]] },
+];
+
+const srgbToLinear = (c: number) => Math.pow(c / 255, 2.2);
+
+/**
+ * Maille un chunk avec suppression des faces cachées. Les positions sont locales
+ * au chunk (le mesh est placé à l'origine du chunk). Les chunks voisins sont lus
+ * via le monde pour décider des faces de bordure.
+ */
+export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = world.registry): MeshData {
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const colors: number[] = [];
+  const indices: number[] = [];
+  const baseX = chunk.cx * CHUNK_SIZE;
+  const baseZ = chunk.cz * CHUNK_SIZE;
+  let faceCount = 0;
+
+  const blockAt = (x: number, y: number, z: number): number => {
+    if (y < 0 || y >= CHUNK_HEIGHT) return AIR;
+    if (x >= 0 && x < CHUNK_SIZE && z >= 0 && z < CHUNK_SIZE) return chunk.get(x, y, z);
+    return world.getBlock(baseX + x, y, baseZ + z);
+  };
+
+  for (let y = 0; y < CHUNK_HEIGHT; y++) {
+    for (let z = 0; z < CHUNK_SIZE; z++) {
+      for (let x = 0; x < CHUNK_SIZE; x++) {
+        const id = chunk.get(x, y, z);
+        if (id === AIR) continue;
+        const def = registry.get(id);
+        for (const face of FACES) {
+          const [dx, dy, dz] = face.dir;
+          const ny = y + dy;
+          // Sous le monde : jamais visible.
+          if (ny < 0) continue;
+          const neighbor = blockAt(x + dx, ny, z + dz);
+          if (neighbor === id || !registry.get(neighbor).transparent) continue;
+
+          const color = def[face.part];
+          const r = srgbToLinear((color >> 16) & 255) * face.shade;
+          const g = srgbToLinear((color >> 8) & 255) * face.shade;
+          const b = srgbToLinear(color & 255) * face.shade;
+          const first = positions.length / 3;
+          for (const [cx, cy, cz] of face.corners) {
+            positions.push(x + cx, y + cy, z + cz);
+            normals.push(dx, dy, dz);
+            colors.push(r, g, b);
+          }
+          indices.push(first, first + 1, first + 2, first, first + 2, first + 3);
+          faceCount++;
+        }
+      }
+    }
+  }
+
+  return {
+    positions: new Float32Array(positions),
+    normals: new Float32Array(normals),
+    colors: new Float32Array(colors),
+    indices: new Uint32Array(indices),
+    faceCount,
+  };
+}
