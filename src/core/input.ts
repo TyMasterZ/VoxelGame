@@ -1,3 +1,4 @@
+import { MouseFilter } from "./mouseFilter";
 import type { MoveInput } from "../player/controller";
 
 /**
@@ -35,6 +36,11 @@ export class Input {
     document.addEventListener("mousemove", (e) => {
       if (!this.locked) return;
       this.mouseEvents++;
+      const accepted = this.mouseFilter.filter(e.movementX, e.movementY);
+      if (!accepted) {
+        if (this.suspicious.length < 12) this.suspicious.push({ dx: e.movementX, dy: e.movementY, prevDx: this.lastEventX, gapMs: 0, rejected: true });
+        return;
+      }
       // Diagnostic : valeurs brutes suspectes (grand saut, ou inversion brusque du sens de déplacement).
       const now = performance.now();
       const jump = Math.abs(e.movementX) > 60 || Math.abs(e.movementY) > 60;
@@ -44,8 +50,8 @@ export class Input {
       }
       this.lastEventX = e.movementX;
       this.lastEventAt = now;
-      this.lookX += e.movementX;
-      this.lookY += e.movementY;
+      this.lookX += accepted.dx;
+      this.lookY += accepted.dy;
     });
     target.addEventListener("mousedown", (e) => {
       if (!this.locked) {
@@ -64,6 +70,7 @@ export class Input {
       { passive: true },
     );
     document.addEventListener("pointerlockchange", () => {
+      this.mouseFilter.reset();
       if (!this.locked) this.keys.clear();
       for (const fn of this.lockListeners) fn(this.locked);
     });
@@ -99,7 +106,8 @@ export class Input {
 
   /** Nombre d'événements souris reçus (diagnostic de fluidité). */
   mouseEvents = 0;
-  suspicious: { dx: number; dy: number; prevDx: number; gapMs: number }[] = [];
+  suspicious: { dx: number; dy: number; prevDx: number; gapMs: number; rejected?: boolean }[] = [];
+  private mouseFilter = new MouseFilter();
   private lastEventX = 0;
   private lastEventAt = 0;
 
