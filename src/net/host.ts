@@ -1,5 +1,7 @@
 import { EYE_HEIGHT } from "../player/controller";
 import { Game, REACH } from "../game";
+import type { ModRef } from "../modding/api";
+import { RateLimit } from "../modding/scripted";
 import { CHUNK_HEIGHT, CHUNK_SIZE } from "../world/chunk";
 import {
   MAX_PLAYERS,
@@ -27,6 +29,7 @@ interface ClientEntry {
   name: string;
   state: PlayerState | null;
   invalid: number;
+  chatLimit: RateLimit;
 }
 
 /**
@@ -40,6 +43,11 @@ export class HostSession implements Session {
   readonly remotes = new Map<number, RemotePlayer>();
   /** Appelé quand un joueur arrive ou part. */
   onPlayersChanged?: () => void;
+  onPlayerJoin?: (id: number, name: string) => void;
+  onPlayerLeave?: (id: number, name: string) => void;
+  onChatMessage?: (from: string, text: string) => void;
+  /** Branché par la partie : traite une ligne de discussion (commandes de mods comprises). */
+  onChatRequest?: (player: { id: number; name: string }, text: string) => void;
 
   private entries = new Set<ClientEntry>();
   private nextId = 1;
@@ -49,6 +57,8 @@ export class HostSession implements Session {
     private game: Game,
     readonly seed: number,
     readonly localName: string,
+    /** Mods actifs, annoncés aux clients qui doivent avoir les mêmes. */
+    private mods: ModRef[] = [],
   ) {}
 
   get playerCount(): number {
@@ -57,10 +67,20 @@ export class HostSession implements Session {
 
   /** Branche un nouveau pair (le premier message devra être `hello`). */
   addConnection(conn: Connection): void {
-    const entry: ClientEntry = { conn, id: null, name: "", state: null, invalid: 0 };
+    const entry: ClientEntry = { conn, id: null, name: "", state: null, invalid: 0, chatLimit: new RateLimit(5, 3000) };
     this.entries.add(entry);
     conn.onMessage((raw) => this.handle(entry, raw));
     conn.onClose(() => this.drop(entry));
+  }
+
+  sendChat(text: string): void {
+    this.onChatRequest?.({ id: this.localId, name: this.localName }, text);
+  }
+
+  /** Diffuse un message à tous les joueurs (et l'affiche chez l'hôte). */
+  say(from: string, text: string): void {
+    this.broadcast({ t: "chat", from, text });
+    this.onChatMessage?.(from, text);
   }
 
   onLocalEdit(x: number, y: number, z: number, blockId: number): void {
@@ -118,7 +138,9 @@ export class HostSession implements Session {
       return;
     }
     if (msg.t === "setBlock") this.setBlock(entry as ClientEntry & { id: number; state: PlayerState }, msg);
-    else if (msg.t === "state") {
+    else if (msg.t === "chat") {
+      if (entry.chatLimit.take()) this.onChatRequest?.({ id: entry.id, name: entry.name }, msg.text);
+    } else if (msg.t === "state") {
       entry.state = msg.s;
       this.remotes.get(entry.id)?.setTarget(msg.s);
     }
@@ -143,10 +165,11 @@ export class HostSession implements Session {
     for (const e of this.ready()) if (e.id !== id) players.push({ id: e.id, name: e.name, state: e.state });
     const edits = [...world.allEdits()].map((e): [number, number, number, string] => [e.x, e.y, e.z, world.registry.get(e.id).name]);
 
-    entry.conn.send({ t: "welcome", v: PROTOCOL_VERSION, id, seed: this.seed, players, edits } satisfies HostMsg);
+    entry.conn.send({ t: "welcome", v: PROTOCOL_VERSION, id, seed: this.seed, players, edits, mods: this.mods } satisfies HostMsg);
     this.broadcast({ t: "join", p: { id, name: msg.name, state: spawn } }, id);
     this.remotes.set(id, new RemotePlayer(id, msg.name, spawn));
     this.onPlayersChanged?.();
+    this.onPlayerJoin?.(id, msg.name);
   }
 
   private spawnState(): PlayerState {
@@ -183,6 +206,7 @@ export class HostSession implements Session {
     this.remotes.delete(entry.id);
     this.broadcast({ t: "leave", id: entry.id });
     this.onPlayersChanged?.();
+    this.onPlayerLeave?.(entry.id, entry.name);
   }
 }
 

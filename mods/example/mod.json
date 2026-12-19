@@ -1,0 +1,8 @@
+{
+  "id": "exemple",
+  "name": "Mod exemple",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "description": "Rubis (minerai généré dans le sous-sol), blocs d'or et commande /tour.",
+  "dependencies": []
+}

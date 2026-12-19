@@ -1,0 +1,206 @@
+import {
+  API_VERSION,
+  type BlockSpec,
+  MAX_BLOCKS_PER_MOD,
+  MAX_DEPENDENCIES,
+  MAX_FILE_BYTES,
+  MAX_ORES_PER_MOD,
+  MOD_ID_RE,
+  type ModManifest,
+  type ModRef,
+  type OreSpec,
+  SHORT_NAME_RE,
+  VERSION_RE,
+} from "./api";
+
+/** Fichiers lus dans un dossier de mod ; tout le reste (README, images…) est ignoré. */
+export const MOD_FILE_NAMES = ["mod.json", "blocks.json", "worldgen.json", "main.js"] as const;
+
+export interface ModPackage {
+  manifest: ModManifest;
+  blocks: BlockSpec[];
+  ores: OreSpec[];
+  /** Source du script (module ES), ou null pour un mod de données pur. */
+  mainSource: string | null;
+  /** Empreinte de contenu (égalité entre joueurs, non cryptographique). */
+  hash: string;
+  /** Contenu brut, pour la persistance. */
+  files: Record<string, string>;
+}
+
+export type ParseResult = { ok: true; pkg: ModPackage } | { ok: false; error: string };
+
+/** Empreinte 2×53 bits (cyrb53) d'un texte. */
+export function contentHash(text: string): string {
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  let h3 = 0x9e3779b9;
+  let h4 = 0x7f4a7c15;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 2654435761);
+    h2 = Math.imul(h2 ^ c, 1597334677);
+    h3 = Math.imul(h3 ^ c, 2246822519);
+    h4 = Math.imul(h4 ^ c, 3266489917);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  h3 = Math.imul(h3 ^ (h3 >>> 16), 2246822507) ^ Math.imul(h4 ^ (h4 >>> 13), 3266489909);
+  h4 = Math.imul(h4 ^ (h4 >>> 16), 2246822507) ^ Math.imul(h3 ^ (h3 >>> 13), 3266489909);
+  const hex = (n: number) => (n >>> 0).toString(16).padStart(8, "0");
+  return hex(h1) + hex(h2) + hex(h3) + hex(h4);
+}
+
+/**
+ * Retire le dossier racine commun (un dossier importé arrive sous la forme `monmod/mod.json`)
+ * et ne garde que les fichiers connus.
+ */
+export function normalizeFiles(raw: ReadonlyMap<string, string>): Map<string, string> {
+  let prefix: string | null = null;
+  for (const path of raw.keys()) {
+    const p = path.replace(/\\/g, "/");
+    if (p === "mod.json" || p.endsWith("/mod.json")) {
+      const candidate = p.slice(0, p.length - "mod.json".length);
+      if (prefix === null || candidate.length < prefix.length) prefix = candidate;
+    }
+  }
+  const out = new Map<string, string>();
+  if (prefix === null) return out;
+  for (const [path, text] of raw) {
+    const p = path.replace(/\\/g, "/");
+    if (!p.startsWith(prefix)) continue;
+    const rest = p.slice(prefix.length);
+    if ((MOD_FILE_NAMES as readonly string[]).includes(rest)) out.set(rest, text);
+  }
+  return out;
+}
+
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+function parseJson(text: string, file: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Error(`${file} : JSON invalide`);
+  }
+}
+
+/** "#rrggbb", "rrggbb" ou entier 0..0xffffff. */
+export function parseColor(v: unknown): number | null {
+  if (typeof v === "number") return Number.isInteger(v) && v >= 0 && v <= 0xffffff ? v : null;
+  if (typeof v === "string" && /^#?[0-9a-fA-F]{6}$/.test(v)) return parseInt(v.replace("#", ""), 16);
+  return null;
+}
+
+/** Valide un bloc déclaré par un mod (JSON ou script). Lève une Error explicite. */
+export function parseBlockSpec(raw: unknown, where: string): BlockSpec {
+  if (!isObj(raw)) throw new Error(`${where} : bloc invalide`);
+  if (typeof raw.name !== "string" || !SHORT_NAME_RE.test(raw.name)) {
+    throw new Error(`${where} : nom de bloc invalide (a-z, 0-9, _ ; commence par une lettre)`);
+  }
+  const top = parseColor(raw.top);
+  if (top === null) throw new Error(`${where} : "${raw.name}" a besoin d'une couleur "top" (#rrggbb)`);
+  const side = raw.side === undefined ? top : parseColor(raw.side);
+  const bottom = raw.bottom === undefined ? (side ?? top) : parseColor(raw.bottom);
+  if (side === null || bottom === null) throw new Error(`${where} : couleur invalide pour "${raw.name}"`);
+  for (const k of ["solid", "transparent"] as const) {
+    if (raw[k] !== undefined && typeof raw[k] !== "boolean") throw new Error(`${where} : "${k}" doit être un booléen`);
+  }
+  return {
+    name: raw.name,
+    solid: raw.solid === undefined ? true : (raw.solid as boolean),
+    transparent: raw.transparent === undefined ? false : (raw.transparent as boolean),
+    top,
+    side,
+    bottom,
+  };
+}
+
+function parseManifest(raw: unknown): ModManifest {
+  if (!isObj(raw)) throw new Error("mod.json : objet attendu");
+  if (typeof raw.id !== "string" || !MOD_ID_RE.test(raw.id)) throw new Error('mod.json : "id" invalide (a-z, 0-9, _ ; 2 à 32 caractères)');
+  if (raw.id === "base") throw new Error('mod.json : l\'id "base" est réservé');
+  if (typeof raw.name !== "string" || raw.name.trim() === "" || raw.name.length > 64) throw new Error('mod.json : "name" invalide');
+  if (typeof raw.version !== "string" || !VERSION_RE.test(raw.version)) throw new Error('mod.json : "version" doit être de la forme 1.2.3');
+  if (raw.apiVersion !== API_VERSION) {
+    throw new Error(`mod.json : ce mod cible l'API ${String(raw.apiVersion)}, le jeu gère l'API ${API_VERSION}`);
+  }
+  const deps = raw.dependencies ?? [];
+  if (!Array.isArray(deps) || deps.length > MAX_DEPENDENCIES || !deps.every((d) => typeof d === "string" && MOD_ID_RE.test(d))) {
+    throw new Error('mod.json : "dependencies" doit être une liste d\'ids de mods');
+  }
+  if (new Set(deps).size !== deps.length) throw new Error('mod.json : "dependencies" contient un doublon');
+  if (deps.includes(raw.id)) throw new Error("mod.json : un mod ne peut pas dépendre de lui-même");
+  const description = typeof raw.description === "string" ? raw.description.slice(0, 300) : "";
+  return { id: raw.id, name: raw.name.trim(), version: raw.version, apiVersion: API_VERSION, dependencies: deps as string[], description };
+}
+
+function parseBlocks(raw: unknown): BlockSpec[] {
+  if (!isObj(raw) || !Array.isArray(raw.blocks)) throw new Error('blocks.json : { "blocks": [...] } attendu');
+  if (raw.blocks.length > MAX_BLOCKS_PER_MOD) throw new Error(`blocks.json : ${MAX_BLOCKS_PER_MOD} blocs maximum`);
+  const blocks = raw.blocks.map((b, i) => parseBlockSpec(b, `blocks.json[${i}]`));
+  const names = new Set<string>();
+  for (const b of blocks) {
+    if (names.has(b.name)) throw new Error(`blocks.json : bloc "${b.name}" en double`);
+    names.add(b.name);
+  }
+  return blocks;
+}
+
+function parseOres(raw: unknown): OreSpec[] {
+  if (!isObj(raw)) throw new Error("worldgen.json : objet attendu");
+  const list = raw.ores ?? [];
+  if (!Array.isArray(list) || list.length > MAX_ORES_PER_MOD) throw new Error(`worldgen.json : "ores" doit être une liste de ${MAX_ORES_PER_MOD} maximum`);
+  return list.map((o, i): OreSpec => {
+    const where = `worldgen.json ores[${i}]`;
+    if (!isObj(o)) throw new Error(`${where} : objet attendu`);
+    if (typeof o.block !== "string" || !/^([a-z][a-z0-9_]{1,31}:)?[a-z][a-z0-9_]{0,31}$/.test(o.block)) throw new Error(`${where} : "block" invalide`);
+    const { minY, maxY, chance } = o;
+    if (typeof minY !== "number" || typeof maxY !== "number" || !Number.isInteger(minY) || !Number.isInteger(maxY) || minY < 0 || maxY > 63 || minY > maxY) {
+      throw new Error(`${where} : "minY"/"maxY" doivent être des entiers 0..63 avec minY ≤ maxY`);
+    }
+    if (typeof chance !== "number" || !(chance > 0) || chance > 0.5) throw new Error(`${where} : "chance" doit être dans ]0 ; 0,5]`);
+    return { block: o.block, minY, maxY, chance };
+  });
+}
+
+/** Analyse un dossier de mod. Ne lève jamais : toute erreur est renvoyée dans le résultat. */
+export function parseModPackage(files: ReadonlyMap<string, string>): ParseResult {
+  try {
+    const mod = files.get("mod.json");
+    if (mod === undefined) throw new Error("mod.json introuvable");
+    for (const name of MOD_FILE_NAMES) {
+      const text = files.get(name);
+      if (text !== undefined && new TextEncoder().encode(text).length > MAX_FILE_BYTES) {
+        throw new Error(`${name} dépasse ${MAX_FILE_BYTES / 1024} Kio`);
+      }
+    }
+    const manifest = parseManifest(parseJson(mod, "mod.json"));
+    const blocksText = files.get("blocks.json");
+    const oresText = files.get("worldgen.json");
+    const blocks = blocksText === undefined ? [] : parseBlocks(parseJson(blocksText, "blocks.json"));
+    const ores = oresText === undefined ? [] : parseOres(parseJson(oresText, "worldgen.json"));
+    const mainSource = files.get("main.js") ?? null;
+
+    // Un minerai ne peut référencer que ses propres blocs ou un bloc d'une autre namespace.
+    for (const o of ores) {
+      if (!o.block.includes(":") && !blocks.some((b) => b.name === o.block)) {
+        throw new Error(`worldgen.json : le bloc "${o.block}" n'est pas défini dans blocks.json`);
+      }
+    }
+
+    const stored: Record<string, string> = {};
+    let material = "";
+    for (const name of MOD_FILE_NAMES) {
+      const text = files.get(name);
+      if (text === undefined) continue;
+      stored[name] = text;
+      material += `${name}\0${text}\0`;
+    }
+    return { ok: true, pkg: { manifest, blocks, ores, mainSource, hash: contentHash(material), files: stored } };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+export const refOf = (pkg: ModPackage): ModRef => ({ id: pkg.manifest.id, version: pkg.manifest.version, hash: pkg.hash });

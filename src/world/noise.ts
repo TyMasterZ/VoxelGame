@@ -1,11 +1,16 @@
 /** Bruit de valeur 2D déterministe (pur, indépendant de la plateforme). */
 
-function hash2(seed: number, x: number, y: number): number {
+export function hash2(seed: number, x: number, y: number): number {
   let h = (seed ^ Math.imul(x, 0x27d4eb2d) ^ Math.imul(y, 0x165667b1)) >>> 0;
   h = Math.imul(h ^ (h >>> 15), 0x85ebca6b);
   h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
   h ^= h >>> 16;
   return (h >>> 0) / 4294967296;
+}
+
+/** Hachage déterministe 3D dans [0,1) (placement des minerais). */
+export function hash3(seed: number, x: number, y: number, z: number): number {
+  return hash2((seed + Math.imul(z, 0x632be5ab)) | 0, x, y);
 }
 
 const smooth = (t: number) => t * t * (3 - 2 * t);

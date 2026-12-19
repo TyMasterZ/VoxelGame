@@ -12,15 +12,24 @@ export class Input {
   private clicks: ("break" | "place")[] = [];
   private slotKey: number | null = null;
   private lockListeners: ((locked: boolean) => void)[] = [];
+  private chatFn: ((prefill: string) => void) | null = null;
 
   constructor(private target: HTMLElement) {
     window.addEventListener("keydown", (e) => {
+      if (isTyping(e.target)) return;
       if (e.repeat) return;
+      if (this.locked && this.chatFn && (e.code === "Enter" || e.code === "KeyT" || e.key === "/")) {
+        e.preventDefault();
+        this.chatFn(e.key === "/" ? "/" : "");
+        return;
+      }
       this.keys.add(e.code);
       const m = /^Digit([1-9])$/.exec(e.code);
       if (m && this.locked) this.slotKey = Number(m[1]) - 1;
     });
-    window.addEventListener("keyup", (e) => this.keys.delete(e.code));
+    window.addEventListener("keyup", (e) => {
+      if (!isTyping(e.target)) this.keys.delete(e.code);
+    });
     window.addEventListener("blur", () => this.keys.clear());
 
     document.addEventListener("mousemove", (e) => {
@@ -48,6 +57,16 @@ export class Input {
       if (!this.locked) this.keys.clear();
       for (const fn of this.lockListeners) fn(this.locked);
     });
+  }
+
+  /** Appelé quand le joueur ouvre le chat (Entrée, T ou /). */
+  onChatKey(fn: (prefill: string) => void): void {
+    this.chatFn = fn;
+  }
+
+  /** Redemande la capture de la souris (après le chat). */
+  relock(): void {
+    this.target.requestPointerLock()?.catch?.(() => {});
   }
 
   get locked(): boolean {
@@ -91,4 +110,9 @@ export class Input {
     this.slotKey = null;
     return s;
   }
+}
+
+function isTyping(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null;
+  return !!el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA");
 }

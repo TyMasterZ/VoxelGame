@@ -18,6 +18,8 @@ export class World {
   /** Journal des modifications par chunk : survit au déchargement, seul état à synchroniser. */
   private edits = new Map<string, Map<number, number>>();
   private dirty = new Set<string>();
+  /** Appelé après chaque modification effective d'un bloc (toutes origines : local, réseau, mod). */
+  onChange?: (x: number, y: number, z: number, previous: number, next: number) => void;
 
   constructor(
     readonly registry: BlockRegistry,
@@ -60,7 +62,8 @@ export class World {
     const lx = mod(x, CHUNK_SIZE);
     const lz = mod(z, CHUNK_SIZE);
     const chunk = this.getChunk(cx, cz);
-    if (chunk.get(lx, y, lz) === id) return false;
+    const previous = chunk.get(lx, y, lz);
+    if (previous === id) return false;
     chunk.set(lx, y, lz, id);
 
     const key = chunkKey(cx, cz);
@@ -73,6 +76,7 @@ export class World {
     if (lx === CHUNK_SIZE - 1) this.dirty.add(chunkKey(cx + 1, cz));
     if (lz === 0) this.dirty.add(chunkKey(cx, cz - 1));
     if (lz === CHUNK_SIZE - 1) this.dirty.add(chunkKey(cx, cz + 1));
+    this.onChange?.(x, y, z, previous, id);
     return true;
   }
 

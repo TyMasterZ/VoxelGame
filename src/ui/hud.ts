@@ -9,6 +9,10 @@ export class Hud {
   private shown = -1;
   private info: HTMLElement;
   private infoText = "";
+  private modBox: HTMLElement;
+  private modLines = new Map<string, HTMLElement>();
+  private locked = false;
+  private chatOpen = false;
 
   constructor(
     parent: HTMLElement,
@@ -27,6 +31,8 @@ export class Hud {
       .hud-slot b { position: absolute; left: 3px; top: 1px; font: 11px monospace; color: #fff; }
       .hud-info { position: fixed; left: 10px; top: 10px; color: #fff; font: 14px sans-serif; background: rgba(0,0,0,.45); padding: 6px 10px; border-radius: 6px; white-space: pre; user-select: none; }
       .hud-info.click { cursor: pointer; }
+      .hud-mods { position: fixed; right: 10px; top: 10px; display: flex; flex-direction: column; gap: 4px; align-items: flex-end; pointer-events: none; }
+      .hud-mods div { color: #fff; font: 14px sans-serif; background: rgba(0,0,0,.45); padding: 4px 10px; border-radius: 6px; white-space: pre; }
       .hud-prompt { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 8px;
         background: rgba(0,0,0,.45); color: #fff; font: 20px sans-serif; text-align: center; pointer-events: none; }
       .hud-prompt small { font-size: 14px; opacity: .8; }
@@ -55,6 +61,10 @@ export class Hud {
     this.info.style.display = "none";
     parent.appendChild(this.info);
 
+    this.modBox = document.createElement("div");
+    this.modBox.className = "hud-mods";
+    parent.appendChild(this.modBox);
+
     this.prompt = document.createElement("div");
     this.prompt.className = "hud-prompt";
     this.prompt.innerHTML =
@@ -73,7 +83,34 @@ export class Hud {
   }
 
   setLocked(locked: boolean): void {
-    this.prompt.style.display = locked ? "none" : "flex";
+    this.locked = locked;
+    this.refreshPrompt();
+  }
+
+  /** Masque le message « cliquer pour jouer » pendant la saisie du chat. */
+  setChatOpen(open: boolean): void {
+    this.chatOpen = open;
+    this.refreshPrompt();
+  }
+
+  private refreshPrompt(): void {
+    this.prompt.style.display = this.locked || this.chatOpen ? "none" : "flex";
+  }
+
+  /** Ligne d'information ajoutée par un mod (null la retire). Texte brut uniquement. */
+  setModLine(key: string, text: string | null): void {
+    let el = this.modLines.get(key);
+    if (text === null) {
+      el?.remove();
+      this.modLines.delete(key);
+      return;
+    }
+    if (!el) {
+      el = document.createElement("div");
+      this.modLines.set(key, el);
+      this.modBox.appendChild(el);
+    }
+    el.textContent = text;
   }
 
   update(): void {

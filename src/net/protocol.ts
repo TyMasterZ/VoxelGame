@@ -2,12 +2,16 @@
  * Protocole hôte autoritaire. Tout message reçu vient d'un pair non fiable : il est
  * validé strictement (`parseClientMsg` / `parseHostMsg`) avant toute utilisation.
  */
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;
+export const MAX_CHAT_LENGTH = 200;
+const MAX_MODS = 32;
 export const MAX_PLAYERS = 8;
 export const MAX_NAME_LENGTH = 16;
 export const MAX_EDITS = 200_000;
 const COORD_LIMIT = 1_000_000;
 const MAX_BLOCK_NAME = 64;
+
+import { MOD_ID_RE, type ModRef, VERSION_RE } from "../modding/api";
 
 export interface PlayerState {
   x: number;
@@ -31,7 +35,8 @@ export type StateTuple = [number, number, number, number, number, number];
 export type ClientMsg =
   | { t: "hello"; v: number; name: string }
   | { t: "setBlock"; x: number; y: number; z: number; b: string }
-  | { t: "state"; s: PlayerState };
+  | { t: "state"; s: PlayerState }
+  | { t: "chat"; text: string };
 
 export interface WelcomeMsg {
   t: "welcome";
@@ -40,6 +45,8 @@ export interface WelcomeMsg {
   seed: number;
   players: PlayerInfo[];
   edits: BlockEditMsg[];
+  /** Mods actifs de l'hôte, dans l'ordre de chargement : le client doit avoir exactement les mêmes. */
+  mods: ModRef[];
 }
 
 export type HostMsg =
@@ -48,7 +55,8 @@ export type HostMsg =
   | { t: "setBlock"; x: number; y: number; z: number; b: string }
   | { t: "states"; s: StateTuple[] }
   | { t: "join"; p: PlayerInfo }
-  | { t: "leave"; id: number };
+  | { t: "leave"; id: number }
+  | { t: "chat"; from: string; text: string };
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
@@ -91,9 +99,30 @@ export function parseClientMsg(raw: unknown): ClientMsg | null {
       const s = parseState(raw.s);
       return s ? { t: "state", s } : null;
     }
+    case "chat": {
+      const text = cleanChat(raw.text);
+      return text ? { t: "chat", text } : null;
+    }
     default:
       return null;
   }
+}
+
+/** Texte de discussion : sans caractères de contrôle, borné ; null si vide ou non textuel. */
+export function cleanChat(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const t = raw.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, MAX_CHAT_LENGTH);
+  return t.length > 0 ? t : null;
+}
+
+function parseMods(v: unknown): ModRef[] | null {
+  if (!Array.isArray(v) || v.length > MAX_MODS) return null;
+  const out: ModRef[] = [];
+  for (const m of v) {
+    if (!isObj(m) || typeof m.id !== "string" || !MOD_ID_RE.test(m.id) || typeof m.version !== "string" || !VERSION_RE.test(m.version) || typeof m.hash !== "string" || !/^[0-9a-f]{32}$/.test(m.hash)) return null;
+    out.push({ id: m.id, version: m.version, hash: m.hash });
+  }
+  return out;
 }
 
 export function parseHostMsg(raw: unknown): HostMsg | null {
@@ -113,7 +142,9 @@ export function parseHostMsg(raw: unknown): HostMsg | null {
         if (!Array.isArray(e) || e.length !== 4 || !isCoord(e[0]) || !isCoord(e[1]) || !isCoord(e[2]) || !isBlockName(e[3])) return null;
         edits.push([e[0], e[1], e[2], e[3]]);
       }
-      return { t: "welcome", v: raw.v, id: raw.id, seed: raw.seed | 0, players, edits };
+      const mods = parseMods(raw.mods ?? []);
+      if (!mods) return null;
+      return { t: "welcome", v: raw.v, id: raw.id, seed: raw.seed | 0, players, edits, mods };
     }
     case "reject":
       return typeof raw.reason === "string" ? { t: "reject", reason: raw.reason.slice(0, 200) } : null;
@@ -136,6 +167,10 @@ export function parseHostMsg(raw: unknown): HostMsg | null {
     }
     case "leave":
       return isId(raw.id) ? { t: "leave", id: raw.id } : null;
+    case "chat": {
+      const text = cleanChat(raw.text);
+      return typeof raw.from === "string" && raw.from.length <= 32 && text ? { t: "chat", from: sanitizeName(raw.from), text } : null;
+    }
     default:
       return null;
   }

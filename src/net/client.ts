@@ -74,8 +74,11 @@ export class ClientSession implements Session {
   private sinceSend = 0;
   private closeListeners: (() => void)[] = [];
   private closed = false;
-  /** Modifications du journal de l'hôte dont le bloc est inconnu localement (mod manquant). */
+  /** Modifications du journal de l'hôte dont le bloc est inconnu localement (ne devrait pas arriver : mods vérifiés). */
   skippedEdits = 0;
+  onChatMessage?: (from: string, text: string) => void;
+  onPlayerJoin?: (id: number, name: string) => void;
+  onPlayerLeave?: (id: number, name: string) => void;
 
   constructor(
     private conn: Connection,
@@ -106,6 +109,10 @@ export class ClientSession implements Session {
     else this.closeListeners.push(fn);
   }
 
+  sendChat(text: string): void {
+    this.conn.send({ t: "chat", text } satisfies ClientMsg);
+  }
+
   onLocalEdit(x: number, y: number, z: number, blockId: number): void {
     this.conn.send({ t: "setBlock", x, y, z, b: this.game.world.registry.get(blockId).name } satisfies ClientMsg);
   }
@@ -119,7 +126,10 @@ export class ClientSession implements Session {
     }
   }
 
+  /** Départ volontaire : ne déclenche pas `onClosed` (réservé à une fermeture subie). */
   dispose(): void {
+    this.closed = true;
+    this.closeListeners = [];
     this.conn.close();
   }
 
@@ -152,10 +162,19 @@ export class ClientSession implements Session {
         }
         break;
       case "join":
-        if (msg.p.id !== this.localId) this.remotes.set(msg.p.id, new RemotePlayer(msg.p.id, msg.p.name, msg.p.state));
+        if (msg.p.id !== this.localId) {
+          this.remotes.set(msg.p.id, new RemotePlayer(msg.p.id, msg.p.name, msg.p.state));
+          this.onPlayerJoin?.(msg.p.id, msg.p.name);
+        }
         break;
-      case "leave":
+      case "leave": {
+        const gone = this.remotes.get(msg.id);
         this.remotes.delete(msg.id);
+        if (gone) this.onPlayerLeave?.(gone.id, gone.name);
+        break;
+      }
+      case "chat":
+        this.onChatMessage?.(msg.from, msg.text);
         break;
       default:
         break; // welcome / reject hors handshake : ignorés

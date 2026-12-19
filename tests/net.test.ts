@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest";
 import { Game } from "../src/game";
 import { ClientSession, JoinRequest } from "../src/net/client";
 import { HostSession } from "../src/net/host";
-import { MAX_PLAYERS, PROTOCOL_VERSION, parseClientMsg, parseHostMsg, sanitizeName } from "../src/net/protocol";
+import { MAX_CHAT_LENGTH, MAX_PLAYERS, PROTOCOL_VERSION, cleanChat, parseClientMsg, parseHostMsg, sanitizeName } from "../src/net/protocol";
 import { RemotePlayer } from "../src/net/remotePlayers";
 import { CODE_LENGTH, generateCode, normalizeCode, peerIdFor } from "../src/net/roomCode";
 import { type Connection, memoryPair } from "../src/net/transport";
@@ -262,6 +262,16 @@ describe("hôte / client (lien mémoire)", () => {
     expect(closed).toBe(2);
   });
 
+  test("un départ volontaire du client ne se fait pas passer pour une fermeture par l'hôte", async () => {
+    const host = makeHost();
+    const a = await join(host, "A");
+    let closed = 0;
+    a.session.onClosed(() => closed++);
+    a.session.dispose();
+    expect(closed).toBe(0);
+    expect(host.session.playerCount).toBe(1); // l'hôte, lui, a bien vu le départ
+  });
+
   test("blocs inconnus du client (mod manquant) : ignorés et comptés", async () => {
     const host = makeHost();
     host.registry.register({ name: "mod:rubis", solid: true, transparent: false, top: 0xff0000, side: 0xff0000, bottom: 0xff0000 });
@@ -313,6 +323,93 @@ describe("joueurs distants", () => {
     for (let i = 0; i < 30; i++) a.smooth(1 / 60);
     for (let i = 0; i < 120; i++) b.smooth(1 / 240);
     expect(a.shown.x).toBeCloseTo(b.shown.x, 3);
+  });
+});
+
+describe("discussion et annonce des mods", () => {
+  const ref = { id: "demo", version: "1.0.0", hash: "0123456789abcdef0123456789abcdef" };
+
+  test("le welcome transporte la liste des mods ; une liste mal formée est refusée", () => {
+    const ok = { t: "welcome", v: 2, id: 1, seed: 1, players: [], edits: [], mods: [ref] };
+    expect(parseHostMsg(ok)).toMatchObject({ mods: [ref] });
+    expect(parseHostMsg({ ...ok, mods: undefined })).toMatchObject({ mods: [] });
+    for (const bad of [
+      [{ ...ref, hash: "xyz" }],
+      [{ ...ref, id: "Mauvais Id" }],
+      [{ ...ref, version: "v1" }],
+      [{ id: "demo" }],
+      "pas une liste",
+      new Array(33).fill(ref),
+    ]) expect(parseHostMsg({ ...ok, mods: bad })).toBeNull();
+  });
+
+  test("l'hôte annonce ses mods au client", async () => {
+    const registry = createDefaultRegistry();
+    const world = new World(registry, createGenerator(SEED, registry));
+    const session = new HostSession(new Game(world), SEED, "Hôte", [ref]);
+    const [c, h] = memoryPair();
+    session.addConnection(h);
+    expect((await new JoinRequest(c, "Z").ready).mods).toEqual([ref]);
+  });
+
+  test("cleanChat : nettoie, borne, refuse le non textuel", () => {
+    expect(cleanChat("  salut\u0000 monde  ")).toBe("salut  monde");
+    expect(cleanChat("a".repeat(500))).toHaveLength(MAX_CHAT_LENGTH);
+    for (const bad of ["", "   ", "\u0001\u0002", 42, null, {}, ["x"]]) expect(cleanChat(bad)).toBeNull();
+    expect(parseClientMsg({ t: "chat", text: "yo" })).toEqual({ t: "chat", text: "yo" });
+    expect(parseClientMsg({ t: "chat", text: 5 })).toBeNull();
+    expect(parseHostMsg({ t: "chat", from: "Zoé", text: "yo" })).toEqual({ t: "chat", from: "Zoé", text: "yo" });
+    expect(parseHostMsg({ t: "chat", from: "x".repeat(40), text: "yo" })).toBeNull();
+  });
+
+  test("un message du client arrive à l'hôte avec l'identité vérifiée par l'hôte", async () => {
+    const host = makeHost();
+    const got: { id: number; name: string; text: string }[] = [];
+    host.session.onChatRequest = (p, text) => got.push({ ...p, text });
+    const a = await join(host, "Alice");
+    a.session.sendChat("bonjour");
+    host.session.sendChat("moi aussi");
+    expect(got).toEqual([
+      { id: 1, name: "Alice", text: "bonjour" },
+      { id: 0, name: "Hôte", text: "moi aussi" },
+    ]);
+  });
+
+  test("say diffuse à tous les clients et à l'hôte", async () => {
+    const host = makeHost();
+    const a = await join(host, "A");
+    const b = await join(host, "B");
+    const seen: string[] = [];
+    host.session.onChatMessage = (f, t) => seen.push(`h:${f}:${t}`);
+    a.session.onChatMessage = (f, t) => seen.push(`a:${f}:${t}`);
+    b.session.onChatMessage = (f, t) => seen.push(`b:${f}:${t}`);
+    host.session.say("Serveur", "coucou");
+    expect(seen.sort()).toEqual(["a:Serveur:coucou", "b:Serveur:coucou", "h:Serveur:coucou"]);
+  });
+
+  test("anti-spam : au plus 5 messages par 3 s et par client ; messages invalides ignorés", async () => {
+    const host = makeHost();
+    let n = 0;
+    host.session.onChatRequest = () => void n++;
+    const a = await join(host, "A");
+    for (let i = 0; i < 20; i++) a.session.sendChat(`m${i}`);
+    expect(n).toBe(5);
+    a.conn.send({ t: "chat", text: 123 });
+    a.conn.send({ t: "chat" });
+    expect(n).toBe(5);
+  });
+
+  test("arrivée et départ déclenchent les callbacks (hôte et client)", async () => {
+    const host = makeHost();
+    const events: string[] = [];
+    host.session.onPlayerJoin = (id, name) => events.push(`host+${id}:${name}`);
+    host.session.onPlayerLeave = (id, name) => events.push(`host-${id}:${name}`);
+    const a = await join(host, "A");
+    a.session.onPlayerJoin = (id, name) => events.push(`a+${id}:${name}`);
+    a.session.onPlayerLeave = (id, name) => events.push(`a-${id}:${name}`);
+    const b = await join(host, "B");
+    b.conn.close();
+    expect(events).toEqual(["host+1:A", "a+2:B", "host+2:B", "a-2:B", "host-2:B"]);
   });
 });
 

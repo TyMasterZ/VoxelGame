@@ -9,7 +9,7 @@ const NAME_KEY = "agaf.name";
  * Menu principal. `onChoose` démarre la partie et renvoie un message d'erreur (le menu
  * reste ouvert) ou null (le menu se ferme). La promesse se résout quand une partie démarre.
  */
-export function showMenu(onChoose: (choice: MenuChoice) => Promise<string | null>, message?: string): Promise<void> {
+export function showMenu(onChoose: (choice: MenuChoice) => Promise<string | null>, message?: string, onMods?: () => void): Promise<void> {
   return new Promise((resolve) => {
     const style = document.createElement("style");
     style.textContent = `
@@ -36,6 +36,7 @@ export function showMenu(onChoose: (choice: MenuChoice) => Promise<string | null
         <input id="m-name" maxlength="16" placeholder="Votre pseudo" autocomplete="off" />
         <button id="m-solo">Jouer en solo</button>
         <button id="m-host">Héberger une partie</button>
+        <button id="m-mods">Mods…</button>
         <div class="menu-row">
           <input id="m-code" maxlength="9" placeholder="Code de salle" autocomplete="off" />
           <button id="m-join">Rejoindre</button>
@@ -78,6 +79,7 @@ export function showMenu(onChoose: (choice: MenuChoice) => Promise<string | null
       buttons.forEach((b) => (b.disabled = false));
     };
 
+    $("m-mods").addEventListener("click", () => onMods?.());
     $("m-solo").addEventListener("click", () => void go((name) => ({ kind: "solo", name })));
     $("m-host").addEventListener("click", () => void go((name) => ({ kind: "host", name })));
     $("m-join").addEventListener("click", () => void go((name) => ({ kind: "join", name, code: codeInput.value })));
