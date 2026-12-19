@@ -10,18 +10,22 @@ export interface ChunkRendererOptions {
   meshBudget: number;
   /** Temps maximal (ms) consacré au maillage par frame ; au moins un chunk est toujours traité. */
   meshBudgetMs?: number;
+  /** Atlas de textures ; sans lui les faces gardent leurs couleurs unies. */
+  atlas?: THREE.Texture;
 }
 
 export class ChunkRenderer {
   private meshes = new Map<string, THREE.Mesh>();
-  private material = new THREE.MeshLambertMaterial({ vertexColors: true });
+  private material: THREE.MeshLambertMaterial;
   private remesh = new Set<string>();
 
   constructor(
     private scene: THREE.Scene,
     private world: World,
     private options: ChunkRendererOptions = { viewDistance: 7, meshBudget: 2 },
-  ) {}
+  ) {
+    this.material = new THREE.MeshLambertMaterial({ vertexColors: true, map: options.atlas ?? null });
+  }
 
   get loadedMeshes(): number {
     return this.meshes.size;
@@ -90,6 +94,7 @@ export class ChunkRenderer {
     geometry.setAttribute("position", new THREE.BufferAttribute(data.positions, 3));
     geometry.setAttribute("normal", new THREE.BufferAttribute(data.normals, 3));
     geometry.setAttribute("color", new THREE.BufferAttribute(data.colors, 3));
+    geometry.setAttribute("uv", new THREE.BufferAttribute(data.uvs, 2));
     geometry.setIndex(new THREE.BufferAttribute(data.indices, 1));
     geometry.computeBoundingSphere();
 

@@ -1,4 +1,5 @@
 import { AIR, type BlockRegistry } from "./blocks";
+import { atlasRows, tileUv } from "./atlasLayout";
 import { CHUNK_HEIGHT, CHUNK_SIZE, type Chunk } from "./chunk";
 import type { World } from "./world";
 
@@ -6,6 +7,7 @@ export interface MeshData {
   positions: Float32Array;
   normals: Float32Array;
   colors: Float32Array;
+  uvs: Float32Array;
   indices: Uint32Array;
   faceCount: number;
 }
@@ -38,6 +40,8 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
   const positions: number[] = [];
   const normals: number[] = [];
   const colors: number[] = [];
+  const uvs: number[] = [];
+  const rows = atlasRows(registry.textureCount);
   const indices: number[] = [];
   const baseX = chunk.cx * CHUNK_SIZE;
   const baseZ = chunk.cz * CHUNK_SIZE;
@@ -63,15 +67,20 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
           const neighbor = blockAt(x + dx, ny, z + dz);
           if (neighbor === id || !registry.get(neighbor).transparent) continue;
 
-          const color = def[face.part];
+          // Face texturée : la teinte est neutre (la texture porte la couleur) ; sinon couleur unie sur la tuile blanche.
+          const tile = registry.tilesOf(id)[face.part];
+          const color = tile === 0 ? def[face.part] : 0xffffff;
           const r = srgbToLinear((color >> 16) & 255) * face.shade;
           const g = srgbToLinear((color >> 8) & 255) * face.shade;
           const b = srgbToLinear(color & 255) * face.shade;
           const first = positions.length / 3;
-          for (const [cx, cy, cz] of face.corners) {
+          for (let c = 0; c < 4; c++) {
+            const [cx, cy, cz] = face.corners[c]!;
             positions.push(x + cx, y + cy, z + cz);
             normals.push(dx, dy, dz);
             colors.push(r, g, b);
+            // Coins dans l'ordre bas-gauche, bas-droite, haut-droite, haut-gauche.
+            uvs.push(...tileUv(tile, rows, c === 1 || c === 2 ? 1 : 0, c >= 2 ? 1 : 0));
           }
           indices.push(first, first + 1, first + 2, first, first + 2, first + 3);
           faceCount++;
@@ -84,6 +93,7 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
     positions: new Float32Array(positions),
     normals: new Float32Array(normals),
     colors: new Float32Array(colors),
+    uvs: new Float32Array(uvs),
     indices: new Uint32Array(indices),
     faceCount,
   };

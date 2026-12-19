@@ -38,6 +38,13 @@ export class ActiveMods {
     for (const pkg of this.packages) this.registerOne(registry, pkg);
   }
 
+  /** Images PNG (base64) de toutes les textures des mods, par nom complet `mod:texture`. */
+  textureData(): Map<string, string> {
+    const out = new Map<string, string>();
+    for (const pkg of this.packages) for (const [name, data] of pkg.textures) out.set(`${pkg.manifest.id}:${name}`, data);
+    return out;
+  }
+
   /** Règles de minerai résolues contre `registry` (qui doit déjà contenir les blocs). */
   oreRules(registry: BlockRegistry): OreRule[] {
     return this.packages.flatMap((pkg) => this.oresOf(registry, pkg));
@@ -45,8 +52,15 @@ export class ActiveMods {
 
   registerOne(registry: BlockRegistry, pkg: ModPackage): void {
     const id = pkg.manifest.id;
+    for (const name of [...pkg.textures.keys()].sort()) registry.declareTexture(`${id}:${name}`);
     for (const b of [...pkg.blocks, ...(this.scriptBlocks.get(id) ?? [])]) {
-      registry.register({ name: `${id}:${b.name}`, solid: b.solid, transparent: b.transparent, top: b.top, side: b.side, bottom: b.bottom });
+      const full = (t: string | undefined) => {
+        if (t === undefined) return undefined;
+        if (!pkg.textures.has(t)) throw new Error(`bloc « ${b.name} » : texture « ${t} » absente de textures/${t}.png`);
+        return `${id}:${t}`;
+      };
+      const textures = b.textures ? { top: full(b.textures.top), side: full(b.textures.side), bottom: full(b.textures.bottom) } : undefined;
+      registry.register({ name: `${id}:${b.name}`, solid: b.solid, transparent: b.transparent, top: b.top, side: b.side, bottom: b.bottom, ...(textures ? { textures: stripUndefined(textures) } : {}) });
     }
   }
 
@@ -63,6 +77,9 @@ export class ActiveMods {
     this.runtime?.dispose();
   }
 }
+
+const stripUndefined = (t: Record<string, string | undefined>): Record<string, string> =>
+  Object.fromEntries(Object.entries(t).filter(([, v]) => v !== undefined)) as Record<string, string>;
 
 export interface ModManagerOptions {
   createWorker: () => WorkerLike;

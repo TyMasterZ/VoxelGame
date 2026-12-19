@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { exampleModFiles } from "./helpers/example";
 import { describe, expect, test, vi } from "vitest";
 import { Game } from "../src/game";
 import { ModManager } from "../src/modding/manager";
@@ -36,8 +36,7 @@ async function add(m: ModManager, files: Map<string, string>) {
 }
 
 describe("mod exemple (sur disque)", () => {
-  const read = (n: string) => readFileSync(new URL(`../mods/example/${n}`, import.meta.url), "utf8");
-  const files = new Map(["mod.json", "blocks.json", "worldgen.json", "main.js"].map((n) => [`example/${n}`, read(n)]));
+  const files = exampleModFiles();
 
   test("est un mod valide", () => {
     const r = parseModPackage(normalizeFiles(files));
@@ -274,8 +273,7 @@ describe("mods à script", () => {
 });
 
 describe("mod exemple de bout en bout", () => {
-  const read = (n: string) => readFileSync(new URL(`../mods/example/${n}`, import.meta.url), "utf8");
-  const exampleFiles = new Map(["mod.json", "blocks.json", "worldgen.json", "main.js"].map((n) => [`example/${n}`, read(n)]));
+  const exampleFiles = exampleModFiles();
 
   async function boot() {
     const w = fakeWorkers(evalModule);
@@ -355,8 +353,7 @@ describe("mods en multijoueur", () => {
   test("l'hôte annonce ses mods ; une modification de script est répercutée chez le client", async () => {
     const w = fakeWorkers(evalModule);
     const manager = new ModManager(new MemoryModStorage(), { createWorker: w.createWorker });
-    const read = (n: string) => readFileSync(new URL(`../mods/example/${n}`, import.meta.url), "utf8");
-    await add(manager, new Map(["mod.json", "blocks.json", "worldgen.json", "main.js"].map((n) => [`example/${n}`, read(n)])));
+    await add(manager, exampleModFiles());
     const active = await manager.prepare();
 
     const hostReg = createDefaultRegistry();
@@ -370,7 +367,7 @@ describe("mods en multijoueur", () => {
 
     // Le client a les mêmes mods (installés chez lui) : il charge exactement la liste de l'hôte.
     const clientMgr = new ModManager(new MemoryModStorage(), { createWorker: fakeWorkers(evalModule).createWorker });
-    await add(clientMgr, new Map(["mod.json", "blocks.json", "worldgen.json", "main.js"].map((n) => [`example/${n}`, read(n)])));
+    await add(clientMgr, exampleModFiles());
     const [c, h] = memoryPair();
     host.addConnection(h);
     const req = new JoinRequest(c, "Zoé");

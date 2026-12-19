@@ -9,6 +9,9 @@ export const MAX_BLOCKS_PER_MOD = 64;
 export const MAX_ORES_PER_MOD = 16;
 export const MAX_DEPENDENCIES = 16;
 export const MAX_FILE_BYTES = 256 * 1024;
+export const MAX_TEXTURES_PER_MOD = 64;
+/** Une texture PNG 16×16 pèse quelques centaines d'octets ; 16 Kio laisse une large marge. */
+export const MAX_TEXTURE_BYTES = 16 * 1024;
 
 export interface ModManifest {
   id: string;
@@ -27,6 +30,8 @@ export interface BlockSpec {
   top: number;
   side: number;
   bottom: number;
+  /** Textures (noms courts, fichiers `textures/<nom>.png` du mod) par face. */
+  textures?: { top?: string; side?: string; bottom?: string };
 }
 
 export interface OreSpec {
@@ -63,7 +68,17 @@ export interface ModApi {
   /** Vrai sur l'hôte / en solo : seuls eux peuvent modifier le monde. */
   readonly isHost: boolean;
   /** Uniquement pendant `init`. */
-  registerBlock(def: { name: string; solid?: boolean; transparent?: boolean; top: number | string; side?: number | string; bottom?: number | string }): void;
+  registerBlock(def: {
+    name: string;
+    solid?: boolean;
+    transparent?: boolean;
+    top?: number | string;
+    side?: number | string;
+    bottom?: number | string;
+    /** Texture pour toutes les faces (nom de `textures/<nom>.png`). */
+    texture?: string;
+    textures?: { top?: string; side?: string; bottom?: string };
+  }): void;
   on(event: ModEventName, handler: (payload: Record<string, unknown>) => void): void;
   getBlock(x: number, y: number, z: number): Promise<string | null>;
   setBlock(x: number, y: number, z: number, name: string): Promise<boolean>;

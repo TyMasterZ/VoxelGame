@@ -1,15 +1,33 @@
-import { MAX_FILE_BYTES } from "../modding/api";
+import { MAX_FILE_BYTES, MAX_TEXTURE_BYTES } from "../modding/api";
 import type { ModManager } from "../modding/manager";
 import { MOD_FILE_NAMES } from "../modding/package";
 
 // Le mod exemple est embarqué dans le jeu et peut être installé d'un clic.
 const exampleSources = import.meta.glob("../../mods/example/*", { query: "?raw", import: "default", eager: true }) as Record<string, string>;
 
+// Textures PNG du mod exemple, en URL de données (« data:image/png;base64,… »).
+const exampleTextures = import.meta.glob("../../mods/example/textures/*.png", { query: "?inline", import: "default", eager: true }) as Record<string, string>;
+
+const TEXTURE_FILE_RE = /(^|[\\/])textures[\\/][^\\/]+\.png$/;
+
+/** Octets → base64 (par blocs, pour ne pas dépasser la pile d'appels). */
+function toBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
 async function readFolder(files: FileList): Promise<Map<string, string>> {
   const out = new Map<string, string>();
   for (const f of Array.from(files)) {
     const path = (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name;
     const base = path.split(/[\\/]/).pop() ?? "";
+    if (TEXTURE_FILE_RE.test(path)) {
+      if (f.size > MAX_TEXTURE_BYTES) throw new Error(`${base} dépasse ${MAX_TEXTURE_BYTES / 1024} Kio`);
+      out.set(path.replace(/\\/g, "/"), toBase64(await f.arrayBuffer()));
+      continue;
+    }
     if (!(MOD_FILE_NAMES as readonly string[]).includes(base)) continue;
     if (f.size > MAX_FILE_BYTES) throw new Error(`${base} dépasse ${MAX_FILE_BYTES / 1024} Kio`);
     out.set(path, await f.text());
@@ -130,6 +148,7 @@ export function showModsScreen(manager: ModManager, onClose: () => void): void {
     exampleBtn.textContent = "Installer le mod exemple";
     exampleBtn.addEventListener("click", async () => {
       const files = new Map(Object.entries(exampleSources).map(([p, text]) => [`example/${p.split("/").pop()}`, text]));
+      for (const [p, url] of Object.entries(exampleTextures)) files.set(`example/textures/${p.split("/").pop()}`, url.slice(url.indexOf(",") + 1));
       await install(files);
     });
     const close = document.createElement("button");

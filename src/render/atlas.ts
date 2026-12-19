@@ -1,0 +1,68 @@
+import * as THREE from "three";
+import type { BlockRegistry } from "../world/blocks";
+import { ATLAS_COLS, TILE_SIZE, atlasRows } from "../world/atlasLayout";
+
+// Textures du jeu de base : src/assets/textures/<nom>.png → `base:<nom>`.
+const baseUrls = import.meta.glob("../assets/textures/*.png", { query: "?url", import: "default", eager: true }) as Record<string, string>;
+
+export interface Atlas {
+  texture: THREE.CanvasTexture;
+  /** Se résout quand toutes les images sont dessinées ; contient les textures qui n'ont pas pu être chargées. */
+  ready: Promise<string[]>;
+}
+
+function baseTextureUrls(): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const [path, url] of Object.entries(baseUrls)) {
+    const file = path.split("/").pop() ?? "";
+    out.set(`base:${file.replace(/\.png$/, "")}`, url);
+  }
+  return out;
+}
+
+/** Image PNG (base64) d'un mod → URL de données. */
+export const pngDataUrl = (base64: string): string => `data:image/png;base64,${base64}`;
+
+/**
+ * Assemble l'atlas du registre : une tuile par texture déclarée, dans l'ordre du registre.
+ * La tuile 0 reste blanche (faces à couleur unie). Une image illisible laisse sa tuile blanche.
+ */
+export function createAtlas(registry: BlockRegistry, modTextures: ReadonlyMap<string, string> = new Map()): Atlas {
+  const canvas = document.createElement("canvas");
+  canvas.width = ATLAS_COLS * TILE_SIZE;
+  canvas.height = atlasRows(registry.textureCount) * TILE_SIZE;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("Canvas 2D indisponible");
+  ctx.imageSmoothingEnabled = false;
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.magFilter = THREE.NearestFilter;
+  texture.minFilter = THREE.NearestFilter;
+  texture.generateMipmaps = false;
+
+  const urls = baseTextureUrls();
+  for (const [name, data] of modTextures) urls.set(name, pngDataUrl(data));
+
+  const load = async (name: string, tile: number): Promise<string | null> => {
+    const url = urls.get(name);
+    if (!url) return name;
+    try {
+      const img = new Image();
+      img.src = url;
+      await img.decode();
+      ctx.drawImage(img, (tile % ATLAS_COLS) * TILE_SIZE, Math.floor(tile / ATLAS_COLS) * TILE_SIZE, TILE_SIZE, TILE_SIZE);
+      return null;
+    } catch {
+      return name;
+    }
+  };
+
+  const ready = Promise.all(registry.textureNames.map((name, tile) => (tile === 0 ? Promise.resolve(null) : load(name, tile)))).then((r) => {
+    texture.needsUpdate = true;
+    return r.filter((n): n is string => n !== null);
+  });
+  return { texture, ready };
+}
