@@ -34,6 +34,16 @@ export class Input {
 
     document.addEventListener("mousemove", (e) => {
       if (!this.locked) return;
+      this.mouseEvents++;
+      // Diagnostic : valeurs brutes suspectes (grand saut, ou inversion brusque du sens de déplacement).
+      const now = performance.now();
+      const jump = Math.abs(e.movementX) > 60 || Math.abs(e.movementY) > 60;
+      const flip = Math.abs(e.movementX) > 12 && Math.abs(this.lastEventX) > 12 && Math.sign(e.movementX) !== Math.sign(this.lastEventX);
+      if ((jump || flip) && this.suspicious.length < 12) {
+        this.suspicious.push({ dx: e.movementX, dy: e.movementY, prevDx: this.lastEventX, gapMs: +(now - this.lastEventAt).toFixed(1) });
+      }
+      this.lastEventX = e.movementX;
+      this.lastEventAt = now;
       this.lookX += e.movementX;
       this.lookY += e.movementY;
     });
@@ -86,6 +96,12 @@ export class Input {
       sprint: k.has("ShiftLeft") || k.has("ShiftRight"),
     };
   }
+
+  /** Nombre d'événements souris reçus (diagnostic de fluidité). */
+  mouseEvents = 0;
+  suspicious: { dx: number; dy: number; prevDx: number; gapMs: number }[] = [];
+  private lastEventX = 0;
+  private lastEventAt = 0;
 
   consumeLook(): { dx: number; dy: number } {
     const r = { dx: this.lookX, dy: this.lookY };
