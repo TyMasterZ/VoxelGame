@@ -7,7 +7,7 @@ import { HostSession } from "./net/host";
 import { hostRoom, joinRoom } from "./net/peer";
 import { createAtlas } from "./render/atlas";
 import { SoloSession } from "./net/session";
-import { AutoSaver, IdbSaveStorage, MemorySaveStorage, SaveErrorReporter, type SaveSlot, type SaveStorage, applySave, describeSave, sameMods } from "./save/save";
+import { AutoSaver, IdbSaveStorage, MemorySaveStorage, SaveErrorReporter, type SaveSlot, type SaveStorage, applySave, describeSave, loadEditsInto, sameMods } from "./save/save";
 import { gameNotice, modLog, runGame } from "./run";
 import { type MenuChoice, savedViewDistance, showMenu } from "./ui/menu";
 import { showModsScreen } from "./ui/modsScreen";
@@ -100,11 +100,13 @@ async function restore(storage: SaveStorage) {
   if (!save.world) throw new Error("Cette sauvegarde vient de l'ancien monde infini, qui n'existe plus : lancez une nouvelle partie.");
   const active = await manager.prepare();
   const { world, game, atlas } = await createWorld(save.seed, active, save.world);
-  const { skipped } = applySave(world, game, save);
+  const meta = applySave(world, game, save);
+  const rest = await loadEditsInto(world, storage); // journal enregistré par chunk, sans limite
+  const skipped = meta.skipped + rest.skipped;
   const notices = noticesOf(active);
   if (!sameMods(save.mods, active.refs)) notices.push("Les mods actifs ne sont pas ceux de la sauvegarde : certains blocs peuvent manquer.");
   if (skipped > 0) notices.push(`${skipped} modification(s) ignorée(s) (bloc inconnu).`);
-  return { save, active, world, game, atlas, notices };
+  return { save, active, world, game, atlas, notices, legacy: save.version === 1 };
 }
 
 /** Démarre la partie choisie ; renvoie un message d'erreur pour rester dans le menu. */
@@ -128,6 +130,7 @@ async function start(choice: MenuChoice): Promise<string | null> {
     const session = new SoloSession(name);
     if (r.save.time) session.clock.load(r.save.time);
     const saver = new AutoSaver(r.world, r.game, r.save.seed, r.active.refs, soloSaves, 10, saveError, saveOk, session.clock);
+    if (r.legacy) void saver.flush(); // migration d'une ancienne sauvegarde vers le format par chunk
     runGame({ atlas: r.atlas, world: r.world, game: r.game, session, seed: r.save.seed, active: r.active, notices: r.notices, viewDistance: savedViewDistance(), saver });
     return null;
   }
@@ -149,6 +152,7 @@ async function start(choice: MenuChoice): Promise<string | null> {
     const session = new HostSession(game, seed, name, active.refs);
     if (r?.save.time) session.clock.load(r.save.time);
     const saver = new AutoSaver(world, game, seed, active.refs, hostSaves, 10, saveError, saveOk, session.clock);
+    if (r?.legacy) void saver.flush();
     room.onConnection((conn) => session.addConnection(conn));
     const hosted = room;
     runGame({ atlas, world, game, session, seed, active, notices: r?.notices ?? noticesOf(active), viewDistance: savedViewDistance(), roomCode: hosted.code, saver, cleanup: () => hosted.close() });

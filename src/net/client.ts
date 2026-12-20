@@ -7,7 +7,6 @@ import {
   type WelcomeMsg,
   parseHostMsg,
 } from "./protocol";
-import { ChunkBudget } from "../world/chunkBudget";
 import { DayClock } from "../world/daycycle";
 import { RemotePlayer } from "./remotePlayers";
 import type { Session } from "./session";
@@ -83,8 +82,12 @@ export class ClientSession implements Session {
   readonly localName: string;
   private period: number;
   readonly clock = new DayClock();
-  /** Limite les chunks que l'hôte peut nous faire créer par ses modifications. */
-  private budget = new ChunkBudget();
+  /** Synchronisation du journal de l'hôte : lots reçus du plus proche au plus lointain. */
+  syncTotal = 0;
+  syncDoneChunks = 0;
+  synced = false;
+  onSyncProgress?: (done: number, total: number) => void;
+  onSyncDone?: () => void;
   private closeReason = "La partie a été fermée par l'hôte";
   /** Modifications du journal de l'hôte dont le bloc est inconnu localement (ne devrait pas arriver : mods vérifiés). */
   skippedEdits = 0;
@@ -103,7 +106,7 @@ export class ClientSession implements Session {
     this.period = game.world.topology?.period ?? 0;
     this.localId = welcome.id;
     this.localName = welcome.name ?? requestedName;
-    for (const [x, y, z, name] of welcome.edits) if (!this.applyBlock(x, y, z, name)) this.skippedEdits++;
+    this.syncTotal = welcome.editChunks;
     for (const p of welcome.players) {
       if (p.id !== this.localId) this.remotes.set(p.id, new RemotePlayer(p.id, p.name, p.state, this.period));
     }
@@ -167,9 +170,25 @@ export class ClientSession implements Session {
 
   private applyBlock(x: number, y: number, z: number, name: string): boolean {
     const id = this.game.world.registry.idOf(name);
-    if (id === undefined || !this.budget.allows(x, y, z)) return false;
-    this.game.world.setBlock(x, y, z, id);
+    if (id === undefined) return false;
+    this.game.world.applyRemoteBlock(x, y, z, id);
     return true;
+  }
+
+  private applyEdits(names: string[], chunks: [number, number, number, number[]][]): void {
+    const world = this.game.world;
+    const ids = names.map((n) => world.registry.idOf(n));
+    for (const [cx, cy, cz, flat] of chunks) {
+      const cells: [number, number][] = [];
+      for (let i = 0; i < flat.length; i += 2) {
+        const id = ids[flat[i + 1]!];
+        if (id === undefined) this.skippedEdits++;
+        else cells.push([flat[i]!, id]);
+      }
+      world.restoreChunkEdits(cx, cy, cz, cells);
+    }
+    this.syncDoneChunks += chunks.length;
+    this.onSyncProgress?.(Math.min(this.syncDoneChunks, this.syncTotal), this.syncTotal);
   }
 
   private handle(msg: HostMsg): void {
@@ -182,6 +201,13 @@ export class ClientSession implements Session {
         for (const [id, x, y, z, yaw, pitch] of msg.s) {
           if (id !== this.localId) this.remotes.get(id)?.setTarget({ x, y, z, yaw, pitch });
         }
+        break;
+      case "edits":
+        this.applyEdits(msg.names, msg.chunks);
+        break;
+      case "syncDone":
+        this.synced = true;
+        this.onSyncDone?.();
         break;
       case "tp":
         this.game.teleport(msg.x, msg.z, msg.yaw);

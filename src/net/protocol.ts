@@ -2,12 +2,15 @@
  * Protocole hôte autoritaire. Tout message reçu vient d'un pair non fiable : il est
  * validé strictement (`parseClientMsg` / `parseHostMsg`) avant toute utilisation.
  */
-export const PROTOCOL_VERSION = 3;
+export const PROTOCOL_VERSION = 4;
 export const MAX_CHAT_LENGTH = 200;
 const MAX_MODS = 32;
 export const MAX_PLAYERS = 8;
 export const MAX_NAME_LENGTH = 16;
-export const MAX_EDITS = 200_000;
+/** Un lot de synchronisation tient dans un message de liaison de données (≈ 50 Kio) ; le journal total, lui, n'est pas borné. */
+export const MAX_BATCH_CELLS = 4096;
+export const MAX_BATCH_CHUNKS = 64;
+const MAX_BATCH_NAMES = 256;
 const COORD_LIMIT = 1_000_000;
 const MAX_BLOCK_NAME = 64;
 
@@ -28,8 +31,8 @@ export interface PlayerInfo {
   state: PlayerState;
 }
 
-/** [x, y, z, nom namespacé du bloc] : les ids numériques ne sont jamais échangés. */
-export type BlockEditMsg = [number, number, number, string];
+/** [cx, cy, cz, [index, numéro de nom, index, numéro de nom, …]] : modifications d'un chunk, noms dans la palette du lot. */
+export type EditChunkMsg = [number, number, number, number[]];
 /** [id joueur, x, y, z, yaw, pitch] */
 export type StateTuple = [number, number, number, number, number, number];
 
@@ -49,7 +52,8 @@ export interface WelcomeMsg {
   /** Pseudo attribué par l'hôte (peut différer de celui demandé : doublon, nom réservé). */
   name?: string;
   players: PlayerInfo[];
-  edits: BlockEditMsg[];
+  /** Nombre de chunks modifiés que l'hôte va envoyer ensuite par lots `edits` (progression de la synchronisation). */
+  editChunks: number;
   /** Mods actifs de l'hôte, dans l'ordre de chargement : le client doit avoir exactement les mêmes. */
   mods: ModRef[];
 }
@@ -59,6 +63,8 @@ export type HostMsg =
   | { t: "reject"; reason: string }
   | { t: "setBlock"; x: number; y: number; z: number; b: string }
   | { t: "states"; s: StateTuple[]; time?: number }
+  | { t: "edits"; names: string[]; chunks: EditChunkMsg[] }
+  | { t: "syncDone" }
   | { t: "tp"; x: number; z: number; yaw: number }
   | { t: "join"; p: PlayerInfo }
   | { t: "leave"; id: number }
@@ -135,25 +141,20 @@ export function parseHostMsg(raw: unknown): HostMsg | null {
   if (!isObj(raw)) return null;
   switch (raw.t) {
     case "welcome": {
-      if (!isNum(raw.v) || !isId(raw.id) || !isNum(raw.seed) || !Array.isArray(raw.players) || !Array.isArray(raw.edits)) return null;
-      if (raw.players.length > MAX_PLAYERS || raw.edits.length > MAX_EDITS) return null;
+      if (!isNum(raw.v) || !isId(raw.id) || !isNum(raw.seed) || !Array.isArray(raw.players) || !isId(raw.editChunks ?? 0)) return null;
+      if (raw.players.length > MAX_PLAYERS) return null;
       const players: PlayerInfo[] = [];
       for (const p of raw.players) {
         const info = parseInfo(p);
         if (!info) return null;
         players.push(info);
       }
-      const edits: BlockEditMsg[] = [];
-      for (const e of raw.edits) {
-        if (!Array.isArray(e) || e.length !== 4 || !isCoord(e[0]) || !isCoord(e[1]) || !isCoord(e[2]) || !isBlockName(e[3])) return null;
-        edits.push([e[0], e[1], e[2], e[3]]);
-      }
       const mods = parseMods(raw.mods ?? []);
       if (!mods) return null;
       const world = raw.world === undefined ? undefined : parseProfile(raw.world);
       if (world === null) return null;
       const name = typeof raw.name === "string" ? sanitizeName(raw.name) : undefined;
-      return { t: "welcome", v: raw.v, id: raw.id, seed: raw.seed | 0, ...(world ? { world } : {}), ...(name ? { name } : {}), players, edits, mods };
+      return { t: "welcome", v: raw.v, id: raw.id, seed: raw.seed | 0, ...(world ? { world } : {}), ...(name ? { name } : {}), players, editChunks: (raw.editChunks as number | undefined) ?? 0, mods };
     }
     case "reject":
       return typeof raw.reason === "string" ? { t: "reject", reason: raw.reason.slice(0, 200) } : null;
@@ -172,6 +173,32 @@ export function parseHostMsg(raw: unknown): HostMsg | null {
       const time = isNum(raw.time) && raw.time >= 0 && raw.time <= 1 ? raw.time : undefined;
       return { t: "states", s, ...(time !== undefined ? { time } : {}) };
     }
+    case "edits": {
+      if (!Array.isArray(raw.names) || raw.names.length > MAX_BATCH_NAMES || !Array.isArray(raw.chunks) || raw.chunks.length > MAX_BATCH_CHUNKS) return null;
+      const names: string[] = [];
+      for (const n of raw.names) {
+        if (!isBlockName(n)) return null;
+        names.push(n);
+      }
+      const chunks: EditChunkMsg[] = [];
+      let cells = 0;
+      for (const c of raw.chunks) {
+        if (!Array.isArray(c) || c.length !== 4 || !isCoord(c[0]) || !isCoord(c[1]) || !isCoord(c[2]) || !Array.isArray(c[3]) || c[3].length % 2 !== 0) return null;
+        cells += c[3].length / 2;
+        if (cells > MAX_BATCH_CELLS) return null;
+        const flat: number[] = [];
+        for (let i = 0; i < c[3].length; i += 2) {
+          const index = c[3][i];
+          const name = c[3][i + 1];
+          if (!isNum(index) || !Number.isInteger(index) || index < 0 || index >= 4096 || !isNum(name) || !Number.isInteger(name) || name < 0 || name >= names.length) return null;
+          flat.push(index, name);
+        }
+        chunks.push([c[0], c[1], c[2], flat]);
+      }
+      return { t: "edits", names, chunks };
+    }
+    case "syncDone":
+      return { t: "syncDone" };
     case "tp":
       return isPos(raw.x) && isPos(raw.z) && isAngle(raw.yaw) ? { t: "tp", x: raw.x, z: raw.z, yaw: raw.yaw } : null;
     case "join": {

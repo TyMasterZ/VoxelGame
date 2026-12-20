@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { Game } from "../src/game";
 import { HELLO_TIMEOUT_MS, HostSession, MAX_PLAYER_SPEED, POSITION_SLACK, uniqueName } from "../src/net/host";
-import { MAX_EDITS, MAX_PLAYERS, PROTOCOL_VERSION } from "../src/net/protocol";
+import { MAX_PLAYERS, PROTOCOL_VERSION } from "../src/net/protocol";
 import { type Connection, memoryPair } from "../src/net/transport";
 import { createDefaultRegistry } from "../src/world/blocks";
 import { World } from "../src/world/world";
@@ -113,17 +113,6 @@ describe("débit et file d'attente", () => {
     const a = rawClient(host, "A");
     for (let i = 0; i < 400 && !a.closed; i++) a.conn.send({ t: "chat", text: "x" });
     expect(a.closed).toBe(true);
-  });
-
-  test("journal d'éditions plein : les modifications des clients sont refusées et corrigées", () => {
-    const host = makeHost();
-    const y = groundY(host.world);
-    const a = rawClient(host, "A");
-    Object.defineProperty(host.world, "editCount", { get: () => MAX_EDITS });
-    a.got.length = 0;
-    a.conn.send({ t: "setBlock", x: 1, y, z: 0, b: "base:sand" });
-    expect(host.world.getBlock(1, y, 0)).not.toBe(host.registry.require("base:sand"));
-    expect(a.got.some((m) => m.t === "setBlock")).toBe(true); // correction envoyée
   });
 
   test("connexions sans hello : plafonnées, et fermées après le délai", () => {

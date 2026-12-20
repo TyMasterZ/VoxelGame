@@ -19,6 +19,10 @@ export interface Session {
   onChatRequest?: (player: { id: number; name: string }, text: string) => void;
   /** Hôte et solo uniquement : diffuse un message à tous les joueurs. */
   say?(from: string, text: string): void;
+  /** Client : synchronisation du journal de l'hôte (lots reçus / total, puis fin). */
+  readonly synced?: boolean;
+  onSyncProgress?: (done: number, total: number) => void;
+  onSyncDone?: () => void;
   /** Hôte uniquement : téléporte un joueur distant. */
   teleportRemote?(id: number, x: number, z: number, yaw: number): void;
   /** Un joueur arrive / part (hôte et client). */

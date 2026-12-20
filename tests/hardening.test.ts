@@ -9,7 +9,6 @@ import { CODE_LENGTH, generateCode, normalizeCode } from "../src/net/roomCode";
 import { memoryPair } from "../src/net/transport";
 import { SAVE_VERSION, applySave, createSave, parseSave } from "../src/save/save";
 import { createDefaultRegistry } from "../src/world/blocks";
-import { ChunkBudget, MAX_EDIT_CHUNKS } from "../src/world/chunkBudget";
 import { World } from "../src/world/world";
 import { createGenerator } from "../src/world/worldgen";
 
@@ -59,42 +58,9 @@ describe("sauvegarde : bornes", () => {
     expect(good().version).toBe(SAVE_VERSION);
   });
 
-  test("applySave borne les chunks créés par un journal étalé", () => {
-    const { world, game } = makeWorld();
-    const stone = "base:stone";
-    const edits: [number, number, number, string][] = [];
-    for (let i = 0; i < MAX_EDIT_CHUNKS + 100; i++) edits.push([i * 16, 10, 0, stone]);
-    const save = { ...createSave(world, game, 1, []), edits };
-    const { skipped } = applySave(world, game, save);
-    expect(skipped).toBe(100);
-  });
-});
-
-describe("ChunkBudget", () => {
-  test("laisse passer les chunks déjà vus, refuse les nouveaux au-delà de la limite", () => {
-    const b = new ChunkBudget(2);
-    expect(b.allows(0, 0, 0)).toBe(true);
-    expect(b.allows(5, 5, 5)).toBe(true); // même chunk
-    expect(b.allows(16, 0, 0)).toBe(true);
-    expect(b.allows(32, 0, 0)).toBe(false);
-    expect(b.allows(-1, 0, 0)).toBe(false);
-    expect(b.allows(0, 0, 0)).toBe(true);
-  });
 });
 
 describe("accueil de l'hôte", () => {
-  test("un accueil hostile aux modifications étalées ne fait pas créer des milliers de chunks", () => {
-    const host = makeWorld();
-    const [c, h] = memoryPair();
-    const edits: [number, number, number, string][] = [];
-    for (let i = 0; i < MAX_EDIT_CHUNKS + 50; i++) edits.push([i * 16, 10, 0, "base:stone"]);
-    const welcome = parseHostMsg({ t: "welcome", v: 2, id: 1, seed: 1, players: [], edits, mods: [] });
-    expect(welcome?.t).toBe("welcome");
-    if (welcome?.t !== "welcome") return;
-    const session = new ClientSession(c, host.game, welcome, "Moi", [], false);
-    expect(session.skippedEdits).toBe(50);
-    h.close();
-  });
 
   test("le pseudo attribué par l'hôte est connu du client", async () => {
     const reg = createDefaultRegistry();

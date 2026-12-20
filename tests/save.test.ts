@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { Game } from "../src/game";
-import { AutoSaver, MemorySaveStorage, SAVE_VERSION, applySave, createSave, parseSave, sameMods } from "../src/save/save";
+import { AutoSaver, MemorySaveStorage, SAVE_VERSION, applySave, createSave, loadEditsInto, parseSave, sameMods } from "../src/save/save";
 import { AIR, createDefaultRegistry } from "../src/world/blocks";
 import { World } from "../src/world/world";
 import { createGenerator } from "../src/world/worldgen";
@@ -12,7 +12,7 @@ function make(seed = 99) {
 }
 
 describe("sauvegarde solo", () => {
-  test("aller-retour : modifications et joueur retrouvés dans un monde neuf", () => {
+  test("aller-retour : modifications et joueur retrouvés dans un monde neuf", async () => {
     const a = make();
     const stone = a.registry.idOf("base:stone")!;
     a.world.setBlock(3, 40, 3, stone);
@@ -24,12 +24,14 @@ describe("sauvegarde solo", () => {
     a.game.inventory.add(stone, 70); // 64 + 6 : deux piles
     a.game.inventory.add(a.registry.idOf("base:sand")!, 3);
 
-    const json = JSON.parse(JSON.stringify(createSave(a.world, a.game, 99, [])));
-    const save = parseSave(json);
+    const storage = new MemorySaveStorage();
+    await new AutoSaver(a.world, a.game, 99, [], storage).flush();
+    const save = await storage.load();
     expect(save).not.toBeNull();
 
     const b = make();
     expect(applySave(b.world, b.game, save!)).toEqual({ skipped: 0 });
+    expect(await loadEditsInto(b.world, storage)).toEqual({ skipped: 0 });
     expect(b.world.getBlock(3, 40, 3)).toBe(stone);
     expect(b.world.getBlock(-20, 41, 17)).toBe(stone);
     expect(b.world.getBlock(5, surface, 5)).toBe(AIR);
@@ -43,10 +45,9 @@ describe("sauvegarde solo", () => {
     expect([...b.world.allEdits()].length).toBe([...a.world.allEdits()].length);
   });
 
-  test("un bloc inconnu (mod absent) est ignoré et compté", () => {
+  test("un bloc inconnu (mod absent) est ignoré et compté (ancienne sauvegarde v1)", () => {
     const a = make();
-    const save = createSave(a.world, a.game, 99, []);
-    save.edits.push([1, 30, 1, "mod:absent"], [2, 30, 2, "base:stone"]);
+    const save = { ...createSave(a.world, a.game, 99, []), version: 1 as const, edits: [[1, 30, 1, "mod:absent"], [2, 30, 2, "base:stone"]] as [number, number, number, string][] };
     const b = make();
     expect(applySave(b.world, b.game, save).skipped).toBe(1);
     expect(b.world.getBlock(2, 30, 2)).toBe(b.registry.idOf("base:stone"));
@@ -86,8 +87,8 @@ describe("sauvegarde solo", () => {
     expect(parseSave(good)).not.toBeNull();
     const bad: unknown[] = [
       null, 3, "x", {}, { ...good, version: SAVE_VERSION + 1 }, { ...good, seed: 1.5 }, { ...good, player: null },
-      { ...good, player: { ...good.player, x: NaN } }, { ...good, edits: [[1, 2, 3]] }, { ...good, edits: [[1, 2, "3", "a"]] },
-      { ...good, edits: [[1e12, 2, 3, "a"]] }, { ...good, mods: [{ id: 1 }] }, { ...good, edits: "x" },
+      { ...good, player: { ...good.player, x: NaN } }, { ...good, version: 1, edits: [[1, 2, 3]] }, { ...good, version: 1, edits: [[1, 2, "3", "a"]] },
+      { ...good, version: 1, edits: [[1e12, 2, 3, "a"]] }, { ...good, mods: [{ id: 1 }] }, { ...good, version: 1, edits: "x" }, { ...good, version: 1 },
     ];
     for (const b of bad) expect(parseSave(b)).toBeNull();
   });
@@ -120,7 +121,7 @@ describe("sauvegarde solo", () => {
     saver.tick(6);
     await new Promise((r) => setTimeout(r, 0));
     expect(writes).toBe(1);
-    expect((await storage.load())?.edits.length).toBe(1);
+    expect(storage.chunkWrites).toBe(1);
 
     saver.tick(11);
     await new Promise((r) => setTimeout(r, 0));

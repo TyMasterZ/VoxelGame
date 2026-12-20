@@ -145,6 +145,17 @@ export function runGame({ world, game, session, seed, active, notices = [], room
   };
   for (const n of notices) chat.add("Mods", n, "system");
   gameNotice.sink = (text) => chat.add("Jeu", text, "system");
+  if (session.mode === "client" && !session.synced) {
+    // Le journal de l'hôte arrive du plus proche au plus lointain : on annonce l'avancement par quarts.
+    let quarter = 0;
+    chat.add("Jeu", "Synchronisation du monde modifié…", "system");
+    session.onSyncProgress = (done, total) => {
+      const q = total > 0 ? Math.floor((done / total) * 4) : 0;
+      if (q > quarter && q < 4) chat.add("Jeu", `Synchronisation du monde : ${q * 25} %`, "system");
+      quarter = Math.max(quarter, q);
+    };
+    session.onSyncDone = () => chat.add("Jeu", "Monde synchronisé.", "system");
+  }
 
   const runtime = active.runtime ?? new ModRuntime([], modLog.sink);
   const say = session.say?.bind(session);

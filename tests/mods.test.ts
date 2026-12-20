@@ -380,6 +380,7 @@ describe("mods en multijoueur", () => {
     const clientWorld = new World(clientReg, createGenerator(welcome.seed, clientReg, clientActive.oreRules(clientReg)));
     const clientGame = new Game(clientWorld);
     const client = req.attach(clientGame, welcome);
+    for (let i = 0; i < 100000 && !client.synced; i++) host.tick(0.02);
     const clientChat: [string, string][] = [];
     client.onChatMessage = (f, t) => clientChat.push([f, t]);
     expect(client.skippedEdits).toBe(0);
