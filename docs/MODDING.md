@@ -93,7 +93,7 @@ export default function init(api) {
 | `api.isHost` | `true` sur l'hôte et en solo. |
 | `api.log(...)` | Console du navigateur. |
 
-Limites appliquées par le jeu : 10 000 `setBlock`/s, 20 `say`/s, 8 lignes de HUD de 200 caractères, `init` en 5 s, commande en 5 s. Un script qui lève 20 erreurs est désactivé ; une erreur dans un script n'arrête jamais le jeu.
+Limites appliquées par le jeu : 2 000 `setBlock`/s, 4 000 messages/s au total (au-delà, le mod est coupé), 20 `say`/s, 8 lignes de HUD de 200 caractères, `init` en 5 s, commande en 5 s. Un script qui lève 20 erreurs est désactivé ; une erreur dans un script n'arrête jamais le jeu. Un script qui ne répond plus pendant 5 s (boucle infinie) est arrêté. Une archive zip est limitée à 4 Mio, 2 Mio une fois décompressée, et ses fichiers ne peuvent pas se chevaucher.
 
 Pas d'accès au DOM, au réseau (`fetch`, `WebSocket`…), au stockage ni à `three.js` : le script tourne dans un Web Worker dont ces API sont retirées.
 ### Sécurité

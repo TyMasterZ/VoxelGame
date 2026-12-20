@@ -4,7 +4,9 @@ export type ToWorker =
   | { t: "attach"; isHost: boolean }
   | { t: "event"; name: string; payload: Record<string, unknown> }
   | { t: "command"; callId: number; name: string; args: string[]; player: { id: number; name: string } }
-  | { t: "reply"; callId: number; ok: boolean; value?: unknown; error?: string };
+  | { t: "reply"; callId: number; ok: boolean; value?: unknown; error?: string }
+  /** Sonde de vie : un Worker bloqué dans une boucle infinie ne répond jamais. */
+  | { t: "ping"; id: number };
 
 export type FromWorker =
   | { t: "ready"; blocks: unknown[]; commands: { name: string; help: string }[] }
@@ -15,4 +17,5 @@ export type FromWorker =
   | { t: "say"; text: string }
   | { t: "log"; text: string }
   | { t: "error"; where: string; error: string }
-  | { t: "commandDone"; callId: number; error?: string };
+  | { t: "commandDone"; callId: number; error?: string }
+  | { t: "pong"; id: number };

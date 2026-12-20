@@ -43,6 +43,7 @@ export class ModRuntime {
     if (this.sinceTick < TICK_INTERVAL) return;
     this.emit("tick", { dt: this.sinceTick });
     this.sinceTick = 0;
+    for (const { mod } of this.entries) mod.watch();
   }
 
   commandList(): { name: string; help: string; modId: string }[] {
