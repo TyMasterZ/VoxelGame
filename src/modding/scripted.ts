@@ -25,6 +25,13 @@ export interface WorkerLike {
 export type ModLog = (modId: string, level: "info" | "error", text: string) => void;
 
 const MAX_ERRORS = 20;
+/** Messages du Worker par seconde, tous types confondus : au-delà, le mod sature le jeu et il est coupé. */
+const MAX_MESSAGES_PER_SECOND = 4000;
+const MAX_SETBLOCK_PER_SECOND = 2000;
+/** Sans réponse à une sonde au bout de ce délai, le script est considéré bloqué et son Worker est arrêté. */
+export const PING_TIMEOUT_MS = 5000;
+/** Dès que le script tarde à répondre, on cesse de lui envoyer des événements (sa file grossirait sans limite). */
+const EMIT_PAUSE_MS = 2000;
 const MAX_HUD_IDS = 8;
 const COORD_LIMIT = 1_000_000;
 const HUD_ID_RE = /^[a-zA-Z0-9_-]{1,32}$/;
@@ -76,6 +83,9 @@ export class ScriptedMod {
   private nextCall = 1;
   private setBlockLimit: RateLimit;
   private sayLimit: RateLimit;
+  private messageLimit: RateLimit;
+  private pingAt: number | null = null;
+  private pingId = 0;
   private _disabled = false;
 
   constructor(
@@ -83,8 +93,9 @@ export class ScriptedMod {
     private opts: ScriptedModOptions,
   ) {
     this.modId = pkg.manifest.id;
-    this.setBlockLimit = new RateLimit(10_000, 1000, opts.now);
+    this.setBlockLimit = new RateLimit(MAX_SETBLOCK_PER_SECOND, 1000, opts.now);
     this.sayLimit = new RateLimit(20, 1000, opts.now);
+    this.messageLimit = new RateLimit(MAX_MESSAGES_PER_SECOND, 1000, opts.now);
   }
 
   get disabled(): boolean {
@@ -118,7 +129,27 @@ export class ScriptedMod {
   /** Transmet un événement au script, seulement s'il l'a demandé. */
   emit(event: string, payload: Record<string, unknown>): void {
     if (this._disabled || !this.subs.has(event)) return;
+    if (this.pingAt !== null && this.clock() - this.pingAt > EMIT_PAUSE_MS) return; // script bloqué : ne pas empiler d'événements
     this.send({ t: "event", name: event, payload });
+  }
+
+  /**
+   * À appeler régulièrement : envoie une sonde et coupe le Worker s'il n'a pas répondu à la précédente
+   * (boucle infinie dans le script : sinon il gèle son propre Worker sans que le jeu s'en aperçoive).
+   */
+  watch(): void {
+    if (this._disabled || !this.worker || this.initState) return;
+    const t = this.clock();
+    if (this.pingAt !== null) {
+      if (t - this.pingAt > PING_TIMEOUT_MS) this.disable("le script ne répond plus (boucle infinie ?)");
+      return;
+    }
+    this.pingAt = t;
+    this.send({ t: "ping", id: ++this.pingId });
+  }
+
+  private clock(): number {
+    return (this.opts.now ?? Date.now)();
   }
 
   /** Exécute une commande ; résout avec un message d'erreur, ou undefined si tout s'est bien passé. */
@@ -179,8 +210,12 @@ export class ScriptedMod {
   private onMessage(raw: unknown): void {
     if (this._disabled && !this.initState) return;
     if (!isObj(raw) || typeof raw.t !== "string") return;
+    if (!this.messageLimit.take()) return this.disable(`trop de messages (${MAX_MESSAGES_PER_SECOND} par seconde maximum)`);
     const msg = raw as unknown as FromWorker;
     switch (msg.t) {
+      case "pong":
+        if (msg.id === this.pingId) this.pingAt = null;
+        return;
       case "ready":
         return this.onReady(msg);
       case "fatal":
@@ -247,7 +282,7 @@ export class ScriptedMod {
       }
       if (method === "setBlock" && isCoord(args[0]) && isCoord(args[1]) && isCoord(args[2]) && typeof args[3] === "string" && args[3].length <= 64) {
         if (!services.isHost) return this.reply(callId, true, false);
-        if (!this.setBlockLimit.take()) return this.reply(callId, false, undefined, "Trop de setBlock (10 000 par seconde maximum)");
+        if (!this.setBlockLimit.take()) return this.reply(callId, false, undefined, `Trop de setBlock (${MAX_SETBLOCK_PER_SECOND} par seconde maximum)`);
         return this.reply(callId, true, services.setBlock(args[0], args[1], args[2], args[3]));
       }
       if (method === "players") return this.reply(callId, true, services.players());

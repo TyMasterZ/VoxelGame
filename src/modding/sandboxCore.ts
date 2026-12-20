@@ -98,6 +98,9 @@ export function createSandbox(post: (m: FromWorker) => void, load: ModuleLoader)
       case "attach":
         isHost = msg.isHost;
         break;
+      case "ping":
+        post({ t: "pong", id: msg.id });
+        break;
       case "event":
         for (const h of handlers.get(msg.name) ?? []) guard(`événement ${msg.name}`, () => h(msg.payload));
         break;

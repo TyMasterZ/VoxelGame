@@ -6,6 +6,8 @@
 
 export const MAX_ZIP_BYTES = 4 * 1024 * 1024;
 const MAX_ENTRIES = 5000;
+/** Total décompressé de toutes les entrées retenues : un mod légitime tient dans une fraction de cela. */
+export const MAX_UNZIPPED_BYTES = 2 * 1024 * 1024;
 
 const SIG_EOCD = 0x06054b50;
 const SIG_CENTRAL = 0x02014b50;
@@ -83,6 +85,9 @@ export async function readZip(data: Uint8Array, limit: (path: string) => number 
   if (dirOffset + dirSize > eocd) throw bad();
 
   const out = new Map<string, Uint8Array>();
+  /** Plages de données compressées déjà utilisées : deux entrées ne doivent pas lire les mêmes octets. */
+  const used: [number, number][] = [];
+  let unzipped = 0;
   const decoder = new TextDecoder("utf-8");
   let p = dirOffset;
   for (let n = 0; n < entries; n++) {
@@ -107,10 +112,17 @@ export async function readZip(data: Uint8Array, limit: (path: string) => number 
     if (flags & 1) throw new Error(`« ${rawName} » est chiffré : non géré`);
     if (method !== 0 && method !== 8) throw new Error(`« ${rawName} » : méthode de compression ${method} non gérée`);
     if (size > max) throw new Error(`« ${rawName} » dépasse ${Math.floor(max / 1024)} Kio`);
+    unzipped += size;
+    if (unzipped > MAX_UNZIPPED_BYTES) throw new Error(`L'archive dépasse ${MAX_UNZIPPED_BYTES / 1024 / 1024} Mio une fois décompressée`);
 
     if (localOffset + 30 > data.length || view.getUint32(localOffset, true) !== SIG_LOCAL) throw bad();
     const start = localOffset + 30 + view.getUint16(localOffset + 26, true) + view.getUint16(localOffset + 28, true);
     if (start + compSize > data.length) throw bad();
+    // Plusieurs entrées qui pointent vers les mêmes octets multiplieraient la taille décompressée sans coût dans l'archive.
+    if (compSize > 0) {
+      if (used.some(([a, b]) => start < b && a < start + compSize)) throw new Error("Archive ZIP invalide : des fichiers se chevauchent");
+      used.push([start, start + compSize]);
+    }
     const raw = data.subarray(start, start + compSize);
 
     let content: Uint8Array;
