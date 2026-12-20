@@ -6,6 +6,8 @@
 export interface Connection {
   /** Identifiant du pair distant (diagnostic). */
   readonly peerId: string;
+  /** Cause d'une fermeture subie (erreur de liaison, envoi impossible), si connue. */
+  readonly failure?: string;
   send(msg: unknown): void;
   close(): void;
   onMessage(fn: (msg: unknown) => void): void;

@@ -451,6 +451,47 @@ describe("silence réseau", () => {
   });
 });
 
+describe("raison de la coupure côté client", () => {
+  afterEach(() => vi.useRealTimers());
+
+  test("un hôte muet est signalé comme tel", async () => {
+    const host = makeHost();
+    const a = await join(host, "A");
+    let reason = "";
+    a.session.onClosed((r) => (reason = r));
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.now());
+    vi.advanceTimersByTime(SILENCE_TIMEOUT_MS + 1000);
+    a.session.tick(0.05);
+    expect(reason).toMatch(/ne répond plus/);
+  });
+
+  test("une fermeture par l'hôte garde le message par défaut", async () => {
+    const host = makeHost();
+    const a = await join(host, "A");
+    let reason = "";
+    a.session.onClosed((r) => (reason = r));
+    host.session.dispose();
+    expect(reason).toMatch(/fermée par l'hôte/);
+  });
+
+  test("la cause de la liaison (failure) est transmise", async () => {
+    const host = makeHost();
+    const [c, h] = memoryPair("client", "host");
+    host.session.addConnection(h);
+    const failing = Object.assign(c, { failure: "Erreur de liaison avec l'hôte" });
+    const req = new JoinRequest(failing, "B");
+    const welcome = await req.ready;
+    const registry = createDefaultRegistry();
+    const world = new World(registry, createGenerator(welcome.seed, registry));
+    const session = req.attach(new Game(world), welcome);
+    let reason = "";
+    session.onClosed((r) => (reason = r));
+    h.close();
+    expect(reason).toBe("Erreur de liaison avec l'hôte");
+  });
+});
+
 describe("sauvegarde côté hôte", () => {
   test("les modifications des clients et de l'hôte survivent à un redémarrage de l'hôte", async () => {
     const host = makeHost("Hôte");
