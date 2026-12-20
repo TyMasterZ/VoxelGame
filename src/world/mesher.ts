@@ -83,13 +83,6 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
     return n > 0 ? sum / n : 0;
   };
 
-  /** Fluide en chute : rien de plein dessous. Il se dessine comme une colonne pleine, pas comme une fraction de cellule. */
-  const falling = (x: number, y: number, z: number, fluid: string): boolean => {
-    const below = registry.get(blockAt(x, y - 1, z));
-    if (below.fluid?.fluid === fluid) return below.fluid.level < FLUID_LEVELS;
-    return below.transparent && !below.barrier;
-  };
-
   for (let y = 0; y < CHUNK_SIZE; y++) {
     for (let z = 0; z < CHUNK_SIZE; z++) {
       for (let x = 0; x < CHUNK_SIZE; x++) {
@@ -98,7 +91,6 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
         const def = registry.get(id);
         if (def.fluid) {
           const fdef = registry.fluidDef(def.fluid.fluid)!;
-          const stream = falling(x, y, z, def.fluid.fluid);
           const aboveSame = registry.get(blockAt(x, y + 1, z)).fluid?.fluid === def.fluid.fluid;
           for (const face of FACES) {
             const [dx, dy, dz] = face.dir;
@@ -110,8 +102,8 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
             const g = srgbToLinear((fdef.color >> 8) & 255) * shade;
             const b = srgbToLinear(fdef.color & 255) * shade;
             for (const [cx, cy, cz] of face.corners) {
-              fPositions.push(x + cx, y + (cy ? (stream ? 1 : cornerHeight(x + cx, y, z + cz, def.fluid.fluid)) : 0), z + cz);
-              fTops.push(cy && !aboveSame && !stream ? (y * 17 + z + cz) * 17 + x + cx : -1);
+              fPositions.push(x + cx, y + (cy ? cornerHeight(x + cx, y, z + cz, def.fluid.fluid) : 0), z + cz);
+              fTops.push(cy && !aboveSame ? (y * 17 + z + cz) * 17 + x + cx : -1);
               fNormals.push(dx, dy, dz);
               fColors.push(r, g, b, fdef.alpha);
             }
