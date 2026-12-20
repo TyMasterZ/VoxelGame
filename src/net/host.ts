@@ -4,7 +4,9 @@ import type { ModRef } from "../modding/api";
 import { RateLimit } from "../modding/scripted";
 import { CHUNK_SIZE } from "../world/chunk";
 import {
-  MAX_EDITS,
+  MAX_BATCH_CELLS,
+  MAX_BATCH_CHUNKS,
+  type EditChunkMsg,
   MAX_NAME_LENGTH,
   MAX_PLAYERS,
   PROTOCOL_VERSION,
@@ -38,8 +40,6 @@ const MESSAGES_PER_SECOND = 200;
 /** Connexions qui n'ont pas encore envoyé `hello` : nombre maximal et délai pour le faire. */
 const MAX_PENDING = MAX_PLAYERS * 2;
 export const HELLO_TIMEOUT_MS = 5_000;
-/** Marge sous la limite du journal : au-delà, le `welcome` serait refusé par les nouveaux arrivants. */
-const EDIT_HEADROOM = 1_000;
 /** Noms que personne ne peut prendre : ils sont ceux des messages système. */
 const RESERVED_NAMES = new Set(["serveur", "server", "système", "systeme", "jeu", "mod", "mods"]);
 
@@ -70,6 +70,8 @@ interface ClientEntry {
   messageLimit: RateLimit;
   /** Date du dernier message reçu. */
   lastSeen: number;
+  /** Synchronisation du journal en cours vers ce client : chunks modifiés restant à envoyer (plus proches d'abord). */
+  sync: { keys: string[]; pos: number } | null;
 }
 
 /**
@@ -127,6 +129,7 @@ export class HostSession implements Session {
       editLimit: new RateLimit(EDITS_PER_SECOND, 1000, this.now),
       messageLimit: new RateLimit(MESSAGES_PER_SECOND, 1000, this.now),
       lastSeen: now,
+      sync: null,
     };
     this.entries.add(entry);
     conn.onMessage((raw) => this.handle(entry, raw));
@@ -154,6 +157,7 @@ export class HostSession implements Session {
       if (now - e.lastSeen > SILENCE_TIMEOUT_MS || (e.id === null && now - e.connectedAt > HELLO_TIMEOUT_MS)) e.conn.close();
     }
     for (const r of this.remotes.values()) r.smooth(dt);
+    for (const e of this.ready()) if (e.sync) this.syncStep(e);
     this.sinceSend += dt;
     if (this.sinceSend < SEND_INTERVAL) return;
     this.sinceSend = 0;
@@ -164,6 +168,44 @@ export class HostSession implements Session {
       const others = all.filter((t) => t[0] !== e.id);
       // Envoyé même vide : sert de signe de vie pour le client.
       e.conn.send({ t: "states", s: others, time: this.clock.phase } satisfies HostMsg);
+    }
+  }
+
+  /** Envoie au plus un lot de modifications : le journal est lu à l'envoi, donc jamais périmé par rapport aux modifications en direct déjà parties. */
+  private syncStep(e: ClientEntry & { id: number }): void {
+    const sync = e.sync!;
+    const world = this.game.world;
+    const names: string[] = [];
+    const nameIndex = new Map<string, number>();
+    const chunks: EditChunkMsg[] = [];
+    let cells = 0;
+    while (sync.pos < sync.keys.length && chunks.length < MAX_BATCH_CHUNKS) {
+      const key = sync.keys[sync.pos]!;
+      const list = world.chunkEdits(key);
+      if (cells + list.length > MAX_BATCH_CELLS) {
+        if (chunks.length > 0) break;
+      }
+      sync.pos++;
+      if (list.length === 0) continue;
+      const [cx, cy, cz] = key.split(",").map(Number) as [number, number, number];
+      const flat: number[] = [];
+      for (const [index, id] of list) {
+        const name = world.registry.get(id).name;
+        let n = nameIndex.get(name);
+        if (n === undefined) {
+          n = names.length;
+          names.push(name);
+          nameIndex.set(name, n);
+        }
+        flat.push(index, n);
+      }
+      chunks.push([cx, cy, cz, flat]);
+      cells += list.length;
+    }
+    if (chunks.length > 0) e.conn.send({ t: "edits", names, chunks } satisfies HostMsg);
+    if (sync.pos >= sync.keys.length) {
+      e.sync = null;
+      e.conn.send({ t: "syncDone" } satisfies HostMsg);
     }
   }
 
@@ -248,9 +290,19 @@ export class HostSession implements Session {
 
     const players: PlayerInfo[] = [{ id: this.localId, name: this.localName, state: this.localState() }];
     for (const e of this.ready()) if (e.id !== id) players.push({ id: e.id, name: e.name, state: e.state });
-    const edits = [...world.allEdits()].map((e): [number, number, number, string] => [e.x, e.y, e.z, world.registry.get(e.id).name]);
+    // Le journal part ensuite par lots, des chunks les plus proches du point d'apparition aux plus lointains.
+    const [sx, sy, sz] = this.game.spawn;
+    const scx = Math.floor(sx / CHUNK_SIZE);
+    const scy = Math.floor(sy / CHUNK_SIZE);
+    const scz = Math.floor(sz / CHUNK_SIZE);
+    const keys = world.editedChunkKeys().map((key) => {
+      const [cx, cy, cz] = key.split(",").map(Number) as [number, number, number];
+      return { key, d: Math.hypot(cx - scx, cy - scy, cz - scz) };
+    });
+    keys.sort((a, b) => a.d - b.d);
+    entry.sync = { keys: keys.map((k) => k.key), pos: 0 };
 
-    entry.conn.send({ t: "welcome", v: PROTOCOL_VERSION, id, seed: this.seed, ...(world.profile ? { world: world.profile } : {}), name, players, edits, mods: this.mods } satisfies HostMsg);
+    entry.conn.send({ t: "welcome", v: PROTOCOL_VERSION, id, seed: this.seed, ...(world.profile ? { world: world.profile } : {}), name, players, editChunks: keys.length, mods: this.mods } satisfies HostMsg);
     this.broadcast({ t: "join", p: { id, name, state: spawn } }, id);
     this.remotes.set(id, new RemotePlayer(id, name, spawn, period));
     this.onPlayersChanged?.();
@@ -293,10 +345,6 @@ export class HostSession implements Session {
     if (!entry.editLimit.take()) {
       // Écarté sans réponse (une correction par demande amplifierait l'abus) ; la persistance de l'abus déconnecte.
       if (++entry.invalid > MAX_INVALID_MESSAGES) entry.conn.close();
-      return;
-    }
-    if (world.editCount >= MAX_EDITS - EDIT_HEADROOM) {
-      this.correct(entry, x, y, z); // journal plein : le `welcome` ne pourrait plus le contenir
       return;
     }
     if (dist > REACH + REACH_SLACK || blockId === undefined || !world.contains(y)) {

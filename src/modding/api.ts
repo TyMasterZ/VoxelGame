@@ -5,11 +5,9 @@ export const MOD_ID_RE = /^[a-z][a-z0-9_]{1,31}$/;
 export const SHORT_NAME_RE = /^[a-z][a-z0-9_]{0,31}$/;
 export const VERSION_RE = /^\d{1,4}\.\d{1,4}\.\d{1,4}$/;
 
-export const MAX_BLOCKS_PER_MOD = 64;
 export const MAX_ORES_PER_MOD = 16;
 export const MAX_DEPENDENCIES = 16;
 export const MAX_FILE_BYTES = 256 * 1024;
-export const MAX_TEXTURES_PER_MOD = 64;
 /** Une texture PNG 16×16 pèse quelques centaines d'octets ; 16 Kio laisse une large marge. */
 export const MAX_TEXTURE_BYTES = 16 * 1024;
 

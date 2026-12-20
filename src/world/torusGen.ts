@@ -39,15 +39,15 @@ export function createTorusGenerator(seed: number, registry: BlockRegistry, toru
 
   interface Column {
     h: Int16Array;
-    top: Uint8Array;
-    sub: Uint8Array;
+    top: Uint32Array;
+    sub: Uint32Array;
   }
   const columns = new Map<string, Column>();
   const columnOf = (x0: number, z0: number): Column => {
     const key = `${x0},${z0}`;
     let c = columns.get(key);
     if (!c) {
-      c = { h: new Int16Array(CHUNK_SIZE * CHUNK_SIZE), top: new Uint8Array(CHUNK_SIZE * CHUNK_SIZE), sub: new Uint8Array(CHUNK_SIZE * CHUNK_SIZE) };
+      c = { h: new Int16Array(CHUNK_SIZE * CHUNK_SIZE), top: new Uint32Array(CHUNK_SIZE * CHUNK_SIZE), sub: new Uint32Array(CHUNK_SIZE * CHUNK_SIZE) };
       for (let lz = 0; lz < CHUNK_SIZE; lz++) {
         for (let lx = 0; lx < CHUNK_SIZE; lx++) {
           const x = x0 + lx;

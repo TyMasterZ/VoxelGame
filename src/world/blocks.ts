@@ -30,7 +30,8 @@ export interface BlockDef {
 
 export const WHITE_TEXTURE = "base:white";
 export const AIR = 0;
-const MAX_BLOCKS = 256; // les chunks stockent un id sur un octet
+/** Les ids sont des entiers séquentiels sans plafond pratique ; on refuse seulement de déborder de 32 bits (jamais de repli silencieux). */
+export const MAX_BLOCK_ID = 0xffffffff;
 
 /** Registre dynamique : les ids numériques sont attribués à l'enregistrement. */
 export class BlockRegistry {
@@ -75,7 +76,7 @@ export class BlockRegistry {
       return i;
     };
     const tiles = { top: tile(def.textures?.top), side: tile(def.textures?.side), bottom: tile(def.textures?.bottom) };
-    if (this.defs.length >= MAX_BLOCKS) throw new Error("Registre de blocs plein (256 max)");
+    if (this.defs.length > MAX_BLOCK_ID) throw new Error("Registre de blocs plein (identifiants de 32 bits épuisés)");
     const id = this.defs.length;
     this.defs.push(def);
     this.tiles.push(tiles);

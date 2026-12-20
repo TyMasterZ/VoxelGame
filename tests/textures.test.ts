@@ -4,7 +4,7 @@ import { MAX_TEXTURE_BYTES } from "../src/modding/api";
 import { ModManager } from "../src/modding/manager";
 import { MemoryModStorage } from "../src/modding/storage";
 import { contentHash, normalizeFiles, parseModPackage, validatePng } from "../src/modding/package";
-import { ATLAS_COLS, TILE_SIZE, atlasRows, tileUv } from "../src/world/atlasLayout";
+import { MIN_ATLAS_COLS as ATLAS_COLS, TILE_SIZE, atlasCols, atlasRows, tileUv } from "../src/world/atlasLayout";
 import { BASE_TEXTURES, BlockRegistry, createDefaultRegistry } from "../src/world/blocks";
 import { meshChunk } from "../src/world/mesher";
 import { World } from "../src/world/world";
@@ -53,13 +53,15 @@ describe("registre de textures", () => {
 
 describe("disposition de l'atlas", () => {
   test("les UV d'une tuile restent dans sa case, v étant inversé (ligne 0 en haut)", () => {
+    const cols = atlasCols(40);
     const rows = atlasRows(40);
+    expect(cols).toBe(ATLAS_COLS);
     expect(rows).toBe(3);
     for (const tile of [0, 5, 17, 39]) {
       const col = tile % ATLAS_COLS;
       const row = Math.floor(tile / ATLAS_COLS);
       for (const [fu, fv] of [[0, 0], [1, 0], [1, 1], [0, 1]] as const) {
-        const [u, v] = tileUv(tile, rows, fu, fv);
+        const [u, v] = tileUv(tile, cols, rows, fu, fv);
         expect(u).toBeGreaterThan(col / ATLAS_COLS);
         expect(u).toBeLessThan((col + 1) / ATLAS_COLS);
         expect(v).toBeGreaterThan(1 - (row + 1) / rows);
@@ -67,7 +69,7 @@ describe("disposition de l'atlas", () => {
       }
     }
     // le haut de la face (fv = 1) est plus haut dans l'atlas (v plus grand) que le bas
-    expect(tileUv(0, rows, 0, 1)[1]).toBeGreaterThan(tileUv(0, rows, 0, 0)[1]);
+    expect(tileUv(0, cols, rows, 0, 1)[1]).toBeGreaterThan(tileUv(0, cols, rows, 0, 0)[1]);
     expect(TILE_SIZE).toBe(16);
   });
 });

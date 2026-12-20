@@ -1,7 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { createDefaultRegistry } from "../src/world/blocks";
 import { CHUNK_SIZE, Chunk, FLAT_HEIGHT, chunkKey } from "../src/world/chunk";
-import { ChunkBudget } from "../src/world/chunkBudget";
 import { hash3 } from "../src/world/noise";
 import { World } from "../src/world/world";
 import { type OreRule, SEA_LEVEL, createGenerator, terrainHeight } from "../src/world/worldgen";
@@ -57,7 +56,8 @@ describe("chunks cubiques : monde plat identique à l'ancien générateur", () =
       for (let cy = 0; cy < FLAT_HEIGHT / CHUNK_SIZE; cy++) {
         const chunk = world.getChunk(cx, cy, cz);
         const expected = legacy.subarray(cy * CHUNK_SIZE ** 3, (cy + 1) * CHUNK_SIZE ** 3);
-        expect(Buffer.from(chunk.data).equals(Buffer.from(expected))).toBe(true);
+        const actual = Uint8Array.from({ length: CHUNK_SIZE ** 3 }, (_, i) => chunk.getIndex(i));
+        expect(Buffer.from(actual).equals(Buffer.from(expected))).toBe(true);
       }
     }
   });
@@ -112,15 +112,6 @@ describe("chunks cubiques : monde et journal", () => {
     const c = new Chunk(0, 0, 0);
     c.set(15, 15, 15, 9);
     expect(c.get(15, 15, 15)).toBe(9);
-    expect(c.data.length).toBe(4096);
-  });
-
-  test("ChunkBudget : un chunk = un cube de 16 blocs de côté", () => {
-    const b = new ChunkBudget(2);
-    expect(b.allows(0, 0, 0)).toBe(true);
-    expect(b.allows(15, 15, 15)).toBe(true); // même chunk
-    expect(b.allows(0, 16, 0)).toBe(true); // chunk du dessus
-    expect(b.allows(0, 32, 0)).toBe(false);
-    expect(b.allows(0, -1, 0)).toBe(false);
+    expect(c.getIndex(4095)).toBe(9);
   });
 });

@@ -184,15 +184,17 @@ describe("prepare : blocs et minerais", () => {
     expect(active.failures).toEqual([{ id: "bad", error: expect.stringContaining("ghost:rock") }]);
   });
 
-  test("trop de blocs : les derniers mods sont écartés avec un message", async () => {
+  test("aucun plafond de blocs : quatre mods de 300 blocs sont tous actifs (au-delà de 256 ids)", async () => {
     const { manager } = newManager();
-    const names = (p: string) => Array.from({ length: 64 }, (_, i) => `${p}${i}`);
+    const names = (p: string) => Array.from({ length: 300 }, (_, i) => `${p}${i}`);
     for (const id of ["m1", "m2", "m3", "m4"]) await add(manager, dataMod(id, { "blocks.json": blocksJson(...names("b")) }));
     const active = await manager.prepare();
-    expect(active.packages.map((p) => p.manifest.id)).toEqual(["m1", "m2", "m3"]);
-    expect(active.failures[0]).toMatchObject({ id: "m4", error: expect.stringContaining("plein") });
+    expect(active.packages.map((p) => p.manifest.id)).toEqual(["m1", "m2", "m3", "m4"]);
+    expect(active.failures).toEqual([]);
     const reg = createDefaultRegistry();
-    expect(() => active.registerBlocks(reg)).not.toThrow();
+    active.registerBlocks(reg);
+    expect(reg.size).toBeGreaterThan(1200);
+    expect(reg.idOf("m4:b299")).toBe(reg.size - 1);
   });
 
   test("mods désactivés ignorés ; dépendance manquante signalée", async () => {
@@ -380,6 +382,7 @@ describe("mods en multijoueur", () => {
     const clientWorld = new World(clientReg, createGenerator(welcome.seed, clientReg, clientActive.oreRules(clientReg)));
     const clientGame = new Game(clientWorld);
     const client = req.attach(clientGame, welcome);
+    for (let i = 0; i < 100000 && !client.synced; i++) host.tick(0.02);
     const clientChat: [string, string][] = [];
     client.onChatMessage = (f, t) => clientChat.push([f, t]);
     expect(client.skippedEdits).toBe(0);

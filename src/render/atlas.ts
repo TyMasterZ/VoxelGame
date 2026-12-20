@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import type { BlockRegistry } from "../world/blocks";
-import { ATLAS_COLS, TILE_SIZE, atlasRows } from "../world/atlasLayout";
+import { TILE_SIZE, atlasCols, atlasRows } from "../world/atlasLayout";
 
 // Textures du jeu de base : src/assets/textures/<nom>.png → `base:<nom>`.
 const baseUrls = import.meta.glob("../assets/textures/*.png", { query: "?url", import: "default", eager: true }) as Record<string, string>;
@@ -25,14 +25,19 @@ function baseTextureUrls(): Map<string, string> {
 /** Image PNG (base64) d'un mod → URL de données. */
 export const pngDataUrl = (base64: string): string => `data:image/png;base64,${base64}`;
 
+/** Côté maximal d'un atlas (px) : la taille de texture maximale garantie sur les GPU courants. */
+const MAX_ATLAS_PX = 16384;
+
 /**
  * Assemble l'atlas du registre : une tuile par texture déclarée, dans l'ordre du registre.
  * La tuile 0 reste blanche (faces à couleur unie). Une image illisible laisse sa tuile blanche.
  */
 export function createAtlas(registry: BlockRegistry, modTextures: ReadonlyMap<string, string> = new Map()): Atlas {
   const canvas = document.createElement("canvas");
-  canvas.width = ATLAS_COLS * TILE_SIZE;
+  const cols = atlasCols(registry.textureCount);
+  canvas.width = cols * TILE_SIZE;
   canvas.height = atlasRows(registry.textureCount) * TILE_SIZE;
+  if (canvas.width > MAX_ATLAS_PX || canvas.height > MAX_ATLAS_PX) throw new Error(`Trop de textures (${registry.textureCount}) : l'atlas dépasserait ${MAX_ATLAS_PX} px, limite des cartes graphiques.`);
   const ctx = canvas.getContext("2d");
   if (!ctx) throw new Error("Canvas 2D indisponible");
   ctx.imageSmoothingEnabled = false;
@@ -55,7 +60,7 @@ export function createAtlas(registry: BlockRegistry, modTextures: ReadonlyMap<st
       const img = new Image();
       img.src = url;
       await img.decode();
-      ctx.drawImage(img, (tile % ATLAS_COLS) * TILE_SIZE, Math.floor(tile / ATLAS_COLS) * TILE_SIZE, TILE_SIZE, TILE_SIZE);
+      ctx.drawImage(img, (tile % cols) * TILE_SIZE, Math.floor(tile / cols) * TILE_SIZE, TILE_SIZE, TILE_SIZE);
       return null;
     } catch {
       return name;
@@ -74,7 +79,7 @@ export function createAtlas(registry: BlockRegistry, modTextures: ReadonlyMap<st
       const one = document.createElement("canvas");
       one.width = TILE_SIZE;
       one.height = TILE_SIZE;
-      one.getContext("2d")?.drawImage(canvas, (tile % ATLAS_COLS) * TILE_SIZE, Math.floor(tile / ATLAS_COLS) * TILE_SIZE, TILE_SIZE, TILE_SIZE, 0, 0, TILE_SIZE, TILE_SIZE);
+      one.getContext("2d")?.drawImage(canvas, (tile % cols) * TILE_SIZE, Math.floor(tile / cols) * TILE_SIZE, TILE_SIZE, TILE_SIZE, 0, 0, TILE_SIZE, TILE_SIZE);
       url = one.toDataURL("image/png");
       urlCache.set(tile, url);
     }

@@ -4,7 +4,7 @@ import { ClientSession, JoinRequest, SILENCE_TIMEOUT_MS } from "../src/net/clien
 import { HostSession } from "../src/net/host";
 import { MAX_CHAT_LENGTH, MAX_PLAYERS, PROTOCOL_VERSION, cleanChat, parseClientMsg, parseHostMsg, sanitizeName } from "../src/net/protocol";
 import { RemotePlayer } from "../src/net/remotePlayers";
-import { AutoSaver, MemorySaveStorage, applySave } from "../src/save/save";
+import { AutoSaver, MemorySaveStorage, applySave, loadEditsInto } from "../src/save/save";
 import { CODE_LENGTH, generateCode, normalizeCode, peerIdFor } from "../src/net/roomCode";
 import { type Connection, memoryPair } from "../src/net/transport";
 import { AIR, createDefaultRegistry } from "../src/world/blocks";
@@ -32,6 +32,8 @@ async function join(host: Host, name: string) {
   const game = new Game(world);
   const session: ClientSession = req.attach(game, welcome);
   game.onEdit = (x, y, z, id) => session.onLocalEdit(x, y, z, id);
+  // L'hôte envoie le journal par lots, un par image : on fait tourner son horloge jusqu'à la fin de la synchronisation.
+  for (let i = 0; i < 100000 && !session.synced; i++) host.session.tick(0.02);
   return { session, game, world, registry, conn: clientEnd, welcome };
 }
 
@@ -64,10 +66,10 @@ describe("protocole : validation", () => {
 
   test("messages de l'hôte : welcome valide, tableaux malformés refusés", () => {
     const state = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 };
-    const ok = { t: "welcome", v: 1, id: 3, seed: 5, players: [{ id: 0, name: "H", state }], edits: [[1, 2, 3, "base:dirt"]] };
+    const ok = { t: "welcome", v: 1, id: 3, seed: 5, players: [{ id: 0, name: "H", state }], editChunks: 1 };
     expect(parseHostMsg(ok)).toMatchObject({ t: "welcome", id: 3 });
-    expect(parseHostMsg({ ...ok, edits: [[1, 2, 3]] })).toBeNull();
-    expect(parseHostMsg({ ...ok, edits: [[1, 2, "3", "base:dirt"]] })).toBeNull();
+    expect(parseHostMsg({ ...ok, editChunks: -1 })).toBeNull();
+    expect(parseHostMsg({ ...ok, editChunks: 1.5 })).toBeNull();
     expect(parseHostMsg({ ...ok, players: [{ id: -1, name: "H", state }] })).toBeNull();
     expect(parseHostMsg({ ...ok, players: new Array(MAX_PLAYERS + 1).fill({ id: 0, name: "H", state }) })).toBeNull();
     expect(parseHostMsg({ t: "states", s: [[1, 0, 0, 0, 0]] })).toBeNull();
@@ -511,13 +513,13 @@ describe("sauvegarde côté hôte", () => {
     // « redémarrage » : monde neuf, sauvegarde rejouée avant l'ouverture de la salle
     host.session.dispose();
     const save = await storage.load();
-    expect(save?.edits.length).toBe(2);
     const reborn = makeHost("Hôte");
     expect(applySave(reborn.world, reborn.game, save!)).toEqual({ skipped: 0 });
+    expect(await loadEditsInto(reborn.world, storage)).toEqual({ skipped: 0 });
     expect(reborn.game.player.x).toBe(5.5);
 
     const bob = await join(reborn, "Bob");
-    expect(bob.welcome.edits.length).toBe(2);
+    expect(bob.welcome.editChunks).toBe(2);
     expect(bob.world.getBlock(1, y + 1, 0)).toBe(stone);
     expect(bob.world.getBlock(-2, y + 1, 0)).toBe(stone);
     expect(bob.world.getBlock(3, y + 1, 0)).toBe(AIR); // une modification absente reste absente

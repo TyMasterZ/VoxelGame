@@ -16,14 +16,6 @@ describe("registre de blocs", () => {
     expect(() => r.register({ ...r.get(stone) })).toThrow();
     expect(r.idOf("mod:inconnu")).toBeUndefined();
   });
-
-  test("refuse au-delà de 256 blocs", () => {
-    const r = new BlockRegistry();
-    for (let i = r.size; i < 256; i++) {
-      r.register({ name: `t:${i}`, solid: true, transparent: false, top: 0, side: 0, bottom: 0 });
-    }
-    expect(() => r.register({ name: "t:x", solid: true, transparent: false, top: 0, side: 0, bottom: 0 })).toThrow();
-  });
 });
 
 describe("génération", () => {
@@ -41,7 +33,7 @@ describe("génération", () => {
     const gen = (seed: number, cx: number, cz: number) => {
       const c = new Chunk(cx, 1, cz);
       createGenerator(seed, r)(c);
-      return c.data;
+      return Array.from({ length: 4096 }, (_, i) => c.getIndex(i));
     };
     expect(gen(7, 3, -2)).toEqual(gen(7, 3, -2));
     expect(gen(7, 3, -2)).not.toEqual(gen(8, 3, -2));

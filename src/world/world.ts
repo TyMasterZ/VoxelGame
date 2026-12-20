@@ -1,5 +1,6 @@
 import { AIR, type BlockRegistry } from "./blocks";
 import { blockIndex, CHUNK_SIZE, Chunk, chunkKey, FLAT_HEIGHT } from "./chunk";
+import { EditLog } from "./editLog";
 import { UP_Y, type UpIndex } from "./frames";
 import type { Topology } from "./topology";
 import type { WorldProfile } from "./profile";
@@ -19,7 +20,9 @@ const mod = (a: number, b: number) => ((a % b) + b) % b;
 export class World {
   private chunks = new Map<string, Chunk>();
   /** Journal des modifications par chunk : survit au déchargement, seul état à synchroniser. */
-  private edits = new Map<string, Map<number, number>>();
+  private edits = new Map<string, EditLog>();
+  /** Chunks dont le journal a changé depuis le dernier `takeEditedChunks` (sauvegarde incrémentale). */
+  private editedSinceSave = new Set<string>();
   private dirty = new Set<string>();
   /** Incrémenté à chaque modification : sert à savoir si une sauvegarde est à jour. */
   revision = 0;
@@ -62,7 +65,7 @@ export class World {
       chunk = new Chunk(cx, cy, cz);
       this.generate(chunk);
       const edits = this.edits.get(key);
-      if (edits) for (const [index, id] of edits) chunk.data[index] = id;
+      if (edits) for (const [index, id] of edits) chunk.setIndex(index, id);
       this.chunks.set(key, chunk);
     }
     return chunk;
@@ -123,10 +126,9 @@ export class World {
 
     const key = chunkKey(cx, cy, cz);
     let log = this.edits.get(key);
-    if (!log) this.edits.set(key, (log = new Map()));
-    const index = blockIndex(lx, ly, lz);
-    if (!log.has(index)) this.editTotal++;
-    log.set(index, id);
+    if (!log) this.edits.set(key, (log = new EditLog()));
+    if (log.set(blockIndex(lx, ly, lz), id)) this.editTotal++;
+    this.editedSinceSave.add(key);
     this.revision++;
 
     this.dirty.add(key);
@@ -146,9 +148,88 @@ export class World {
     this.dirty.add(chunkKey(floorDiv(this.scratch.x, CHUNK_SIZE), cy, floorDiv(this.scratch.z, CHUNK_SIZE)));
   }
 
-  /** Nombre de blocs modifiés dans le journal (borne de ce que le `welcome` peut transporter). */
+  /** Nombre de blocs modifiés dans le journal. */
   get editCount(): number {
     return this.editTotal;
+  }
+
+  /** Nombre de chunks qui ont au moins une modification. */
+  get editedChunkCount(): number {
+    return this.edits.size;
+  }
+
+  /** Clés des chunks modifiés. */
+  editedChunkKeys(): string[] {
+    return [...this.edits.keys()];
+  }
+
+  /** Cellules modifiées d'un chunk : [index dans le chunk, id de bloc]. */
+  chunkEdits(key: string): [number, number][] {
+    const log = this.edits.get(key);
+    return log ? [...log] : [];
+  }
+
+  /** Clés des chunks modifiés depuis le dernier appel (sauvegarde incrémentale). */
+  takeEditedChunks(): string[] {
+    const keys = [...this.editedSinceSave];
+    this.editedSinceSave.clear();
+    return keys;
+  }
+
+  /** Remet des chunks dans la liste à écrire (écriture échouée). */
+  markEditsUnsaved(keys: Iterable<string>): void {
+    for (const key of keys) this.editedSinceSave.add(key);
+  }
+
+  /** Marque tout le journal comme à écrire (migration d'une ancienne sauvegarde). */
+  markAllEditsUnsaved(): void {
+    for (const key of this.edits.keys()) this.editedSinceSave.add(key);
+  }
+
+  /**
+   * Inscrit au journal des modifications venues d'ailleurs (sauvegarde, hôte) sans générer le chunk : s'il est
+   * chargé, ses données sont mises à jour et lui (et ses voisins chargés) remaillés ; sinon la génération
+   * appliquera le journal à sa création. Aucune limite de nombre de chunks.
+   */
+  restoreChunkEdits(cx: number, cy: number, cz: number, cells: Iterable<[number, number]>): void {
+    const key = chunkKey(cx, cy, cz);
+    let log = this.edits.get(key);
+    if (!log) this.edits.set(key, (log = new EditLog()));
+    const chunk = this.chunks.get(key);
+    let any = false;
+    for (const [index, id] of cells) {
+      if (index < 0 || index >= CHUNK_SIZE ** 3) continue;
+      if (log.set(index, id)) this.editTotal++;
+      if (chunk) chunk.setIndex(index, id);
+      any = true;
+    }
+    if (!any) {
+      if (log.size === 0) this.edits.delete(key);
+      return;
+    }
+    this.revision++;
+    if (!chunk) return;
+    this.dirty.add(key);
+    for (const [dx, dy, dz] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]] as const) {
+      const k = chunkKey(cx + dx, cy + dy, cz + dz);
+      if (this.chunks.has(k)) this.dirty.add(k);
+    }
+  }
+
+  /**
+   * Modification confirmée par l'hôte : appliquée normalement si le chunk est chargé, sinon seulement inscrite au
+   * journal (pas de génération d'un chunk lointain). Résout le bord du tore ; ignorée hors d'un monde borné.
+   */
+  applyRemoteBlock(x: number, y: number, z: number, id: number): void {
+    if (!this.contains(y) || !this.resolve(x, z)) return;
+    const cx = floorDiv(this.scratch.x, CHUNK_SIZE);
+    const cy = floorDiv(y, CHUNK_SIZE);
+    const cz = floorDiv(this.scratch.z, CHUNK_SIZE);
+    if (this.chunks.has(chunkKey(cx, cy, cz))) {
+      this.setBlock(x, y, z, id);
+      return;
+    }
+    this.restoreChunkEdits(cx, cy, cz, [[blockIndex(mod(this.scratch.x, CHUNK_SIZE), mod(y, CHUNK_SIZE), mod(this.scratch.z, CHUNK_SIZE)), id]]);
   }
 
   /** Récupère et vide la liste des chunks à remailler. */
