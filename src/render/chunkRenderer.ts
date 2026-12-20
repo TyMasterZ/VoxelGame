@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { CHUNK_SIZE, chunkKey } from "../world/chunk";
 import { IDENTITY, type Placement } from "../world/topology";
-import { HANG_KEY, meshChunk } from "../world/mesher";
+import { HANG_KEY, meshChunk, type FluidMemory } from "../world/mesher";
 import type { World } from "../world/world";
 
 export interface ChunkRendererOptions {
@@ -39,7 +39,7 @@ interface Entry {
   /** Hauteur de chaque coin de surface au dernier maillage (clé du mesher → y local), pour animer le changement. */
   tops?: Map<number, FluidTop>;
   /** Cellules de fluide affichées pleines et alimentées (voir meshChunk). */
-  latched?: Map<number, number>;
+  latched?: Map<number, FluidMemory>;
   /** Placement actuel dans le repère du joueur (tore : change quand le joueur s'approche d'un bord). */
   place: Placement;
 }
@@ -58,6 +58,8 @@ export class ChunkRenderer {
   private material: THREE.MeshLambertMaterial;
   private fluidMaterial: THREE.MeshLambertMaterial;
   private remesh = new Set<string>();
+  /** Chunks dont une cellule fantôme (fluide qui vient de se vider) expire à cet instant : à remailler alors. */
+  private ghostDue = new Map<string, number>();
   private fluidUniforms = { uTime: { value: 0 } };
 
   constructor(
@@ -112,6 +114,13 @@ export class ChunkRenderer {
     const distance = (dx: number, dy: number, dz: number) => Math.hypot(dx, dy, dz);
 
     for (const key of this.world.takeDirty()) this.remesh.add(key);
+    const clock = performance.now() / 1000;
+    for (const [key, due] of this.ghostDue) {
+      if (clock >= due) {
+        this.remesh.add(key);
+        this.ghostDue.delete(key);
+      }
+    }
 
     const minCy = Math.max(pcy - vd - 1, Math.floor(this.world.yMin / CHUNK_SIZE));
     const maxCy = Math.min(pcy + vd + 1, Math.ceil(this.world.yMax / CHUNK_SIZE) - 1);
@@ -153,6 +162,7 @@ export class ChunkRenderer {
         this.dispose(key, e);
         this.world.unloadChunk(e.cx, e.cy, e.cz);
         this.remesh.delete(key);
+        this.ghostDue.delete(key);
       }
     }
 
@@ -185,7 +195,9 @@ export class ChunkRenderer {
 
   private build({ cx, cy, cz, key, place }: Wanted): void {
     const old = this.entries.get(key);
-    const data = meshChunk(this.world, this.world.getChunk(cx, cy, cz), undefined, old?.latched);
+    const data = meshChunk(this.world, this.world.getChunk(cx, cy, cz), undefined, old?.latched, performance.now() / 1000);
+    if (data.ghostUntil) this.ghostDue.set(key, data.ghostUntil);
+    else this.ghostDue.delete(key);
     const previous = old?.tops;
     if (old) this.dispose(key, old);
     let fluid: THREE.Mesh | undefined;

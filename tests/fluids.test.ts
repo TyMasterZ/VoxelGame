@@ -447,7 +447,7 @@ describe("cellule pleine alimentée : pas de clignotement", () => {
     t.put("base:water", 2, 1, 2); // au-dessus, plein
     t.put("base:water", 2, 0, 2); // plein, sur le sol de pierre
     const full = meshChunk(t.world, t.world.getChunk(0, 0, 0));
-    expect(full.latched?.get((0 * 16 + 2) * 16 + 2)).toBe(FLUID_LEVELS);
+    expect(full.latched?.get((0 * 16 + 2) * 16 + 2)?.level).toBe(FLUID_LEVELS);
     t.put("base:water", 2, 0, 2, 15); // le niveau réel oscille
     const next = meshChunk(t.world, t.world.getChunk(0, 0, 0), undefined, full.latched);
     const again = meshChunk(t.world, t.world.getChunk(0, 0, 0), undefined, next.latched);
@@ -528,5 +528,28 @@ describe("stabilité de l'affichage", () => {
     t.put("base:water", 2, 0, 2, 3); // un vrai changement s'affiche
     const real = meshChunk(t.world, t.world.getChunk(0, 0, 0), undefined, latch);
     expect(Array.from(real.fluid!.positions)).not.toEqual(positions);
+  });
+});
+
+describe("rémanence des cellules qui se vident", () => {
+  it("une cellule vidée un instant reste affichée, puis disparaît si elle ne revient pas", () => {
+    const t = make();
+    t.put("base:water", 2, 0, 2, 3);
+    const first = meshChunk(t.world, t.world.getChunk(0, 0, 0), undefined, undefined, 10);
+    const positions = Array.from(first.fluid!.positions);
+    t.world.setBlock(2, 0, 2, 0); // la cellule se vide
+    const soon = meshChunk(t.world, t.world.getChunk(0, 0, 0), undefined, first.latched, 10.1);
+    expect(Array.from(soon.fluid!.positions)).toEqual(positions); // toujours affichée, identique
+    expect(soon.ghostUntil).toBeCloseTo(10.4);
+    t.put("base:water", 2, 0, 2, 4); // elle se remplit à nouveau (différence de 1 : pas de changement d'affichage)
+    const back = meshChunk(t.world, t.world.getChunk(0, 0, 0), undefined, soon.latched, 10.2);
+    expect(Array.from(back.fluid!.positions)).toEqual(positions);
+    expect(back.ghostUntil).toBeUndefined();
+    const kept = meshChunk(t.world, t.world.getChunk(0, 0, 0), undefined, back.latched, 10.95); // vue pleine juste avant de se vider
+    t.world.setBlock(2, 0, 2, 0);
+    const gone = meshChunk(t.world, t.world.getChunk(0, 0, 0), undefined, kept.latched, 11);
+    const later = meshChunk(t.world, t.world.getChunk(0, 0, 0), undefined, gone.latched, 11.6); // après la rémanence : plus rien
+    expect(gone.fluid).toBeDefined();
+    expect(later.fluid).toBeUndefined();
   });
 });
