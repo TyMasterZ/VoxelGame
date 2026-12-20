@@ -405,3 +405,22 @@ describe("canal vers un trou", () => {
     expect(t.volume(7, 7, -2, -1, 0, 0, "base:water")).toBe(FLUID_LEVELS);
   });
 });
+
+describe("colonne d'eau", () => {
+  it("un fluide en chute se dessine en cellule pleine, même avec peu de fluide", () => {
+    const t = make();
+    t.put("base:water", 2, 5, 2, 3); // 3/16 en l'air, rien dessous
+    const f = meshChunk(t.world, t.world.getChunk(0, 0, 0)).fluid!;
+    const ys = f.positions.filter((_, i) => i % 3 === 1);
+    expect(Math.max(...ys)).toBeCloseTo(6); // cellule pleine : de y = 5 à 6
+    expect(f.tops.every((k) => k < 0)).toBe(true); // pas d'animation de surface sur une chute
+  });
+
+  it("le fluide posé sur du plein garde sa surface fractionnaire", () => {
+    const t = make();
+    t.put("base:water", 2, 0, 2, 3);
+    const f = meshChunk(t.world, t.world.getChunk(0, 0, 0)).fluid!;
+    const ys = f.positions.filter((_, i) => i % 3 === 1);
+    expect(Math.max(...ys)).toBeLessThan(0.5);
+  });
+});
