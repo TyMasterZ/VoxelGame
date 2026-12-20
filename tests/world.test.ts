@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { AIR, BlockRegistry, createDefaultRegistry } from "../src/world/blocks";
-import { CHUNK_HEIGHT, CHUNK_SIZE, Chunk } from "../src/world/chunk";
+import { CHUNK_SIZE, Chunk, FLAT_HEIGHT } from "../src/world/chunk";
 import { meshChunk } from "../src/world/mesher";
 import { fbm2 } from "../src/world/noise";
 import { World } from "../src/world/world";
@@ -39,7 +39,7 @@ describe("génération", () => {
   test("même seed → mêmes chunks, seed différente → terrain différent", () => {
     const r = createDefaultRegistry();
     const gen = (seed: number, cx: number, cz: number) => {
-      const c = new Chunk(cx, cz);
+      const c = new Chunk(cx, 1, cz);
       createGenerator(seed, r)(c);
       return c.data;
     };
@@ -54,7 +54,7 @@ describe("génération", () => {
       const h = terrainHeight(99, x, z);
       expect(w.getBlock(x, h, z)).not.toBe(AIR);
       expect(w.getBlock(x, h + 1, z)).toBe(AIR);
-      expect(h).toBeLessThan(CHUNK_HEIGHT);
+      expect(h).toBeLessThan(FLAT_HEIGHT);
     }
   });
 });
@@ -65,9 +65,9 @@ describe("monde", () => {
     const stone = w.registry.require("base:stone");
     expect(w.setBlock(-1, 5, -1, stone)).toBe(true);
     expect(w.getBlock(-1, 5, -1)).toBe(stone);
-    expect(w.getChunk(-1, -1).get(CHUNK_SIZE - 1, 5, CHUNK_SIZE - 1)).toBe(stone);
+    expect(w.getChunk(-1, 0, -1).get(CHUNK_SIZE - 1, 5, CHUNK_SIZE - 1)).toBe(stone);
     expect(w.setBlock(0, -1, 0, stone)).toBe(false);
-    expect(w.setBlock(0, CHUNK_HEIGHT, 0, stone)).toBe(false);
+    expect(w.setBlock(0, FLAT_HEIGHT, 0, stone)).toBe(false);
     expect(w.getBlock(0, 999, 0)).toBe(AIR);
   });
 
@@ -76,8 +76,8 @@ describe("monde", () => {
     const w = new World(r, createGenerator(5, r));
     const wood = r.require("base:wood");
     w.setBlock(3, 50, 4, wood);
-    w.unloadChunk(0, 0);
-    expect(w.hasChunk(0, 0)).toBe(false);
+    w.unloadChunk(0, 3, 0);
+    expect(w.hasChunk(0, 3, 0)).toBe(false);
     expect(w.getBlock(3, 50, 4)).toBe(wood);
     expect([...w.allEdits()]).toEqual([{ x: 3, y: 50, z: 4, id: wood }]);
   });
@@ -86,10 +86,10 @@ describe("monde", () => {
     const w = emptyWorld();
     const stone = w.registry.require("base:stone");
     w.setBlock(0, 3, 5, stone);
-    expect(new Set(w.takeDirty())).toEqual(new Set(["0,0", "-1,0"]));
+    expect(new Set(w.takeDirty())).toEqual(new Set(["0,0,0", "-1,0,0"]));
     expect(w.takeDirty()).toEqual([]);
     w.setBlock(8, 3, 8, stone);
-    expect(w.takeDirty()).toEqual(["0,0"]);
+    expect(w.takeDirty()).toEqual(["0,0,0"]);
   });
 });
 
@@ -98,13 +98,13 @@ describe("mesher", () => {
     const w = emptyWorld();
     const stone = w.registry.require("base:stone");
     w.setBlock(5, 5, 5, stone);
-    const one = meshChunk(w, w.getChunk(0, 0));
+    const one = meshChunk(w, w.getChunk(0, 0, 0));
     expect(one.faceCount).toBe(6);
     expect(one.positions.length).toBe(6 * 4 * 3);
     expect(one.indices.length).toBe(6 * 6);
 
     w.setBlock(6, 5, 5, stone);
-    expect(meshChunk(w, w.getChunk(0, 0)).faceCount).toBe(10);
+    expect(meshChunk(w, w.getChunk(0, 0, 0)).faceCount).toBe(10);
   });
 
   test("face de bordure cachée par le chunk voisin", () => {
@@ -112,20 +112,20 @@ describe("mesher", () => {
     const stone = w.registry.require("base:stone");
     w.setBlock(15, 5, 5, stone);
     w.setBlock(16, 5, 5, stone);
-    expect(meshChunk(w, w.getChunk(0, 0)).faceCount).toBe(5);
-    expect(meshChunk(w, w.getChunk(1, 0)).faceCount).toBe(5);
+    expect(meshChunk(w, w.getChunk(0, 0, 0)).faceCount).toBe(5);
+    expect(meshChunk(w, w.getChunk(1, 0, 0)).faceCount).toBe(5);
   });
 
   test("le dessous du monde n'est jamais maillé", () => {
     const w = emptyWorld();
     w.setBlock(2, 0, 2, w.registry.require("base:stone"));
-    expect(meshChunk(w, w.getChunk(0, 0)).faceCount).toBe(5);
+    expect(meshChunk(w, w.getChunk(0, 0, 0)).faceCount).toBe(5);
   });
 
   test("normales unitaires et orientées vers l'extérieur", () => {
     const w = emptyWorld();
     w.setBlock(5, 5, 5, w.registry.require("base:stone"));
-    const m = meshChunk(w, w.getChunk(0, 0));
+    const m = meshChunk(w, w.getChunk(0, 0, 0));
     for (let f = 0; f < m.faceCount; f++) {
       const p = (i: number) => m.indices[f * 6 + i]! * 3;
       const v = (o: number) => [m.positions[o]!, m.positions[o + 1]!, m.positions[o + 2]!] as const;

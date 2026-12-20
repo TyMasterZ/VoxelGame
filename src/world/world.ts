@@ -1,5 +1,5 @@
 import { AIR, type BlockRegistry } from "./blocks";
-import { blockIndex, CHUNK_HEIGHT, CHUNK_SIZE, Chunk, chunkKey } from "./chunk";
+import { blockIndex, CHUNK_SIZE, Chunk, chunkKey, FLAT_HEIGHT } from "./chunk";
 
 export type ChunkGenerator = (chunk: Chunk) => void;
 
@@ -27,14 +27,22 @@ export class World {
   constructor(
     readonly registry: BlockRegistry,
     private generate: ChunkGenerator,
+    /** Bornes verticales en blocs : [yMin, yMax[. Le monde plat est une dalle de 64 blocs ; une planète n'a pas de bornes. */
+    readonly yMin: number = 0,
+    readonly yMax: number = FLAT_HEIGHT,
   ) {}
 
+  /** Vrai si la hauteur y est dans le monde (au-delà, les blocs sont de l'air et rien ne s'écrit). */
+  contains(y: number): boolean {
+    return y >= this.yMin && y < this.yMax;
+  }
+
   /** Charge (génère + applique le journal) le chunk s'il n'est pas en mémoire. */
-  getChunk(cx: number, cz: number): Chunk {
-    const key = chunkKey(cx, cz);
+  getChunk(cx: number, cy: number, cz: number): Chunk {
+    const key = chunkKey(cx, cy, cz);
     let chunk = this.chunks.get(key);
     if (!chunk) {
-      chunk = new Chunk(cx, cz);
+      chunk = new Chunk(cx, cy, cz);
       this.generate(chunk);
       const edits = this.edits.get(key);
       if (edits) for (const [index, id] of edits) chunk.data[index] = id;
@@ -43,45 +51,49 @@ export class World {
     return chunk;
   }
 
-  hasChunk(cx: number, cz: number): boolean {
-    return this.chunks.has(chunkKey(cx, cz));
+  hasChunk(cx: number, cy: number, cz: number): boolean {
+    return this.chunks.has(chunkKey(cx, cy, cz));
   }
 
-  unloadChunk(cx: number, cz: number): void {
-    this.chunks.delete(chunkKey(cx, cz));
+  unloadChunk(cx: number, cy: number, cz: number): void {
+    this.chunks.delete(chunkKey(cx, cy, cz));
   }
 
   getBlock(x: number, y: number, z: number): number {
-    if (y < 0 || y >= CHUNK_HEIGHT) return AIR;
-    const chunk = this.getChunk(floorDiv(x, CHUNK_SIZE), floorDiv(z, CHUNK_SIZE));
-    return chunk.get(mod(x, CHUNK_SIZE), y, mod(z, CHUNK_SIZE));
+    if (!this.contains(y)) return AIR;
+    const chunk = this.getChunk(floorDiv(x, CHUNK_SIZE), floorDiv(y, CHUNK_SIZE), floorDiv(z, CHUNK_SIZE));
+    return chunk.get(mod(x, CHUNK_SIZE), mod(y, CHUNK_SIZE), mod(z, CHUNK_SIZE));
   }
 
   /** Modifie un bloc, l'inscrit au journal et marque les chunks à remailler. */
   setBlock(x: number, y: number, z: number, id: number): boolean {
-    if (y < 0 || y >= CHUNK_HEIGHT) return false;
+    if (!this.contains(y)) return false;
     const cx = floorDiv(x, CHUNK_SIZE);
+    const cy = floorDiv(y, CHUNK_SIZE);
     const cz = floorDiv(z, CHUNK_SIZE);
     const lx = mod(x, CHUNK_SIZE);
+    const ly = mod(y, CHUNK_SIZE);
     const lz = mod(z, CHUNK_SIZE);
-    const chunk = this.getChunk(cx, cz);
-    const previous = chunk.get(lx, y, lz);
+    const chunk = this.getChunk(cx, cy, cz);
+    const previous = chunk.get(lx, ly, lz);
     if (previous === id) return false;
-    chunk.set(lx, y, lz, id);
+    chunk.set(lx, ly, lz, id);
 
-    const key = chunkKey(cx, cz);
+    const key = chunkKey(cx, cy, cz);
     let log = this.edits.get(key);
     if (!log) this.edits.set(key, (log = new Map()));
-    const index = blockIndex(lx, y, lz);
+    const index = blockIndex(lx, ly, lz);
     if (!log.has(index)) this.editTotal++;
     log.set(index, id);
     this.revision++;
 
     this.dirty.add(key);
-    if (lx === 0) this.dirty.add(chunkKey(cx - 1, cz));
-    if (lx === CHUNK_SIZE - 1) this.dirty.add(chunkKey(cx + 1, cz));
-    if (lz === 0) this.dirty.add(chunkKey(cx, cz - 1));
-    if (lz === CHUNK_SIZE - 1) this.dirty.add(chunkKey(cx, cz + 1));
+    if (lx === 0) this.dirty.add(chunkKey(cx - 1, cy, cz));
+    if (lx === CHUNK_SIZE - 1) this.dirty.add(chunkKey(cx + 1, cy, cz));
+    if (ly === 0) this.dirty.add(chunkKey(cx, cy - 1, cz));
+    if (ly === CHUNK_SIZE - 1) this.dirty.add(chunkKey(cx, cy + 1, cz));
+    if (lz === 0) this.dirty.add(chunkKey(cx, cy, cz - 1));
+    if (lz === CHUNK_SIZE - 1) this.dirty.add(chunkKey(cx, cy, cz + 1));
     this.onChange?.(x, y, z, previous, id);
     return true;
   }
@@ -101,12 +113,12 @@ export class World {
   /** Toutes les modifications (pour sauvegarde / synchronisation réseau). */
   *allEdits(): Generator<BlockEdit> {
     for (const [key, log] of this.edits) {
-      const [cx, cz] = key.split(",").map(Number) as [number, number];
+      const [cx, cy, cz] = key.split(",").map(Number) as [number, number, number];
       for (const [index, id] of log) {
         const lx = index % CHUNK_SIZE;
         const lz = Math.floor(index / CHUNK_SIZE) % CHUNK_SIZE;
-        const y = Math.floor(index / (CHUNK_SIZE * CHUNK_SIZE));
-        yield { x: cx * CHUNK_SIZE + lx, y, z: cz * CHUNK_SIZE + lz, id };
+        const ly = Math.floor(index / (CHUNK_SIZE * CHUNK_SIZE));
+        yield { x: cx * CHUNK_SIZE + lx, y: cy * CHUNK_SIZE + ly, z: cz * CHUNK_SIZE + lz, id };
       }
     }
   }

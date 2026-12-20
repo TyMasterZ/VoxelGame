@@ -11,6 +11,7 @@ function flatWorld(): World {
   const registry = createDefaultRegistry();
   const stone = registry.require("base:stone");
   return new World(registry, (chunk) => {
+    if (chunk.cy !== 0) return; // dalle de pierre : seul le chunk du bas est rempli
     for (let y = 0; y <= 10; y++) for (let z = 0; z < 16; z++) for (let x = 0; x < 16; x++) chunk.set(x, y, z, stone);
   });
 }

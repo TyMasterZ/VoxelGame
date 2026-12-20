@@ -1,6 +1,6 @@
 import { AIR, type BlockRegistry } from "./blocks";
 import { atlasRows, tileUv } from "./atlasLayout";
-import { CHUNK_HEIGHT, CHUNK_SIZE, type Chunk } from "./chunk";
+import { CHUNK_SIZE, type Chunk } from "./chunk";
 import type { World } from "./world";
 
 export interface MeshData {
@@ -44,16 +44,16 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
   const rows = atlasRows(registry.textureCount);
   const indices: number[] = [];
   const baseX = chunk.cx * CHUNK_SIZE;
+  const baseY = chunk.cy * CHUNK_SIZE;
   const baseZ = chunk.cz * CHUNK_SIZE;
   let faceCount = 0;
 
   const blockAt = (x: number, y: number, z: number): number => {
-    if (y < 0 || y >= CHUNK_HEIGHT) return AIR;
-    if (x >= 0 && x < CHUNK_SIZE && z >= 0 && z < CHUNK_SIZE) return chunk.get(x, y, z);
-    return world.getBlock(baseX + x, y, baseZ + z);
+    if (x >= 0 && x < CHUNK_SIZE && y >= 0 && y < CHUNK_SIZE && z >= 0 && z < CHUNK_SIZE) return chunk.get(x, y, z);
+    return world.getBlock(baseX + x, baseY + y, baseZ + z);
   };
 
-  for (let y = 0; y < CHUNK_HEIGHT; y++) {
+  for (let y = 0; y < CHUNK_SIZE; y++) {
     for (let z = 0; z < CHUNK_SIZE; z++) {
       for (let x = 0; x < CHUNK_SIZE; x++) {
         const id = chunk.get(x, y, z);
@@ -63,7 +63,7 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
           const [dx, dy, dz] = face.dir;
           const ny = y + dy;
           // Sous le monde : jamais visible.
-          if (ny < 0) continue;
+          if (baseY + ny < world.yMin) continue;
           const neighbor = blockAt(x + dx, ny, z + dz);
           if (neighbor === id || !registry.get(neighbor).transparent) continue;
 
@@ -76,7 +76,7 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
           const first = positions.length / 3;
           for (let c = 0; c < 4; c++) {
             const [cx, cy, cz] = face.corners[c]!;
-            positions.push(x + cx, y + cy, z + cz);
+            positions.push(x + cx, y + cy, z + cz); // local au chunk : le maillage est placé à son origine
             normals.push(dx, dy, dz);
             colors.push(r, g, b);
             // Coins dans l'ordre bas-gauche, bas-droite, haut-droite, haut-gauche.

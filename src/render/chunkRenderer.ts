@@ -14,8 +14,16 @@ export interface ChunkRendererOptions {
   atlas?: THREE.Texture;
 }
 
+/** Un chunk traité : son maillage, ou `null` s'il n'a aucune face visible (air, roche pleine). */
+interface Entry {
+  cx: number;
+  cy: number;
+  cz: number;
+  mesh: THREE.Mesh | null;
+}
+
 export class ChunkRenderer {
-  private meshes = new Map<string, THREE.Mesh>();
+  private entries = new Map<string, Entry>();
   private material: THREE.MeshLambertMaterial;
   private remesh = new Set<string>();
 
@@ -27,8 +35,11 @@ export class ChunkRenderer {
     this.material = new THREE.MeshLambertMaterial({ vertexColors: true, map: options.atlas ?? null });
   }
 
+  /** Nombre de chunks qui ont un maillage affiché. */
   get loadedMeshes(): number {
-    return this.meshes.size;
+    let n = 0;
+    for (const e of this.entries.values()) if (e.mesh) n++;
+    return n;
   }
 
   get viewDistance(): number {
@@ -40,35 +51,42 @@ export class ChunkRenderer {
   }
 
   /** À appeler à chaque frame avec la position du point de vue (coordonnées monde). */
-  update(px: number, pz: number): void {
+  update(px: number, py: number, pz: number): void {
     const pcx = Math.floor(px / CHUNK_SIZE);
+    const pcy = Math.floor(py / CHUNK_SIZE);
     const pcz = Math.floor(pz / CHUNK_SIZE);
     const vd = this.options.viewDistance;
+    // Un monde borné en hauteur (dalle) charge des colonnes entières ; sans bornes, une sphère autour du joueur.
+    const bounded = Number.isFinite(this.world.yMin) && Number.isFinite(this.world.yMax);
+    const distance = (dx: number, dy: number, dz: number) => (bounded ? Math.hypot(dx, dz) : Math.hypot(dx, dy, dz));
 
     for (const key of this.world.takeDirty()) this.remesh.add(key);
 
     // Décharge ce qui est trop loin (marge de 1 pour éviter les va-et-vient).
-    for (const [key, mesh] of this.meshes) {
-      const { cx, cz } = mesh.userData as { cx: number; cz: number };
-      if (Math.hypot(cx - pcx, cz - pcz) > vd + 1) {
-        this.disposeMesh(key, mesh);
-        this.world.unloadChunk(cx, cz);
+    for (const [key, e] of this.entries) {
+      if (distance(e.cx - pcx, e.cy - pcy, e.cz - pcz) > vd + 1) {
+        this.dispose(key, e);
+        this.world.unloadChunk(e.cx, e.cy, e.cz);
         this.remesh.delete(key);
       }
     }
 
     // File des chunks à (re)mailler, les plus proches d'abord ; les dirty visibles en priorité.
-    const queue: { cx: number; cz: number; key: string; score: number }[] = [];
-    for (let dz = -vd; dz <= vd; dz++) {
-      for (let dx = -vd; dx <= vd; dx++) {
-        const dist = Math.hypot(dx, dz);
-        if (dist > vd) continue;
-        const cx = pcx + dx;
-        const cz = pcz + dz;
-        const key = chunkKey(cx, cz);
-        const dirty = this.remesh.has(key);
-        if (this.meshes.has(key) && !dirty) continue;
-        queue.push({ cx, cz, key, score: dirty ? dist - 1000 : dist });
+    const minCy = bounded ? Math.floor(this.world.yMin / CHUNK_SIZE) : pcy - vd;
+    const maxCy = bounded ? Math.ceil(this.world.yMax / CHUNK_SIZE) - 1 : pcy + vd;
+    const queue: { cx: number; cy: number; cz: number; key: string; score: number }[] = [];
+    for (let cy = minCy; cy <= maxCy; cy++) {
+      for (let dz = -vd; dz <= vd; dz++) {
+        for (let dx = -vd; dx <= vd; dx++) {
+          const dist = distance(dx, cy - pcy, dz);
+          if (dist > vd) continue;
+          const cx = pcx + dx;
+          const cz = pcz + dz;
+          const key = chunkKey(cx, cy, cz);
+          const dirty = this.remesh.has(key);
+          if (this.entries.has(key) && !dirty) continue;
+          queue.push({ cx, cy, cz, key, score: dirty ? dist - 1000 : dist });
+        }
       }
     }
     queue.sort((a, b) => a.score - b.score);
@@ -76,19 +94,22 @@ export class ChunkRenderer {
     const start = performance.now();
     const maxMs = this.options.meshBudgetMs ?? Infinity;
     let built = 0;
-    for (const { cx, cz, key } of queue) {
+    for (const { cx, cy, cz, key } of queue) {
       if (built >= this.options.meshBudget || (built > 0 && performance.now() - start > maxMs)) break;
-      this.buildMesh(cx, cz, key);
+      this.build(cx, cy, cz, key);
       this.remesh.delete(key);
       built++;
     }
   }
 
-  private buildMesh(cx: number, cz: number, key: string): void {
-    const data = meshChunk(this.world, this.world.getChunk(cx, cz));
-    const old = this.meshes.get(key);
-    if (old) this.disposeMesh(key, old);
-    if (data.faceCount === 0) return;
+  private build(cx: number, cy: number, cz: number, key: string): void {
+    const data = meshChunk(this.world, this.world.getChunk(cx, cy, cz));
+    const old = this.entries.get(key);
+    if (old) this.dispose(key, old);
+    if (data.faceCount === 0) {
+      this.entries.set(key, { cx, cy, cz, mesh: null });
+      return;
+    }
 
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute("position", new THREE.BufferAttribute(data.positions, 3));
@@ -99,15 +120,16 @@ export class ChunkRenderer {
     geometry.computeBoundingSphere();
 
     const mesh = new THREE.Mesh(geometry, this.material);
-    mesh.position.set(cx * CHUNK_SIZE, 0, cz * CHUNK_SIZE);
-    mesh.userData = { cx, cz };
+    mesh.position.set(cx * CHUNK_SIZE, cy * CHUNK_SIZE, cz * CHUNK_SIZE);
     this.scene.add(mesh);
-    this.meshes.set(key, mesh);
+    this.entries.set(key, { cx, cy, cz, mesh });
   }
 
-  private disposeMesh(key: string, mesh: THREE.Mesh): void {
-    this.scene.remove(mesh);
-    mesh.geometry.dispose();
-    this.meshes.delete(key);
+  private dispose(key: string, e: Entry): void {
+    if (e.mesh) {
+      this.scene.remove(e.mesh);
+      e.mesh.geometry.dispose();
+    }
+    this.entries.delete(key);
   }
 }

@@ -1,5 +1,5 @@
 import { AIR } from "./world/blocks";
-import { CHUNK_HEIGHT } from "./world/chunk";
+import { FLAT_HEIGHT } from "./world/chunk";
 import type { World } from "./world/world";
 import { type MoveInput, Player } from "./player/controller";
 import { raycast, type RayHit } from "./player/raycast";
@@ -28,7 +28,8 @@ export class Game {
 
   /** Hauteur des pieds posés sur le dessus de la colonne (x,z). */
   static surfaceY(world: World, x: number, z: number): number {
-    for (let y = CHUNK_HEIGHT - 1; y >= 0; y--) {
+    const top = Math.min(world.yMax, FLAT_HEIGHT); // monde plat : la dalle de 64 blocs
+    for (let y = top - 1; y >= world.yMin; y--) {
       if (world.registry.get(world.getBlock(Math.floor(x), y, Math.floor(z))).solid) return y + 1;
     }
     return 0;

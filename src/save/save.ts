@@ -80,7 +80,7 @@ export function applySave(world: World, game: Game, save: SaveData, clock?: DayC
   const budget = new ChunkBudget();
   for (const [x, y, z, name] of save.edits) {
     const id = world.registry.idOf(name);
-    if (id === undefined || y < 0 || y >= 64 || !budget.allows(x, z)) skipped++;
+    if (id === undefined || !world.contains(y) || !budget.allows(x, y, z)) skipped++;
     else world.setBlock(x, y, z, id);
   }
   const p = save.player;

@@ -54,7 +54,7 @@ export interface RunOptions {
 /** Démarre la boucle de jeu : entrées → simulation → réseau/mods → rendu. */
 export function runGame({ world, game, session, seed, active, notices = [], roomCode, cleanup, viewDistance = 7, saver, atlas }: RunOptions): void {
   const view = createRenderer(document.body);
-  const chunks = new ChunkRenderer(view.scene, world, { viewDistance, meshBudget: 4, meshBudgetMs: 6, atlas: atlas?.texture });
+  const chunks = new ChunkRenderer(view.scene, world, { viewDistance, meshBudget: 12, meshBudgetMs: 6, atlas: atlas?.texture });
   const avatars = new Avatars(view.scene);
   const input = new Input(view.renderer.domElement);
   const report = import.meta.env.DEV ? startPerfReport() : undefined;
@@ -213,7 +213,7 @@ export function runGame({ world, game, session, seed, active, notices = [], room
     if (t) outline.position.set(t.x + 0.5, t.y + 0.5, t.z + 0.5);
 
     const t0 = performance.now();
-    chunks.update(ex, ez);
+    chunks.update(ex, ey, ez);
     const t1 = performance.now();
     hud.setInfo(infoText(), copyCode);
     hud.update();
