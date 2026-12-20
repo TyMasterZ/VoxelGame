@@ -46,16 +46,19 @@ const srgbToLinear = (c: number) => Math.pow(c / 255, 2.2);
 export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = world.registry, latchedBefore?: ReadonlyMap<number, number>): MeshData {
   const latchedNow = new Map<number, number>();
   /**
-   * Niveau affiché d'une cellule de fluide. Tant qu'elle est alimentée par le haut, il ne redescend jamais (elle se remplit
-   * de façon continue, même si son niveau réel bouge parce qu'elle répand de l'eau sur les côtés) : plus de clignotement.
-   * Une cellule qui perd son alimentation retrouve son niveau réel.
+   * Niveau affiché d'une cellule de fluide : il ne suit pas les petits va-et-vient du niveau réel, pour que l'eau garde un aspect
+   * fixe tant qu'il n'y a pas de raison de changer. Alimentée par le haut, une cellule ne redescend jamais (elle se remplit de façon
+   * continue) ; sinon l'affichage ne bouge que si le niveau réel s'écarte d'au moins 3/16 de ce qui est montré. Une source, ou une
+   * cellule hors du chunk, montre son niveau réel.
    */
   const shownLevel = (x: number, y: number, z: number, fluid: string): number => {
     const f = registry.get(blockAt(x, y, z)).fluid;
     if (f?.fluid !== fluid) return 0;
-    if (x < 0 || x >= CHUNK_SIZE || y < 0 || y >= CHUNK_SIZE || z < 0 || z >= CHUNK_SIZE) return f.level; // hors du chunk : niveau réel
-    if (registry.get(blockAt(x, y + 1, z)).fluid?.fluid !== fluid) return f.level;
-    return Math.min(FLUID_LEVELS, Math.max(f.level, latchedBefore?.get((y * CHUNK_SIZE + z) * CHUNK_SIZE + x) ?? 0));
+    if (f.source || x < 0 || x >= CHUNK_SIZE || y < 0 || y >= CHUNK_SIZE || z < 0 || z >= CHUNK_SIZE) return f.level;
+    const prev = latchedBefore?.get((y * CHUNK_SIZE + z) * CHUNK_SIZE + x);
+    if (prev === undefined) return f.level;
+    if (registry.get(blockAt(x, y + 1, z)).fluid?.fluid === fluid) return Math.min(FLUID_LEVELS, Math.max(f.level, prev));
+    return Math.abs(f.level - prev) >= 3 ? f.level : prev;
   };
   const positions: number[] = [];
   const normals: number[] = [];
@@ -118,13 +121,15 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
           // (un seizième à la fois), jusqu'à la remplir ; ensuite seulement la cellule du dessous commence.
           const belowSame = registry.get(blockAt(x, y - 1, z)).fluid?.fluid === def.fluid.fluid;
           const shown = shownLevel(x, y, z, def.fluid.fluid);
-          if (aboveSame) latchedNow.set((y * CHUNK_SIZE + z) * CHUNK_SIZE + x, shown);
+          if (!def.fluid.source) latchedNow.set((y * CHUNK_SIZE + z) * CHUNK_SIZE + x, shown);
           const hanging = aboveSame && !belowSame && shown < FLUID_LEVELS && !def.fluid.source;
           const hangBottom = 1 - shown / FLUID_LEVELS;
           for (const face of FACES) {
             const [dx, dy, dz] = face.dir;
             const nd = registry.get(blockAt(x + dx, y + dy, z + dz));
-            if (nd.fluid?.fluid === def.fluid.fluid || !nd.transparent || nd.barrier) continue;
+            // Le dessous d'une cellule suspendue est la surface visible de l'eau, même avec de la pierre dessous (l'eau est plus haut que le sol).
+            const hangFace = hanging && dy === -1 && nd.fluid?.fluid !== def.fluid.fluid;
+            if (!hangFace && (nd.fluid?.fluid === def.fluid.fluid || !nd.transparent || nd.barrier)) continue;
             const base = fPositions.length / 3;
             const shade = face.shade;
             const r = srgbToLinear((fdef.color >> 16) & 255) * shade;

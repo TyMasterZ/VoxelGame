@@ -192,7 +192,7 @@ describe("rendu, nage et lave", () => {
     expect(Math.max(...tops)).toBeCloseTo(0.25);
     t.put("base:water", 2, 1, 2, 8);
     const two = meshChunk(t.world, t.world.getChunk(0, 0, 0));
-    expect(two.fluid!.faceCount).toBeLessThan(10); // pas de face entre les deux cellules
+    expect(two.fluid!.faceCount).toBe(10); // 4 côtés de chaque cellule, le dessus de celle du haut et le dessous (suspendu) de celle du bas : aucune face entre les deux
   });
 
   it("nage : on monte en sautant, on coule doucement sinon", () => {
@@ -500,5 +500,33 @@ describe("sortir de l'eau", () => {
       if (game.player.x > 5 && game.player.x < 7.5 && game.player.y >= 1.99) onLedge = true; // sur le dessus de la berge (y = 2)
     }
     expect(onLedge).toBe(true);
+  });
+});
+
+describe("stabilité de l'affichage", () => {
+  it("la cellule du fond (pierre dessous) en train de se remplir a bien une surface dessinée", () => {
+    const t = make();
+    t.put("base:water", 2, 1, 2); // plein au-dessus
+    t.put("base:water", 2, 0, 2, 4); // fond : 4/16, la pierre du sol dessous
+    const f = meshChunk(t.world, t.world.getChunk(0, 0, 0)).fluid!;
+    const ys = Array.from(f.positions).filter((_, i) => i % 3 === 1 && f.positions[i - 1]! >= 2 && f.positions[i - 1]! <= 3 && f.positions[i + 1]! >= 2 && f.positions[i + 1]! <= 3);
+    expect(ys.some((y) => Math.abs(y - 0.75) < 1e-6)).toBe(true); // dessous de l'eau suspendue, à 1 - 4/16
+  });
+
+  it("un niveau réel qui oscille de 1 ou 2 seizièmes ne change pas l'affichage", () => {
+    const t = make();
+    t.put("base:water", 2, 0, 2, 8);
+    const first = meshChunk(t.world, t.world.getChunk(0, 0, 0));
+    let latch = first.latched;
+    const positions = Array.from(first.fluid!.positions);
+    for (const level of [9, 7, 10, 8, 6, 9]) {
+      t.put("base:water", 2, 0, 2, level);
+      const m = meshChunk(t.world, t.world.getChunk(0, 0, 0), undefined, latch);
+      latch = m.latched;
+      expect(Array.from(m.fluid!.positions)).toEqual(positions);
+    }
+    t.put("base:water", 2, 0, 2, 3); // un vrai changement s'affiche
+    const real = meshChunk(t.world, t.world.getChunk(0, 0, 0), undefined, latch);
+    expect(Array.from(real.fluid!.positions)).not.toEqual(positions);
   });
 });
