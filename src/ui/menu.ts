@@ -2,7 +2,7 @@ import { DEFAULT_FACE_CHUNKS, MAX_FACE_CHUNKS, MIN_FACE_CHUNKS } from "../world/
 
 export type MenuChoice =
   | { kind: "solo"; name: string }
-  | { kind: "planet"; name: string; faceChunks: number }
+  | { kind: "globe"; name: string; faceChunks: number }
   | { kind: "continue"; name: string }
   | { kind: "host"; name: string }
   | { kind: "continue-host"; name: string }
@@ -11,7 +11,7 @@ export type MenuChoice =
 const NAME_KEY = "agaf.name";
 const VIEW_KEY = "agaf.viewDistance";
 export const DEFAULT_VIEW_DISTANCE = 7;
-const PLANET_KEY = "agaf.planetChunks";
+const GLOBE_KEY = "agaf.globeChunks";
 
 /** Distance de vue choisie (en chunks), bornée ; mémorisée par le navigateur. */
 export function savedViewDistance(): number {
@@ -61,10 +61,10 @@ export function showMenu(onChoose: (choice: MenuChoice) => Promise<string | null
         ${save ? `<button id="m-continue">Continuer la partie solo<br><small>${save}</small></button>` : ""}
         <button id="m-solo">${save ? "Nouvelle partie solo" : "Jouer en solo"}</button>
         <div class="menu-row">
-          <input id="m-planet-size" type="number" min="${MIN_FACE_CHUNKS}" max="${MAX_FACE_CHUNKS}" title="Côté d'une face, en chunks" style="text-transform:none" />
-          <button id="m-planet">Planète (solo)</button>
+          <input id="m-globe-size" type="number" min="${MIN_FACE_CHUNKS}" max="${MAX_FACE_CHUNKS}" title="Côté d'une face, en chunks" style="text-transform:none" />
+          <button id="m-globe">Globe (solo)</button>
         </div>
-        <small>Planète : côté d'une face en chunks (1 chunk = 16 blocs)</small>
+        <small>Globe : côté d'une plaque en chunks (1 chunk = 16 blocs)</small>
         ${hostSave ? `<button id="m-host-continue">Reprendre la partie hébergée<br><small>${hostSave}</small></button>` : ""}
         <button id="m-host">${hostSave ? "Héberger une nouvelle partie" : "Héberger une partie"}</button>
         <button id="m-mods">Mods…</button>
@@ -119,14 +119,14 @@ export function showMenu(onChoose: (choice: MenuChoice) => Promise<string | null
       buttons.forEach((b) => (b.disabled = false));
     };
 
-    const planetSize = $<HTMLInputElement>("m-planet-size");
-    planetSize.value = localStorage.getItem(PLANET_KEY) ?? String(DEFAULT_FACE_CHUNKS);
-    $("m-planet").addEventListener("click", () => {
-      const n = Math.round(Number(planetSize.value));
+    const globeSize = $<HTMLInputElement>("m-globe-size");
+    globeSize.value = localStorage.getItem(GLOBE_KEY) ?? String(DEFAULT_FACE_CHUNKS);
+    $("m-globe").addEventListener("click", () => {
+      const n = Math.round(Number(globeSize.value));
       if (!Number.isFinite(n) || n < MIN_FACE_CHUNKS || n > MAX_FACE_CHUNKS) return setStatus(`Taille de face : de ${MIN_FACE_CHUNKS} à ${MAX_FACE_CHUNKS} chunks.`, true);
-      localStorage.setItem(PLANET_KEY, String(n));
+      localStorage.setItem(GLOBE_KEY, String(n));
       if (save && !confirm("Une partie solo est déjà sauvegardée : une nouvelle partie va la remplacer. Continuer ?")) return;
-      void go((name) => ({ kind: "planet", name, faceChunks: n }));
+      void go((name) => ({ kind: "globe", name, faceChunks: n }));
     });
     $("m-mods").addEventListener("click", () => onMods?.());
     root.querySelector("#m-continue")?.addEventListener("click", () => void go((name) => ({ kind: "continue", name })));

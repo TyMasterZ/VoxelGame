@@ -14,8 +14,8 @@ import { showModsScreen } from "./ui/modsScreen";
 import { createDefaultRegistry } from "./world/blocks";
 import { World } from "./world/world";
 import { createGenerator } from "./world/worldgen";
-import { createPlanetGenerator } from "./world/planetgen";
-import { Planet } from "./world/planet";
+import { createGlobeGenerator, safeCube, SAFE_FLOOR, SAFE_SIZE } from "./world/globeGen";
+import { Globe } from "./world/globe";
 import { FLAT_PROFILE, type WorldProfile } from "./world/profile";
 
 const MSG_KEY = "agaf.msg";
@@ -30,14 +30,18 @@ async function createWorld(seed: number, active: ActiveMods, profile: WorldProfi
   const ores = active.oreRules(registry);
   let world: World;
   let game: Game;
-  if (profile.kind === "planet") {
-    const planet = new Planet(profile.faceChunks);
-    world = new World(registry, createPlanetGenerator(seed, registry, planet, ores), -Infinity, Infinity);
+  if (profile.kind === "globe") {
+    const globe = new Globe(profile.faceChunks);
+    world = new World(registry, createGlobeGenerator(seed, registry, globe, ores));
     world.profile = profile;
-    world.upAt = planet.upAt;
-    world.blockUp = (x, y, z) => planet.blockUp(x, y, z);
-    world.classifyChunk = (cx, cy, cz) => planet.classify(cx, cy, cz);
-    game = new Game(world, 0.5, 0.5, planet.spawn(seed));
+    world.globe = globe;
+    // Apparition au milieu de l'équateur (plaque 0) ; l'enceinte de bedrock est juste dessous.
+    game = new Game(world, globe.originX(0) + globe.half + 0.5, globe.originZ(0) + globe.half + 0.5);
+    const c = safeCube(globe);
+    const x0 = globe.originX(0) + c.u0 + 1;
+    const z0 = globe.originZ(0) + c.v0 + 1;
+    const inner = SAFE_SIZE - 2;
+    game.rescue = (x, y, z) => x >= x0 && x < x0 + inner && z >= z0 && z < z0 + inner && y >= SAFE_FLOOR + 1 && y < SAFE_FLOOR + 1 + inner;
   } else {
     world = new World(registry, createGenerator(seed, registry, ores));
     game = new Game(world);
@@ -103,10 +107,10 @@ async function restore(storage: SaveStorage) {
 async function start(choice: MenuChoice): Promise<string | null> {
   const name = choice.name || "Joueur";
 
-  if (choice.kind === "solo" || choice.kind === "planet") {
+  if (choice.kind === "solo" || choice.kind === "globe") {
     const active = await manager.prepare();
     const seed = chosenSeed();
-    const profile: WorldProfile = choice.kind === "planet" ? { kind: "planet", faceChunks: choice.faceChunks } : FLAT_PROFILE;
+    const profile: WorldProfile = choice.kind === "globe" ? { kind: "globe", faceChunks: choice.faceChunks } : FLAT_PROFILE;
     const { world, game, atlas } = await createWorld(seed, active, profile);
     await soloSaves.clear().catch((e) => console.warn("[save] ancienne sauvegarde non effacée", e));
     const session = new SoloSession(name);
