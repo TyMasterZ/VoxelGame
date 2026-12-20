@@ -1,3 +1,5 @@
+import { Game } from "../src/game";
+import { meshChunk } from "../src/world/mesher";
 import { describe, expect, it } from "vitest";
 import { Bounded } from "../src/world/bounded";
 import { createDefaultRegistry, FLUID_LEVELS } from "../src/world/blocks";
@@ -173,5 +175,50 @@ describe("portée autour des joueurs", () => {
     for (let i = 0; i < 40; i++) t.sim.step(4096, [[640, 1, 0]]);
     expect(t.volume(620, 660, -5, 10, -20, 20)).toBe(FLUID_LEVELS);
     expect(t.level(640, 0, 0)).toBeLessThan(FLUID_LEVELS);
+  });
+});
+
+describe("rendu, nage et lave", () => {
+  it("le maillage des fluides : surface abaissée, faces entre cellules identiques masquées", () => {
+    const t = make();
+    t.put("base:water", 2, 0, 2, 4);
+    const one = meshChunk(t.world, t.world.getChunk(0, 0, 0));
+    expect(one.faceCount).toBe(0);
+    expect(one.fluid?.faceCount).toBe(5 + 0); // 4 côtés + dessus ; le dessous touche la pierre du chunk du dessous
+    const tops = one.fluid!.positions.filter((_, i) => i % 3 === 1);
+    expect(Math.max(...tops)).toBeCloseTo(0.5);
+    t.put("base:water", 2, 1, 2, 8);
+    const two = meshChunk(t.world, t.world.getChunk(0, 0, 0));
+    expect(two.fluid!.faceCount).toBeLessThan(10); // pas de face entre les deux cellules
+  });
+
+  it("nage : on monte en sautant, on coule doucement sinon", () => {
+    const t = make();
+    for (let y = 0; y <= 6; y++) for (let z = -1; z <= 1; z++) for (let x = -1; x <= 1; x++) t.put("base:water", x, y, z);
+    const game = new Game(t.world, 0.5, 0.5);
+    game.player.setPosition(0.5, 1, 0.5);
+    for (let i = 0; i < 60; i++) game.player.update(0.016, { forward: 0, strafe: 0, jump: true, sprint: false });
+    expect(game.player.y).toBeGreaterThan(2.5);
+    const top = game.player.y;
+    for (let i = 0; i < 60; i++) game.player.update(0.016, { forward: 0, strafe: 0, jump: false, sprint: false });
+    expect(game.player.y).toBeLessThan(top);
+    expect(game.player.y).toBeGreaterThan(0); // descente lente : pas de chute libre
+  });
+
+  it("la lave renvoie le joueur au point d'apparition", () => {
+    const t = make();
+    const game = new Game(t.world, 0.5, 0.5);
+    const [sx, sy, sz] = game.spawn;
+    game.player.setPosition(10.5, 0.01, 10.5);
+    t.put("base:lava", 10, 0, 10);
+    game.update(0.016, { forward: 0, strafe: 0, jump: false, sprint: false });
+    expect([game.player.x, game.player.y, game.player.z]).toEqual([sx, sy, sz]);
+  });
+
+  it("l'eau compte comme sol à l'apparition", () => {
+    const t = make();
+    t.put("base:water", 5, 0, 5);
+    t.put("base:water", 5, 1, 5);
+    expect(Game.surfaceY(t.world, 5.5, 5.5)).toBe(2);
   });
 });

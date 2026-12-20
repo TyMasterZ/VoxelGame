@@ -21,6 +21,8 @@ interface Entry {
   cy: number;
   cz: number;
   mesh: THREE.Mesh | null;
+  /** Surface des fluides du chunk (translucide), s'il en contient. */
+  fluid?: THREE.Mesh;
   /** Placement actuel dans le repère du joueur (tore : change quand le joueur s'approche d'un bord). */
   place: Placement;
 }
@@ -37,6 +39,7 @@ interface Wanted {
 export class ChunkRenderer {
   private entries = new Map<string, Entry>();
   private material: THREE.MeshLambertMaterial;
+  private fluidMaterial: THREE.MeshLambertMaterial;
   private remesh = new Set<string>();
 
   constructor(
@@ -45,6 +48,7 @@ export class ChunkRenderer {
     private options: ChunkRendererOptions = { viewDistance: 7, meshBudget: 2 },
   ) {
     this.material = new THREE.MeshLambertMaterial({ vertexColors: true, map: options.atlas ?? null });
+    this.fluidMaterial = new THREE.MeshLambertMaterial({ vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide });
   }
 
   /** Nombre de chunks qui ont un maillage affiché. */
@@ -133,6 +137,7 @@ export class ChunkRenderer {
   private setPlacement(e: Entry, place: Placement): void {
     e.place = place;
     if (e.mesh) this.place(e.mesh, e.cx, e.cy, e.cz, place);
+    if (e.fluid) this.place(e.fluid, e.cx, e.cy, e.cz, place);
   }
 
   /** Matrice du maillage : placement (rotation de quarts de tour + translation) appliqué à l'origine du chunk. */
@@ -147,8 +152,22 @@ export class ChunkRenderer {
     const data = meshChunk(this.world, this.world.getChunk(cx, cy, cz));
     const old = this.entries.get(key);
     if (old) this.dispose(key, old);
+    let fluid: THREE.Mesh | undefined;
+    if (data.fluid) {
+      const fg = new THREE.BufferGeometry();
+      fg.setAttribute("position", new THREE.BufferAttribute(data.fluid.positions, 3));
+      fg.setAttribute("normal", new THREE.BufferAttribute(data.fluid.normals, 3));
+      fg.setAttribute("color", new THREE.BufferAttribute(data.fluid.colors, 4));
+      fg.setIndex(new THREE.BufferAttribute(data.fluid.indices, 1));
+      fg.computeBoundingSphere();
+      fluid = new THREE.Mesh(fg, this.fluidMaterial);
+      fluid.matrixAutoUpdate = false;
+      fluid.renderOrder = 1;
+      this.place(fluid, cx, cy, cz, place);
+      this.scene.add(fluid);
+    }
     if (data.faceCount === 0) {
-      this.entries.set(key, { cx, cy, cz, mesh: null, place });
+      this.entries.set(key, { cx, cy, cz, mesh: null, ...(fluid ? { fluid } : {}), place });
       return;
     }
 
@@ -164,13 +183,17 @@ export class ChunkRenderer {
     mesh.matrixAutoUpdate = false;
     this.place(mesh, cx, cy, cz, place);
     this.scene.add(mesh);
-    this.entries.set(key, { cx, cy, cz, mesh, place });
+    this.entries.set(key, { cx, cy, cz, mesh, ...(fluid ? { fluid } : {}), place });
   }
 
   private dispose(key: string, e: Entry): void {
     if (e.mesh) {
       this.scene.remove(e.mesh);
       e.mesh.geometry.dispose();
+    }
+    if (e.fluid) {
+      this.scene.remove(e.fluid);
+      e.fluid.geometry.dispose();
     }
     this.entries.delete(key);
   }

@@ -18,6 +18,7 @@ import { Hud } from "./ui/hud";
 import { InventoryScreen } from "./ui/inventoryScreen";
 import { PerfOverlay } from "./ui/perf";
 import { startPerfReport } from "./ui/perfReport";
+import { FLUID_LEVELS } from "./world/blocks";
 import { FluidSim, type Viewer } from "./world/fluids";
 import type { World } from "./world/world";
 
@@ -54,6 +55,17 @@ export interface RunOptions {
 }
 
 /** Démarre la boucle de jeu : entrées → simulation → réseau/mods → rendu. */
+const FLUID_ALIASES: Record<string, string> = { eau: "base:water", lave: "base:lava" };
+
+/** Donne `count` blocs pleins du fluide (alias français, nom court ou nom complet) ; renvoie son nom ou null. */
+function giveFluid(world: World, game: Game, wanted: string, count: number): string | null {
+  const names = world.registry.fluidNames;
+  const name = FLUID_ALIASES[wanted] ?? names.find((n) => n === wanted || n.split(":")[1] === wanted);
+  if (!name || !world.registry.fluidDef(name)) return null;
+  game.inventory.add(world.registry.fluidBlock(name, FLUID_LEVELS), count);
+  return name;
+}
+
 export function runGame({ world, game, session, seed, active, notices = [], roomCode, cleanup, viewDistance = 7, saver, atlas }: RunOptions): void {
   const view = createRenderer(document.body);
   const chunks = new ChunkRenderer(view.scene, world, { viewDistance, meshBudget: 12, meshBudgetMs: 6, atlas: atlas?.texture });
@@ -61,6 +73,11 @@ export function runGame({ world, game, session, seed, active, notices = [], room
   // Les fluides sont simulés par l'hôte (et en solo) ; un client reçoit les changements.
   const fluids = session.mode === "client" ? null : new FluidSim(world);
   const FLUID_STEP = 0.1;
+  // Teinte de l'écran quand les yeux sont dans un fluide.
+  const tint = document.createElement("div");
+  tint.style.cssText = "position:fixed;inset:0;pointer-events:none;display:none;z-index:5";
+  document.body.appendChild(tint);
+  let tintFluid: string | null = null;
   let fluidClock = 0;
   const input = new Input(view.renderer.domElement);
   const report = import.meta.env.DEV ? startPerfReport() : undefined;
@@ -170,7 +187,7 @@ export function runGame({ world, game, session, seed, active, notices = [], room
   const say = session.say?.bind(session);
   if (say) {
     session.onChatRequest = (player, text) => {
-      if (handleBuiltinCommand(player, text, session, say, { profile: world.profile, teleport: (id, x, z, yaw) => (id === session.localId ? game.teleport(x, z, yaw) : session.teleportRemote?.(id, x, z, yaw)) })) return;
+      if (handleBuiltinCommand(player, text, session, say, { profile: world.profile, giveFluid: (n, count) => giveFluid(world, game, n, count), teleport: (id, x, z, yaw) => (id === session.localId ? game.teleport(x, z, yaw) : session.teleportRemote?.(id, x, z, yaw)) })) return;
       void runtime.handleChat(player, text, say);
     };
   }
@@ -256,6 +273,15 @@ export function runGame({ world, game, session, seed, active, notices = [], room
 
     const p = game.player;
     const [ex, ey, ez] = p.eye();
+    const eyeFluid = world.registry.get(world.getBlock(Math.floor(ex), Math.floor(ey), Math.floor(ez))).fluid?.fluid ?? null;
+    if (eyeFluid !== tintFluid) {
+      tintFluid = eyeFluid;
+      const fd = eyeFluid ? world.registry.fluidDef(eyeFluid) : undefined;
+      if (fd) {
+        tint.style.background = `rgba(${(fd.color >> 16) & 255},${(fd.color >> 8) & 255},${fd.color & 255},${fd.hot ? 0.8 : 0.4})`;
+        tint.style.display = "block";
+      } else tint.style.display = "none";
+    }
     view.camera.position.set(ex, ey, ez);
     const [ux, uy, uz] = p.up();
     const [lx, ly, lz] = p.lookDir();
@@ -303,6 +329,6 @@ export function runGame({ world, game, session, seed, active, notices = [], room
 
   // Hook de debug (dev uniquement) : pilotage depuis les tests navigateur.
   if (import.meta.env.DEV || import.meta.env.VITE_SIM === "true") {
-    (window as unknown as { __agaf: unknown }).__agaf = { world, chunks, game, session, seed, active, chat, roomCode, saver, inventory };
+    (window as unknown as { __agaf: unknown }).__agaf = { world, chunks, game, session, seed, active, chat, roomCode, saver, inventory, fluids };
   }
 }

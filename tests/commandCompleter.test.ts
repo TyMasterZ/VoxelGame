@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest";
 import { BUILTIN_COMMANDS, type CommandSpec } from "../src/commands";
 import { CommandCompleter } from "../src/ui/commandCompleter";
 
-const catalog = (): CommandSpec[] => [...BUILTIN_COMMANDS.filter((c) => !c.name.startsWith("tp")), { name: "tp", help: "téléportation (mod)" }];
+const catalog = (): CommandSpec[] => [...BUILTIN_COMMANDS.filter((c) => !c.name.startsWith("tp") && c.name !== "fluide"), { name: "tp", help: "téléportation (mod)" }];
 const make = () => new CommandCompleter(catalog);
 
 describe("complétion : commandes", () => {
