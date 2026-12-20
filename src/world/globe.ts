@@ -1,4 +1,8 @@
 import { CHUNK_SIZE } from "./chunk";
+import { IDENTITY, type ChunkRef, type Link, type Placement, type Topology } from "./topology";
+
+export { IDENTITY };
+export type { ChunkRef, Link, Placement };
 
 /**
  * Globe « plaques collées » : six plaques plates (les faces d'un cube) dont les bords sont recollés. Le sol
@@ -43,40 +47,10 @@ export const FACE_COUNT = 6;
 /** Bords d'une plaque : 0 = +u, 1 = −u, 2 = +v, 3 = −v. */
 export type Side = 0 | 1 | 2 | 3;
 
-/** Liaison entre un repère de plaque et celui de la voisine : canonique = M·repère + T (coordonnées globales). */
-export interface Link {
-  to: number;
-  m00: number;
-  m01: number;
-  m10: number;
-  m11: number;
-  tx: number;
-  tz: number;
-}
-
-/** Placement d'un chunk canonique dans le repère du joueur : repère = M·canonique + T. */
-export interface Placement {
-  id: number;
-  m00: number;
-  m01: number;
-  m10: number;
-  m11: number;
-  tx: number;
-  tz: number;
-}
-
-export const IDENTITY: Placement = { id: 0, m00: 1, m01: 0, m10: 0, m11: 1, tx: 0, tz: 0 };
-
-export interface ChunkRef {
-  cx: number;
-  cz: number;
-  place: Placement;
-}
-
 const originX = (f: number) => (f % 3) * STRIDE + MARGIN;
 const originZ = (f: number) => Math.floor(f / 3) * STRIDE + MARGIN;
 
-export class Globe {
+export class Globe implements Topology {
   /** Côté d'une plaque en blocs. */
   readonly size: number;
   readonly half: number;

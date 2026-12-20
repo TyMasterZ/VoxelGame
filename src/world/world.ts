@@ -1,7 +1,7 @@
 import { AIR, type BlockRegistry } from "./blocks";
 import { blockIndex, CHUNK_SIZE, Chunk, chunkKey, FLAT_HEIGHT } from "./chunk";
 import { UP_Y, type UpIndex } from "./frames";
-import type { Globe } from "./globe";
+import type { Topology } from "./topology";
 import { FLAT_PROFILE, type WorldProfile } from "./profile";
 
 export type ChunkGenerator = (chunk: Chunk) => void;
@@ -44,8 +44,8 @@ export class World {
 
   upAt: (x: number, y: number, z: number, current: UpIndex) => UpIndex = () => UP_Y;
 
-  /** Globe : les coordonnées au-delà du bord d'une plaque sont résolues vers la plaque voisine. Absent : monde plat. */
-  globe: Globe | null = null;
+  /** Globe ou tore : les coordonnées au-delà du bord d'une plaque sont résolues vers la plaque voisine. Absent : monde plat. */
+  topology: Topology | null = null;
   private scratch = { x: 0, z: 0 };
   private cornerBlock = 0;
 
@@ -78,12 +78,12 @@ export class World {
 
   /** Résout (x, z) vers la cellule canonique (globe) ; faux dans un coin du cube, où le monde est une barrière invisible. */
   private resolve(x: number, z: number): boolean {
-    if (!this.globe) {
+    if (!this.topology) {
       this.scratch.x = x;
       this.scratch.z = z;
       return true;
     }
-    return this.globe.canonical(x, z, this.scratch);
+    return this.topology.canonical(x, z, this.scratch);
   }
 
   /** Cellule canonique de (x, z) ; null dans un coin. Les coordonnées envoyées au réseau ou enregistrées sont canoniques. */
@@ -93,7 +93,7 @@ export class World {
 
   getBlock(x: number, y: number, z: number): number {
     if (!this.contains(y)) return AIR;
-    if (this.globe) {
+    if (this.topology) {
       if (!this.resolve(x, z)) return this.cornerBlock || (this.cornerBlock = this.registry.require("base:barrier"));
       x = this.scratch.x;
       z = this.scratch.z;
@@ -105,7 +105,7 @@ export class World {
   /** Modifie un bloc, l'inscrit au journal et marque les chunks à remailler. */
   setBlock(x: number, y: number, z: number, id: number): boolean {
     if (!this.contains(y)) return false;
-    if (this.globe) {
+    if (this.topology) {
       if (!this.resolve(x, z)) return false;
       x = this.scratch.x;
       z = this.scratch.z;

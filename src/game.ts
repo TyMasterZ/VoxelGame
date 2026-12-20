@@ -59,7 +59,7 @@ export class Game {
    * et regard tournés d'un multiple de 90°) : le sol reste plat, rien ne change à l'écran.
    */
   private recenter(): void {
-    const globe = this.world.globe;
+    const globe = this.world.topology;
     if (!globe) return;
     const p = this.player;
     for (let i = 0; i < 3; i++) {

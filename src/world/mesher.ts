@@ -47,7 +47,7 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
   const baseY = chunk.cy * CHUNK_SIZE;
   const baseZ = chunk.cz * CHUNK_SIZE;
   let faceCount = 0;
-  const globe = world.globe !== null;
+  const globe = world.topology !== null;
 
   const blockAt = (x: number, y: number, z: number): number => {
     if (x >= 0 && x < CHUNK_SIZE && y >= 0 && y < CHUNK_SIZE && z >= 0 && z < CHUNK_SIZE) return chunk.get(x, y, z);

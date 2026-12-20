@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { CHUNK_SIZE, chunkKey } from "../world/chunk";
-import { IDENTITY, type Placement } from "../world/globe";
+import { IDENTITY, type Placement } from "../world/topology";
 import { meshChunk } from "../world/mesher";
 import type { World } from "../world/world";
 
@@ -68,7 +68,7 @@ export class ChunkRenderer {
     const pcy = Math.floor(py / CHUNK_SIZE);
     const pcz = Math.floor(pz / CHUNK_SIZE);
     const vd = this.options.viewDistance;
-    const globe = this.world.globe;
+    const globe = this.world.topology;
     // Un monde borné en hauteur (dalle) charge des colonnes entières ; sans bornes, une sphère autour du joueur.
     const bounded = Number.isFinite(this.world.yMin) && Number.isFinite(this.world.yMax);
     const distance = (dx: number, dy: number, dz: number) => (bounded ? Math.hypot(dx, dz) : Math.hypot(dx, dy, dz));

@@ -183,7 +183,7 @@ function makeWorld(): World {
   const registry = createDefaultRegistry();
   const w = new World(registry, createGlobeGenerator(SEED, registry, globe));
   w.profile = { kind: "globe", faceChunks: 32 };
-  w.globe = globe;
+  w.topology = globe;
   return w;
 }
 const solid = (w: World, x: number, y: number, z: number) => w.registry.get(w.getBlock(x, y, z)).solid;

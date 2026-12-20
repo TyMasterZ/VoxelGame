@@ -1,5 +1,6 @@
 /** Nature du monde : dalle plate infinie (historique) ou globe (six plaques plates collées par leurs bords). */
-export type WorldProfile = { kind: "flat" } | { kind: "globe"; faceChunks: number };
+export type WorldProfile = { kind: "flat" } | { kind: "globe"; faceChunks: number }
+  | { kind: "torus"; faceChunks: number };
 
 /** Plus petit globe : la vue (12 chunks au plus) doit rester bien en deçà de la moitié d'une plaque. */
 export const MIN_FACE_CHUNKS = 32;
@@ -14,6 +15,6 @@ export function parseProfile(raw: unknown): WorldProfile | null {
   const r = raw as Record<string, unknown>;
   if (r.kind === "flat") return FLAT_PROFILE;
   const n = r.faceChunks;
-  if (r.kind === "globe" && typeof n === "number" && Number.isInteger(n) && n >= MIN_FACE_CHUNKS && n <= MAX_FACE_CHUNKS) return { kind: "globe", faceChunks: n };
+  if ((r.kind === "globe" || r.kind === "torus") && typeof n === "number" && Number.isInteger(n) && n >= MIN_FACE_CHUNKS && n <= MAX_FACE_CHUNKS) return { kind: r.kind, faceChunks: n };
   return null;
 }
