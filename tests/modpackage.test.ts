@@ -71,7 +71,7 @@ describe("parseModPackage", () => {
     const c = ok({ "mod.json": manifest(), "main.js": "b" });
     expect(a.hash).toBe(b.hash);
     expect(a.hash).not.toBe(c.hash);
-    expect(a.hash).toMatch(/^[0-9a-f]{32}$/);
+    expect(a.hash).toMatch(/^[0-9a-f]{64}$/);
     expect(contentHash("")).toBe(contentHash(""));
   });
 });

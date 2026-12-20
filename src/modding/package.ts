@@ -1,3 +1,4 @@
+import { sha256Hex } from "./sha256";
 import {
   API_VERSION,
   type BlockSpec,
@@ -37,23 +38,7 @@ export type ParseResult = { ok: true; pkg: ModPackage } | { ok: false; error: st
 
 /** Empreinte 2×53 bits (cyrb53) d'un texte. */
 export function contentHash(text: string): string {
-  let h1 = 0xdeadbeef;
-  let h2 = 0x41c6ce57;
-  let h3 = 0x9e3779b9;
-  let h4 = 0x7f4a7c15;
-  for (let i = 0; i < text.length; i++) {
-    const c = text.charCodeAt(i);
-    h1 = Math.imul(h1 ^ c, 2654435761);
-    h2 = Math.imul(h2 ^ c, 1597334677);
-    h3 = Math.imul(h3 ^ c, 2246822519);
-    h4 = Math.imul(h4 ^ c, 3266489917);
-  }
-  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
-  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
-  h3 = Math.imul(h3 ^ (h3 >>> 16), 2246822507) ^ Math.imul(h4 ^ (h4 >>> 13), 3266489909);
-  h4 = Math.imul(h4 ^ (h4 >>> 16), 2246822507) ^ Math.imul(h3 ^ (h3 >>> 13), 3266489909);
-  const hex = (n: number) => (n >>> 0).toString(16).padStart(8, "0");
-  return hex(h1) + hex(h2) + hex(h3) + hex(h4);
+  return sha256Hex(text);
 }
 
 /**

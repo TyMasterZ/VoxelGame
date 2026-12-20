@@ -3,7 +3,14 @@ const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 export const CODE_LENGTH = 6;
 export const ROOM_PREFIX = "agaf-";
 
-export function generateCode(random: () => number = Math.random): string {
+/** Octets aléatoires cryptographiques (le code de salle est la seule barrière d'accès à une partie). */
+const secureRandom = (): number => {
+  const b = new Uint32Array(1);
+  crypto.getRandomValues(b);
+  return b[0]! / 2 ** 32;
+};
+
+export function generateCode(random: () => number = secureRandom): string {
   let code = "";
   for (let i = 0; i < CODE_LENGTH; i++) code += ALPHABET[Math.floor(random() * ALPHABET.length)];
   return code;

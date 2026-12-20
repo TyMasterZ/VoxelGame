@@ -43,6 +43,8 @@ export interface WelcomeMsg {
   v: number;
   id: number;
   seed: number;
+  /** Pseudo attribué par l'hôte (peut différer de celui demandé : doublon, nom réservé). */
+  name?: string;
   players: PlayerInfo[];
   edits: BlockEditMsg[];
   /** Mods actifs de l'hôte, dans l'ordre de chargement : le client doit avoir exactement les mêmes. */
@@ -119,7 +121,7 @@ function parseMods(v: unknown): ModRef[] | null {
   if (!Array.isArray(v) || v.length > MAX_MODS) return null;
   const out: ModRef[] = [];
   for (const m of v) {
-    if (!isObj(m) || typeof m.id !== "string" || !MOD_ID_RE.test(m.id) || typeof m.version !== "string" || !VERSION_RE.test(m.version) || typeof m.hash !== "string" || !/^[0-9a-f]{32}$/.test(m.hash)) return null;
+    if (!isObj(m) || typeof m.id !== "string" || !MOD_ID_RE.test(m.id) || typeof m.version !== "string" || !VERSION_RE.test(m.version) || typeof m.hash !== "string" || !/^[0-9a-f]{64}$/.test(m.hash)) return null;
     out.push({ id: m.id, version: m.version, hash: m.hash });
   }
   return out;
@@ -144,7 +146,8 @@ export function parseHostMsg(raw: unknown): HostMsg | null {
       }
       const mods = parseMods(raw.mods ?? []);
       if (!mods) return null;
-      return { t: "welcome", v: raw.v, id: raw.id, seed: raw.seed | 0, players, edits, mods };
+      const name = typeof raw.name === "string" ? sanitizeName(raw.name) : undefined;
+      return { t: "welcome", v: raw.v, id: raw.id, seed: raw.seed | 0, ...(name ? { name } : {}), players, edits, mods };
     }
     case "reject":
       return typeof raw.reason === "string" ? { t: "reject", reason: raw.reason.slice(0, 200) } : null;

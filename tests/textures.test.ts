@@ -138,7 +138,7 @@ describe("textures de mods : validation", () => {
     if (!a.ok || !b.ok || !c.ok) throw new Error("devrait réussir");
     expect(a.pkg.hash).toBe(b.pkg.hash);
     expect(a.pkg.hash).not.toBe(c.pkg.hash);
-    expect(contentHash("x")).toHaveLength(32);
+    expect(contentHash("x")).toHaveLength(64);
   });
 
   test("refuse : pas un PNG, mauvaise taille, base64 invalide, trop lourd", () => {
