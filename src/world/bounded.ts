@@ -8,6 +8,7 @@ import { IDENTITY, type ChunkRef, type Link, type Placement, type Topology } fro
 export class Bounded implements Topology {
   readonly size: number;
   readonly half: number;
+  readonly period = 0;
 
   constructor(readonly faceChunks: number) {
     this.size = faceChunks * CHUNK_SIZE;

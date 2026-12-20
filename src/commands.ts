@@ -7,8 +7,9 @@ type Say = (from: string, text: string) => void;
 
 /** Actions locales (joueur de cette machine) : téléportation dans un monde borné. */
 export interface LocalTools {
-  profile: WorldProfile;
-  teleport(x: number, z: number, yaw: number): void;
+  profile: WorldProfile | null;
+  /** Téléporte le joueur `id` (le joueur local ou, pour l'hôte, un joueur distant). */
+  teleport(id: number, x: number, z: number, yaw: number): void;
 }
 
 /** Description d'une commande pour l'aide et la complétion du chat. */
@@ -53,12 +54,8 @@ export function handleBuiltinCommand(player: { id: number; name: string }, line:
       const names = name === "tpbord" ? EDGE_NAMES : CORNER_NAMES;
       const usage = name === "tpbord" ? "/tpbord <nord|sud|est|ouest>" : "/tpcoin <nord-est|nord-ouest|sud-est|sud-ouest>";
       const dir = (args[0] ?? "").toLowerCase();
-      if (!local || !isHost) {
-        reply("Téléportation indisponible ici (réservée au joueur local).");
-        return true;
-      }
-      if (local.profile.kind === "flat") {
-        reply("Ce monde est infini : il n'a ni bord ni coin. Lancez un monde plat borné ou un tore.");
+      if (!local?.profile) {
+        reply("Téléportation indisponible dans ce monde.");
         return true;
       }
       const target = args.length === 1 && names.includes(dir) ? edgeTarget(local.profile, dir) : null;
@@ -66,7 +63,7 @@ export function handleBuiltinCommand(player: { id: number; name: string }, line:
         reply(`Usage : ${usage}`);
         return true;
       }
-      local.teleport(target.x, target.z, target.yaw);
+      local.teleport(player.id, target.x, target.z, target.yaw);
       reply(`Téléporté : ${dir}.`);
       return true;
     }

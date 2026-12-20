@@ -44,6 +44,8 @@ describe("monde plat borné", () => {
   it("profil sauvegardable", () => {
     expect(parseProfile({ kind: "bounded", faceChunks: 40 })).toEqual({ kind: "bounded", faceChunks: 40 });
     expect(parseProfile({ kind: "globe", faceChunks: 40 })).toBeNull();
+    expect(parseProfile({ kind: "flat" })).toBeNull();
+    expect(parseProfile(undefined)).toBeNull();
   });
 });
 
@@ -61,14 +63,14 @@ describe("téléportation aux bords et aux coins", () => {
     const so = edgeTarget(torus, "sud-ouest")!;
     expect([so.x, so.z]).toEqual([0.5, S - 0.5]);
     expect(edgeTarget(bounded, "haut")).toBeNull();
-    expect(edgeTarget({ kind: "flat" }, "nord")).toBeNull();
+    expect(edgeTarget(null, "nord")).toBeNull();
   });
 
   it("les commandes /tpbord et /tpcoin déplacent le joueur local", () => {
     const { game } = make();
     const session = new SoloSession("X");
     const said: string[] = [];
-    const local = { profile: bounded, teleport: (x: number, z: number, yaw: number) => game.teleport(x, z, yaw) };
+    const local = { profile: bounded as WorldProfile | null, teleport: (_id: number, x: number, z: number, yaw: number) => game.teleport(x, z, yaw) };
     const run = (line: string) => handleBuiltinCommand({ id: session.localId, name: "X" }, line, session, (_f, t) => said.push(t), local);
     expect(run("/tpbord est")).toBe(true);
     expect(game.player.x).toBe(S - 1.5);
@@ -76,7 +78,7 @@ describe("téléportation aux bords et aux coins", () => {
     expect([game.player.x, game.player.z]).toEqual([1.5, S - 1.5]);
     expect(run("/tpbord dessus")).toBe(true);
     expect(said.at(-1)).toMatch(/Usage/);
-    expect(handleBuiltinCommand({ id: session.localId, name: "X" }, "/tpbord nord", session, (_f, t) => said.push(t), { profile: { kind: "flat" }, teleport: () => {} })).toBe(true);
-    expect(said.at(-1)).toMatch(/infini/);
+    expect(handleBuiltinCommand({ id: session.localId, name: "X" }, "/tpbord nord", session, (_f, t) => said.push(t), { profile: null, teleport: () => {} })).toBe(true);
+    expect(said.at(-1)).toMatch(/indisponible/);
   });
 });

@@ -30,7 +30,14 @@ export interface ChunkRef {
   place: Placement;
 }
 
+/** Écart ramené à la copie la plus proche d'un monde de période `period` (0 = pas de périodicité). */
+export function nearest(d: number, period: number): number {
+  return period > 0 ? d - Math.round(d / period) * period : d;
+}
+
 export interface Topology {
+  /** Côté du monde en blocs si ses bords opposés se rejoignent (tore), sinon 0. */
+  readonly period: number;
   /** Cellule canonique d’une cellule du repère du joueur ; faux si elle n’existe pas (hors du monde borné). */
   canonical(x: number, z: number, out: { x: number; z: number }): boolean;
   /** Chunk du repère du joueur → chunk canonique et placement ; null s’il n’y a rien à voir. */

@@ -61,7 +61,7 @@ async function main() {
     docker("exec", container("b"), "ip", "route", "replace", "172.30.0.0/16", "via", "172.30.2.254");
   } catch {}
   let hostCode;
-  let bx, by, bz;
+  let bx, by, bz, tx, tz;
 
   console.log("Simulation AGAF : A (172.30.1.10) héberge, B (172.30.2.10) rejoint, via le routeur");
   try {
@@ -89,7 +89,9 @@ async function main() {
     });
 
     await step("B pose un bloc, A le voit", async () => {
-      bx = 2; bz = 1;
+      // Le monde est borné et le joueur apparaît au centre : on travaille autour du point d'apparition (portée de pose).
+      const sp = await ev("b", "window.__agaf.game.spawn");
+      bx = Math.floor(sp[0]) + 2; bz = Math.floor(sp[2]) + 1;
       by = await ev("b", surface(bx, bz));
       await ev("b", `(() => { const a = window.__agaf; a.world.setBlock(${bx},${by},${bz},1); a.game.onEdit(${bx},${by},${bz},1); return true; })()`);
       await waitFor("bloc posé chez A", "a", `${blockAt(bx, by, bz)} === 1`);
@@ -101,11 +103,13 @@ async function main() {
     });
 
     await step("les positions des joueurs se synchronisent", async () => {
-      await ev("a", `window.__agaf.game.player.setPosition(4.5, ${by + 5}, 3.5)`);
+      const sp = await ev("a", "window.__agaf.game.spawn");
+      tx = Math.floor(sp[0]) + 4.5; tz = Math.floor(sp[2]) + 3.5;
+      await ev("a", `window.__agaf.game.player.setPosition(${tx}, ${by + 5}, ${tz})`);
       await waitFor(
         "B voit A bouger",
         "b",
-        "(() => { const r = [...window.__agaf.session.remotes.values()][0]; return r && Math.abs(r.shown.x - 4.5) < 0.3 && Math.abs(r.shown.z - 3.5) < 0.3; })()",
+        `(() => { const r = [...window.__agaf.session.remotes.values()][0]; return r && Math.abs(r.shown.x - ${tx}) < 0.3 && Math.abs(r.shown.z - ${tz}) < 0.3; })()`,
       );
     });
 

@@ -17,7 +17,7 @@ import { createGenerator } from "./world/worldgen";
 import { Bounded } from "./world/bounded";
 import { Torus } from "./world/torus";
 import { createTorusGenerator, SAFE_FLOOR, SAFE_SIZE, torusSafeCube } from "./world/torusGen";
-import { FLAT_PROFILE, type WorldProfile } from "./world/profile";
+import { DEFAULT_FACE_CHUNKS, parseProfile, type WorldProfile } from "./world/profile";
 
 const MSG_KEY = "agaf.msg";
 const params = new URLSearchParams(location.search);
@@ -25,7 +25,7 @@ const randomSeed = () => (Math.random() * 2 ** 31) | 0;
 const chosenSeed = () => (params.has("seed") ? Number(params.get("seed")) | 0 : randomSeed());
 
 /** Crée le monde : même registre (blocs des mods) et mêmes règles de génération chez tous les joueurs. */
-async function createWorld(seed: number, active: ActiveMods, profile: WorldProfile = FLAT_PROFILE) {
+async function createWorld(seed: number, active: ActiveMods, profile: WorldProfile) {
   const registry = createDefaultRegistry();
   active.registerBlocks(registry);
   const ores = active.oreRules(registry);
@@ -47,8 +47,7 @@ async function createWorld(seed: number, active: ActiveMods, profile: WorldProfi
     const inner = SAFE_SIZE - 2;
     game.rescue = (x, y, z) => x >= c.x0 + 1 && x < c.x0 + 1 + inner && z >= c.z0 + 1 && z < c.z0 + 1 + inner && y >= SAFE_FLOOR + 1 && y < SAFE_FLOOR + 1 + inner;
   } else {
-    world = new World(registry, createGenerator(seed, registry, ores));
-    game = new Game(world);
+    throw new Error("Monde inconnu");
   }
   const atlas = createAtlas(registry, active.textureData());
   const missing = await atlas.ready;
@@ -98,6 +97,7 @@ const saveOk = () => saveReporter.saved();
 async function restore(storage: SaveStorage) {
   const save = await storage.load(); // lève si la sauvegarde est illisible, avec la raison
   if (!save) throw new Error("Aucune sauvegarde à reprendre");
+  if (!save.world) throw new Error("Cette sauvegarde vient de l'ancien monde infini, qui n'existe plus : lancez une nouvelle partie.");
   const active = await manager.prepare();
   const { world, game, atlas } = await createWorld(save.seed, active, save.world);
   const { skipped } = applySave(world, game, save);
@@ -111,11 +111,10 @@ async function restore(storage: SaveStorage) {
 async function start(choice: MenuChoice): Promise<string | null> {
   const name = choice.name || "Joueur";
 
-  if (choice.kind === "solo" || choice.kind === "bounded" || choice.kind === "torus") {
+  if (choice.kind === "solo") {
     const active = await manager.prepare();
     const seed = chosenSeed();
-    const profile: WorldProfile = choice.kind === "bounded" || choice.kind === "torus" ? { kind: choice.kind, faceChunks: choice.faceChunks } : FLAT_PROFILE;
-    const { world, game, atlas } = await createWorld(seed, active, profile);
+    const { world, game, atlas } = await createWorld(seed, active, choice.profile);
     await soloSaves.clear().catch((e) => console.warn("[save] ancienne sauvegarde non effacée", e));
     const session = new SoloSession(name);
     const saver = new AutoSaver(world, game, seed, active.refs, soloSaves, 10, saveError, saveOk, session.clock);
@@ -145,7 +144,7 @@ async function start(choice: MenuChoice): Promise<string | null> {
       throw e;
     }
     const seed = r?.save.seed ?? chosenSeed();
-    const { world, game, atlas } = r ?? (await createWorld(seed, active));
+    const { world, game, atlas } = r ?? (await createWorld(seed, active, (choice as Extract<MenuChoice, { kind: "host" }>).profile));
     if (!r) await hostSaves.clear().catch((e) => console.warn("[save] ancienne sauvegarde non effacée", e));
     const session = new HostSession(game, seed, name, active.refs);
     if (r?.save.time) session.clock.load(r.save.time);
@@ -164,7 +163,8 @@ async function start(choice: MenuChoice): Promise<string | null> {
     const welcome = await request.ready;
     // L'hôte impose ses mods : on charge exactement cette liste ou on refuse avec la raison.
     active = await manager.prepare(welcome.mods);
-    const { world, game, atlas } = await createWorld(welcome.seed, active);
+    if (!welcome.world) throw new Error("L'hôte utilise un monde non pris en charge");
+    const { world, game, atlas } = await createWorld(welcome.seed, active, welcome.world);
     const session = request.attach(game, welcome);
     session.onClosed((reason) => {
       sessionStorage.setItem(MSG_KEY, reason);
@@ -187,8 +187,10 @@ async function autostart(): Promise<boolean> {
   const mode = params.get("autostart");
   if (!mode || import.meta.env.VITE_SIM !== "true") return false;
   const name = params.get("name") ?? "Bot";
+  const kind = params.get("world") === "torus" ? "torus" : "bounded";
+  const profile = parseProfile({ kind, faceChunks: Number(params.get("size") ?? DEFAULT_FACE_CHUNKS) }) ?? { kind: "bounded", faceChunks: DEFAULT_FACE_CHUNKS };
   const choice: MenuChoice =
-    mode === "host" ? { kind: "host", name } : mode === "host-continue" ? { kind: "continue-host", name } : { kind: "join", name, code: params.get("code") ?? "" };
+    mode === "host" ? { kind: "host", name, profile } : mode === "host-continue" ? { kind: "continue-host", name } : { kind: "join", name, code: params.get("code") ?? "" };
   let err: string | null;
   try {
     err = await start(choice);

@@ -2,7 +2,7 @@ import { AIR, type BlockRegistry } from "./blocks";
 import { blockIndex, CHUNK_SIZE, Chunk, chunkKey, FLAT_HEIGHT } from "./chunk";
 import { UP_Y, type UpIndex } from "./frames";
 import type { Topology } from "./topology";
-import { FLAT_PROFILE, type WorldProfile } from "./profile";
+import type { WorldProfile } from "./profile";
 
 export type ChunkGenerator = (chunk: Chunk) => void;
 
@@ -39,8 +39,8 @@ export class World {
    * Orientation du haut (gravité) au point donné, `current` étant l'orientation actuelle (pour l'hystérésis).
    * Monde plat : toujours +Y ; une planète cubique remplace cette fonction.
    */
-  /** Nature du monde (enregistrée dans la sauvegarde et annoncée aux joueurs qui rejoignent). */
-  profile: WorldProfile = FLAT_PROFILE;
+  /** Nature du monde (enregistrée dans la sauvegarde et annoncée aux joueurs qui rejoignent) ; null seulement pour les mondes de test. */
+  profile: WorldProfile | null = null;
 
   upAt: (x: number, y: number, z: number, current: UpIndex) => UpIndex = () => UP_Y;
 

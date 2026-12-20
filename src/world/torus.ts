@@ -11,12 +11,14 @@ const mod = (a: number, n: number) => ((a % n) + n) % n;
 export class Torus implements Topology {
   readonly size: number;
   readonly half: number;
+  readonly period: number;
   /** Indice 1 + (kx+1)·3 + (kz+1) pour une copie décalée de (kx·size, kz·size) ; (0,0) est IDENTITY. */
   private placements: Placement[] = [IDENTITY];
 
   constructor(readonly faceChunks: number) {
     this.size = faceChunks * CHUNK_SIZE;
     this.half = this.size / 2;
+    this.period = this.size;
     for (let kx = -1; kx <= 1; kx++) {
       for (let kz = -1; kz <= 1; kz++) {
         this.placements.push({ id: 1 + (kx + 1) * 3 + (kz + 1), m00: 1, m01: 0, m10: 0, m11: 1, tx: kx * this.size, tz: kz * this.size });

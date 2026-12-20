@@ -22,8 +22,8 @@ const INSET: Record<"bounded" | "torus", number> = { bounded: 1.5, torus: 0.5 };
  * Point d'arrivée au milieu d'un bord ou dans un coin du monde, regard tourné vers ce bord ; null si le monde
  * n'a pas de bords (dalle infinie) ou si la direction est inconnue.
  */
-export function edgeTarget(profile: WorldProfile, direction: string): { x: number; z: number; yaw: number } | null {
-  if (profile.kind === "flat") return null;
+export function edgeTarget(profile: WorldProfile | null, direction: string): { x: number; z: number; yaw: number } | null {
+  if (!profile) return null;
   const d = DIRECTIONS[direction.toLowerCase()];
   if (!d) return null;
   const size = profile.faceChunks * CHUNK_SIZE;
