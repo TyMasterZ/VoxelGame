@@ -364,3 +364,44 @@ describe("écoulement symétrique et surface lisse", () => {
     for (const heights of byKey.values()) expect(heights.size).toBe(1);
   });
 });
+
+describe("canal vers un trou", () => {
+  /** Un canal d'une cellule de large (murs de pierre) de x = 1 à 6, une source en x = 0, un trou de 2 de profondeur en x = 7. */
+  function canal(source: boolean) {
+    const t = make();
+    const air = 0;
+    for (let x = 0; x <= 7; x++) for (const z of [-1, 1]) t.world.setBlock(x, 0, z, t.stone);
+    t.world.setBlock(7, 0, 0, air);
+    for (let d = 1; d <= 2; d++) t.world.setBlock(7, -d, 0, air);
+    for (const z of [-1, 0, 1]) t.world.setBlock(7, -3, z, t.stone);
+    t.world.setBlock(7, -1, -1, t.stone);
+    t.world.setBlock(7, -1, 1, t.stone);
+    t.world.setBlock(7, -2, -1, t.stone);
+    t.world.setBlock(7, -2, 1, t.stone);
+    t.world.setBlock(-1, 0, 0, t.stone);
+    t.world.setBlock(8, -1, 0, t.stone);
+    t.world.setBlock(8, -2, 0, t.stone);
+    t.world.setBlock(8, 0, 0, t.stone);
+    t.world.setBlock(6, -1, 0, t.stone);
+    t.world.setBlock(6, -2, 0, t.stone);
+    t.world.setBlock(0, 0, 0, source ? t.registry.fluidBlock("base:water", "source") : t.registry.fluidBlock("base:water", FLUID_LEVELS));
+    return t;
+  }
+
+  it("avec une source, l'eau tombe en colonne dans le trou et le remplit", () => {
+    const t = canal(true);
+    for (let i = 0; i < 80; i++) t.sim.step();
+    expect(t.level(7, -2, 0)).toBeGreaterThan(0); // le fond reçoit de l'eau
+    for (let i = 0; i < 400; i++) t.sim.step();
+    expect(t.level(7, -2, 0)).toBe(FLUID_LEVELS);
+    expect(t.level(7, -1, 0)).toBe(FLUID_LEVELS);
+  });
+
+  it("sans source, le canal se vide dans le trou et le volume est conservé", () => {
+    const t = canal(false);
+    for (let i = 0; i < 600; i++) t.sim.step();
+    expect(t.volume(-2, 9, -3, 1, -2, 2, "base:water")).toBe(FLUID_LEVELS);
+    expect(t.volume(0, 6, 0, 0, 0, 0, "base:water")).toBe(0);
+    expect(t.volume(7, 7, -2, -1, 0, 0, "base:water")).toBe(FLUID_LEVELS);
+  });
+});

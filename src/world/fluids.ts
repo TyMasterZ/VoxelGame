@@ -36,6 +36,8 @@ export interface FluidChange {
   id: number;
 }
 
+/** Distance maximale (en cases) à laquelle une cellule bloquée cherche un trou. */
+const DROP_RADIUS = 8;
 const HORIZONTAL: readonly (readonly [number, number])[] = [
   [0, -1],
   [1, 0],
@@ -233,19 +235,39 @@ export class FluidSim {
       const def = this.world.registry.fluidDef(here.fluid)!;
       if (this.accepts(this.read(x, y - 1, z), here.fluid)) continue; // il va tomber : pas d'étalement
       const options: { tx: number; tz: number; diff: number }[] = [];
+      const drops: { tx: number; tz: number; diff: number }[] = [];
       for (const [dx, dz] of HORIZONTAL) {
         const side = this.read(x + dx, y, z + dz);
         if (!this.accepts(side, here.fluid)) continue;
         const diff = here.amount - side.amount;
+        // Un vide au bord d'un trou : tout ce qui arrive là tombe aussitôt, donc le fluide s'y déverse même sans écart de niveau.
+        if (side.kind === "empty" && this.accepts(this.read(x + dx, y - 1, z + dz), here.fluid)) {
+          const c = this.world.canon(x + dx, z + dz)!;
+          drops.push({ tx: c.x, tz: c.z, diff });
+          continue;
+        }
         if (diff >= 2) {
           const c = this.world.canon(x + dx, z + dz)!;
           options.push({ tx: c.x, tz: c.z, diff });
         }
       }
-      if (options.length === 0) continue;
+      if (options.length === 0 && drops.length === 0) {
+        // Pente bloquée (film de 1/16 qui n'avance plus) : s'il existe un trou à proximité, la cellule s'y dirige.
+        const dir = here.source ? null : this.towardDrop(x, y, z, here.fluid);
+        if (dir) drops.push(dir);
+        else continue;
+      }
       // L'étalement va deux fois moins vite que la chute (et la viscosité le ralentit encore).
       if (this.tickCount % (def.viscosity * 2) !== 0) {
         this.active.add(key);
+        continue;
+      }
+      if (drops.length > 0) {
+        // Priorité à la chute : une cellule se vide vers le trou (une source en envoie sans compter), les autres voisins attendent.
+        const per = here.source ? FLUID_LEVELS / 2 : Math.max(1, Math.floor(here.amount / drops.length));
+        drops.forEach((o, j) => {
+          if (here.source || j < here.amount) transfers.push({ from: key, to: keyOf(o.tx, y, o.tz), fx: x, fz: z, tx: o.tx, tz: o.tz, y, flow: per });
+        });
         continue;
       }
       const flows = options.map((o) => Math.max(1, Math.floor(o.diff / (options.length + 1))));
@@ -300,6 +322,35 @@ export class FluidSim {
       }
     }
     for (const st of states.values()) if (st.dirty) this.write(st.x, st.y, st.z, st.fluid, st.kind === "fluid" ? st.amount : 0);
+  }
+
+  /** Premier pas (case voisine) du plus court chemin horizontal vers une case qui surplombe un vide (rayon limité), ou null. */
+  private towardDrop(x: number, y: number, z: number, fluid: string): { tx: number; tz: number; diff: number } | null {
+    const start = this.world.canon(x, z)!;
+    const seen = new Set<number>([keyOf(start.x, y, start.z)]);
+    let frontier: { x: number; z: number; first: { tx: number; tz: number } | null }[] = [{ x: start.x, z: start.z, first: null }];
+    for (let depth = 0; depth < DROP_RADIUS && frontier.length > 0; depth++) {
+      const next: typeof frontier = [];
+      for (const node of frontier) {
+        for (const [dx, dz] of HORIZONTAL) {
+          const c = this.world.canon(node.x + dx, node.z + dz);
+          if (!c) continue;
+          const k = keyOf(c.x, y, c.z);
+          if (seen.has(k)) continue;
+          seen.add(k);
+          const cell = this.read(c.x, y, c.z);
+          if (!(cell.kind === "empty" || (cell.kind === "fluid" && cell.fluid === fluid))) continue;
+          const first = node.first ?? { tx: c.x, tz: c.z };
+          if (this.accepts(this.read(c.x, y - 1, c.z), fluid)) {
+            const step = this.read(first.tx, y, first.tz);
+            return this.accepts(step, fluid) ? { ...first, diff: 0 } : null;
+          }
+          next.push({ x: c.x, z: c.z, first });
+        }
+      }
+      frontier = next;
+    }
+    return null;
   }
 
   /** Lave au contact de l'eau : la cellule de lave devient de l'obsidienne, l'eau voisine perd un niveau. */
