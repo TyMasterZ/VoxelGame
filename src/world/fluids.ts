@@ -137,8 +137,10 @@ export class FluidSim {
   /**
    * Un pas : traite au plus `maxCells` cellules actives (les plus basses d'abord) ; renvoie le nombre traité.
    * Avec `viewers`, seules les cellules proches d'un joueur avancent ; les autres dorment jusqu'à son approche.
+   * Chaque pas a deux phases : chute verticale (cellule par cellule, de bas en haut), puis étalement horizontal
+   * calculé sur un instantané pour que tous les voisins reçoivent en même temps (pas de direction privilégiée).
    */
-  step(maxCells = 4096, viewers?: readonly Viewer[]): number {
+  step(maxCells = 2048, viewers?: readonly Viewer[]): number {
     this.tickCount++;
     let keys = [...this.active];
     if (viewers) {
@@ -157,8 +159,9 @@ export class FluidSim {
     try {
       for (const key of batch) {
         const [x, y, z] = decode(key);
-        this.flow(x, y, z, key);
+        this.fall(x, y, z, key);
       }
+      this.spread(batch);
     } finally {
       this.applying = false;
     }
@@ -186,12 +189,13 @@ export class FluidSim {
     }
   }
 
-  /** Vrai si la cellule peut recevoir ce fluide (vide, ou même fluide pas encore plein). */
+  /** Vrai si la cellule peut recevoir ce fluide (vide, ou même fluide pas encore plein ; jamais une source). */
   private accepts(cell: Cell, fluid: string): boolean {
-    return cell.kind === "empty" || (cell.kind === "fluid" && cell.fluid === fluid && cell.amount < FLUID_LEVELS);
+    return cell.kind === "empty" || (cell.kind === "fluid" && cell.fluid === fluid && !cell.source && cell.amount < FLUID_LEVELS);
   }
 
-  private flow(x: number, y: number, z: number, key: number): void {
+  /** Phase verticale : réaction lave/eau, puis chute dans la cellule du dessous. */
+  private fall(x: number, y: number, z: number, key: number): void {
     const here = this.read(x, y, z);
     if (here.kind !== "fluid") return;
     const fluid = here.fluid;
@@ -201,28 +205,101 @@ export class FluidSim {
       return;
     }
     if (this.react(x, y, z, here, def.hot)) return;
-
-    // Une source n'est jamais décrémentée : ce qui en sort est créé.
-    const infinite = here.source;
-    let amount = here.amount;
     const below = this.read(x, y - 1, z);
-    if (this.accepts(below, fluid)) {
-      const moved = Math.min(amount, FLUID_LEVELS - below.amount);
-      this.write(x, y - 1, z, fluid, below.amount + moved);
-      if (!infinite) amount -= moved;
+    if (!this.accepts(below, fluid)) return;
+    const moved = Math.min(here.amount, FLUID_LEVELS - below.amount);
+    this.write(x, y - 1, z, fluid, below.amount + moved);
+    // Une source n'est jamais décrémentée : ce qui en sort est créé.
+    if (!here.source) this.write(x, y, z, fluid, here.amount - moved);
+  }
+
+  /** Phase horizontale : flux simultanés vers les 4 voisins (instantané), appliqués dans un ordre fixe avec bornage. */
+  private spread(batch: readonly number[]): void {
+    interface Transfer {
+      from: number;
+      to: number;
+      fx: number;
+      fz: number;
+      tx: number;
+      tz: number;
+      y: number;
+      flow: number;
     }
-    if (amount > 0) {
+    const transfers: Transfer[] = [];
+    for (const key of batch) {
+      const [x, y, z] = decode(key);
+      const here = this.read(x, y, z);
+      if (here.kind !== "fluid") continue;
+      const def = this.world.registry.fluidDef(here.fluid)!;
+      if (this.accepts(this.read(x, y - 1, z), here.fluid)) continue; // il va tomber : pas d'étalement
+      const options: { tx: number; tz: number; diff: number }[] = [];
       for (const [dx, dz] of HORIZONTAL) {
-        if (amount < 2) break;
         const side = this.read(x + dx, y, z + dz);
-        if (!this.accepts(side, fluid)) continue;
-        const moved = Math.floor((amount - side.amount) / 2);
-        if (moved < 1) continue;
-        this.write(x + dx, y, z + dz, fluid, side.amount + moved);
-        if (!infinite) amount -= moved;
+        if (!this.accepts(side, here.fluid)) continue;
+        const diff = here.amount - side.amount;
+        if (diff >= 2) {
+          const c = this.world.canon(x + dx, z + dz)!;
+          options.push({ tx: c.x, tz: c.z, diff });
+        }
+      }
+      if (options.length === 0) continue;
+      // L'étalement va deux fois moins vite que la chute (et la viscosité le ralentit encore).
+      if (this.tickCount % (def.viscosity * 2) !== 0) {
+        this.active.add(key);
+        continue;
+      }
+      const flows = options.map((o) => Math.max(1, Math.floor(o.diff / (options.length + 1))));
+      const total = flows.reduce((a, b) => a + b, 0);
+      const alloc = flows.slice();
+      if (!here.source && total > here.amount) {
+        // Plus de demande que de fluide : partage proportionnel (symétrique), le reliquat reste sur place.
+        for (let k = 0; k < alloc.length; k++) alloc[k] = Math.floor((here.amount * flows[k]!) / total);
+      }
+      options.forEach((o, j) => {
+        if (alloc[j]! > 0) transfers.push({ from: key, to: keyOf(o.tx, y, o.tz), fx: x, fz: z, tx: o.tx, tz: o.tz, y, flow: alloc[j]! });
+      });
+    }
+    if (transfers.length === 0) return;
+    transfers.sort((a, b) => a.to - b.to || a.from - b.from);
+
+    // Application sur des états en cache : chaque cellule n'est écrite qu'une fois, la conservation est exacte.
+    interface State extends Cell {
+      x: number;
+      y: number;
+      z: number;
+      dirty: boolean;
+      /** Quantité de départ de ce pas et ce qui en est déjà sorti : le don se calcule sur l'instantané, pas sur l'état en cours. */
+      snap: number;
+      given: number;
+    }
+    const states = new Map<number, State>();
+    const stateOf = (x: number, y: number, z: number): State => {
+      const k = keyOf(x, y, z);
+      let st = states.get(k);
+      if (!st) states.set(k, (st = { ...(() => { const c = this.read(x, y, z); return { ...c, snap: c.amount, given: 0 }; })(), x, y, z, dirty: false }));
+      return st;
+    };
+    for (const t of transfers) {
+      const src = stateOf(t.fx, t.y, t.fz);
+      const dst = stateOf(t.tx, t.y, t.tz);
+      if (src.kind !== "fluid" || !this.accepts(dst, src.fluid)) continue;
+      const room = FLUID_LEVELS - (dst.kind === "empty" ? 0 : dst.amount);
+      const moved = Math.min(t.flow, src.source ? Infinity : src.snap - src.given, room);
+      if (moved <= 0) continue;
+      if (dst.kind === "empty") {
+        dst.kind = "fluid";
+        dst.fluid = src.fluid;
+        dst.amount = moved;
+      } else dst.amount += moved;
+      dst.dirty = true;
+      if (!src.source) {
+        src.amount -= moved;
+        src.given += moved;
+        if (src.amount <= 0) src.kind = "empty";
+        src.dirty = true;
       }
     }
-    if (!infinite && amount !== here.amount) this.write(x, y, z, fluid, amount);
+    for (const st of states.values()) if (st.dirty) this.write(st.x, st.y, st.z, st.fluid, st.kind === "fluid" ? st.amount : 0);
   }
 
   /** Lave au contact de l'eau : la cellule de lave devient de l'obsidienne, l'eau voisine perd un niveau. */

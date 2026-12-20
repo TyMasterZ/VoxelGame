@@ -41,7 +41,7 @@ function make(topology?: Bounded | Torus) {
 }
 
 describe("registre des fluides", () => {
-  it("8 blocs niveau par fluide, non solides, identifiés par leur nom", () => {
+  it("16 blocs niveau par fluide, non solides, identifiés par leur nom", () => {
     const r = createDefaultRegistry();
     for (let l = 1; l <= FLUID_LEVELS; l++) {
       const id = r.fluidBlock("base:water", l);
@@ -50,7 +50,7 @@ describe("registre des fluides", () => {
       expect(r.get(id).fluid).toEqual({ fluid: "base:water", level: l });
     }
     expect(r.fluidNames).toEqual(["base:water", "base:lava"]);
-    expect(() => r.fluidBlock("base:water", 9)).toThrow();
+    expect(() => r.fluidBlock("base:water", FLUID_LEVELS + 1)).toThrow();
     expect(() => r.registerFluid({ name: "base:water", color: 0, alpha: 1, viscosity: 1, hot: false })).toThrow();
   });
 });
@@ -128,7 +128,7 @@ describe("simulation de fluides", () => {
     t.sim.step();
     expect(t.level(0, 0, 0)).toBeGreaterThan(0);
     expect(t.level(20, 0, 0)).toBe(0);
-    for (let i = 0; i < 6; i++) t.sim.step();
+    for (let i = 0; i < 12; i++) t.sim.step();
     expect(t.level(20, 0, 0)).toBeGreaterThan(0);
   });
 
@@ -170,7 +170,7 @@ describe("portée autour des joueurs", () => {
 
   it("le fluide du journal d'un chunk modifié est réveillé quand un joueur s'en approche", () => {
     const t = make();
-    t.world.restoreChunkEdits(40, 0, 0, [[0, t.registry.fluidBlock("base:water", 8)]]); // (640, 0, 0), en l'air
+    t.world.restoreChunkEdits(40, 0, 0, [[0, t.registry.fluidBlock("base:water", FLUID_LEVELS)]]); // (640, 0, 0), en l'air
     expect(t.sim.activeCount).toBe(0);
     for (let i = 0; i < 40; i++) t.sim.step(4096, [[0, 1, 0]]);
     expect(t.level(640, 0, 0)).toBe(FLUID_LEVELS); // trop loin : reste figé
@@ -188,7 +188,8 @@ describe("rendu, nage et lave", () => {
     expect(one.faceCount).toBe(0);
     expect(one.fluid?.faceCount).toBe(5 + 0); // 4 côtés + dessus ; le dessous touche la pierre du chunk du dessous
     const tops = one.fluid!.positions.filter((_, i) => i % 3 === 1);
-    expect(Math.max(...tops)).toBeCloseTo(0.5);
+    // Surface lisse : les coins touchent l'air (4/16 de niveau, réparti sur 4 cellules : 0,0625).
+    expect(Math.max(...tops)).toBeCloseTo(0.0625);
     t.put("base:water", 2, 1, 2, 8);
     const two = meshChunk(t.world, t.world.getChunk(0, 0, 0));
     expect(two.fluid!.faceCount).toBeLessThan(10); // pas de face entre les deux cellules
@@ -311,5 +312,55 @@ describe("sources naturelles", () => {
     t.run();
     expect(t.registry.get(t.world.getBlock(0, 0, 0)).name).toBe("base:obsidian");
     expect(t.registry.get(t.world.getBlock(1, 0, 0)).fluid?.source).toBe(true);
+  });
+});
+
+describe("écoulement symétrique et surface lisse", () => {
+  it("un versement ponctuel sur sol plat donne une figure symétrique (miroir et rotation)", () => {
+    const t = make();
+    t.put("base:water", 0, 1, 0, FLUID_LEVELS);
+    t.put("base:water", 0, 2, 0, FLUID_LEVELS);
+    t.put("base:water", 0, 3, 0, FLUID_LEVELS);
+    for (let i = 0; i < 200; i++) t.sim.step();
+    for (let dx = -8; dx <= 8; dx++) {
+      for (let dz = -8; dz <= 8; dz++) {
+        const a = t.level(dx, 0, dz);
+        expect(t.level(-dx, 0, dz)).toBe(a);
+        expect(t.level(dx, 0, -dz)).toBe(a);
+        expect(t.level(dz, 0, dx)).toBe(a);
+      }
+    }
+    expect(t.volume(-12, 12, 0, 6, -12, 12, "base:water")).toBe(3 * FLUID_LEVELS);
+  });
+
+  it("l'écoulement se stabilise avec des pentes douces (écart d'au plus 1 niveau entre voisins)", () => {
+    const t = make();
+    for (let y = 1; y <= 3; y++) t.put("base:water", 0, y, 0, FLUID_LEVELS);
+    for (let i = 0; i < 400; i++) t.sim.step();
+    for (let x = -10; x <= 10; x++) {
+      for (let z = -10; z <= 10; z++) {
+        const a = t.level(x, 0, z);
+        const b = t.level(x + 1, 0, z);
+        if (a > 0 && b > 0) expect(Math.abs(a - b)).toBeLessThanOrEqual(1);
+      }
+    }
+  });
+
+  it("les surfaces sont continues : un coin partagé a la même hauteur pour toutes les cellules voisines", () => {
+    const t = make();
+    t.put("base:water", 2, 0, 2, 12);
+    t.put("base:water", 3, 0, 2, 6);
+    const data = meshChunk(t.world, t.world.getChunk(0, 0, 0));
+    const f = data.fluid!;
+    const byKey = new Map<number, Set<string>>();
+    for (let i = 0; i < f.tops.length; i++) {
+      const k = f.tops[i]!;
+      if (k < 0) continue;
+      let set = byKey.get(k);
+      if (!set) byKey.set(k, (set = new Set()));
+      set.add(f.positions[i * 3 + 1]!.toFixed(4));
+    }
+    expect(byKey.size).toBeGreaterThan(0);
+    for (const heights of byKey.values()) expect(heights.size).toBe(1);
   });
 });

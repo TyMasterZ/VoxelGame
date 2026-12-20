@@ -72,7 +72,7 @@ export function runGame({ world, game, session, seed, active, notices = [], room
   const avatars = new Avatars(view.scene);
   // Les fluides sont simulés par l'hôte (et en solo) ; un client reçoit les changements.
   const fluids = session.mode === "client" ? null : new FluidSim(world);
-  const FLUID_STEP = 0.1;
+  const FLUID_STEP = 0.05; // 20 pas par seconde
   // Teinte de l'écran quand les yeux sont dans un fluide.
   const tint = document.createElement("div");
   tint.style.cssText = "position:fixed;inset:0;pointer-events:none;display:none;z-index:5";
@@ -255,16 +255,16 @@ export function runGame({ world, game, session, seed, active, notices = [], room
     session.tick(dt);
     if (fluids) {
       fluidClock += dt;
-      for (let n = 0; fluidClock >= FLUID_STEP && n < 3; n++) {
+      for (let n = 0; fluidClock >= FLUID_STEP && n < 6; n++) {
         fluidClock -= FLUID_STEP;
         const p0 = game.player;
         const viewers: Viewer[] = [[p0.x, p0.y, p0.z]];
         for (const r of session.remotes.values()) viewers.push([r.target.x, r.target.y, r.target.z]);
-        fluids.step(4096, viewers);
+        fluids.step(2048, viewers);
         const changes = fluids.drainChanges();
         if (changes.length > 0) session.sendBlocks?.(changes);
       }
-      if (fluidClock > FLUID_STEP * 3) fluidClock = 0; // trop de retard : on ne rattrape pas
+      if (fluidClock > FLUID_STEP * 6) fluidClock = 0; // trop de retard : on ne rattrape pas
     }
     view.setTimeOfDay(session.clock.phase);
     saver?.tick(dt);

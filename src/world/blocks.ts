@@ -30,8 +30,8 @@ export interface BlockDef {
   fluid?: { fluid: string; level: number; /** Source naturelle (générée par le monde) : cellule pleine inépuisable. */ source?: boolean };
 }
 
-/** Nombre de niveaux d'un fluide dans une cellule (8 = cellule pleine). */
-export const FLUID_LEVELS = 8;
+/** Nombre de niveaux d'un fluide dans une cellule (16 = cellule pleine) : plus fin, des pentes plus douces. */
+export const FLUID_LEVELS = 16;
 
 /** Propriétés d'un fluide ; ses blocs niveau `<nom>_1` … `<nom>_N` et son bloc source `<nom>_source` sont enregistrés avec lui. */
 export interface FluidDef {
@@ -178,6 +178,6 @@ export function createDefaultRegistry(): BlockRegistry {
   plain("base:obsidian", 0x1b1030);
   r.register({ name: "base:barrier", solid: true, transparent: true, top: 0, side: 0, bottom: 0, unbreakable: true, barrier: true });
   r.registerFluid({ name: "base:water", color: 0x3a6fd8, alpha: 0.6, viscosity: 1, hot: false });
-  r.registerFluid({ name: "base:lava", color: 0xe8590c, alpha: 1, viscosity: 4, hot: true });
+  r.registerFluid({ name: "base:lava", color: 0xe8590c, alpha: 1, viscosity: 8, hot: true });
   return r;
 }

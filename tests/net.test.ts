@@ -8,7 +8,7 @@ import { RemotePlayer } from "../src/net/remotePlayers";
 import { AutoSaver, MemorySaveStorage, applySave, loadEditsInto } from "../src/save/save";
 import { CODE_LENGTH, generateCode, normalizeCode, peerIdFor } from "../src/net/roomCode";
 import { type Connection, memoryPair } from "../src/net/transport";
-import { AIR, createDefaultRegistry } from "../src/world/blocks";
+import { AIR, FLUID_LEVELS, createDefaultRegistry } from "../src/world/blocks";
 import { World } from "../src/world/world";
 import { createGenerator } from "../src/world/worldgen";
 
@@ -558,7 +558,7 @@ describe("fluides : hôte et client", () => {
     const c = await join(h, "Zoé");
     const sim = new FluidSim(h.world);
     const y = groundY(h.world) + 4;
-    const water = h.registry.fluidBlock("base:water", 8);
+    const water = h.registry.fluidBlock("base:water", FLUID_LEVELS);
     h.world.setBlock(0, y, 0, water);
     h.session.onLocalEdit(0, y, 0, water);
     for (let i = 0; i < 300 && sim.activeCount > 0; i++) {

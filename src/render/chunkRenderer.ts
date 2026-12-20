@@ -23,6 +23,8 @@ interface Entry {
   mesh: THREE.Mesh | null;
   /** Surface des fluides du chunk (translucide), s'il en contient. */
   fluid?: THREE.Mesh;
+  /** Hauteur de chaque coin de surface au dernier maillage (clé du mesher → y local), pour animer le changement. */
+  tops?: Map<number, number>;
   /** Placement actuel dans le repère du joueur (tore : change quand le joueur s'approche d'un bord). */
   place: Placement;
 }
@@ -41,6 +43,7 @@ export class ChunkRenderer {
   private material: THREE.MeshLambertMaterial;
   private fluidMaterial: THREE.MeshLambertMaterial;
   private remesh = new Set<string>();
+  private fluidUniforms = { uTime: { value: 0 } };
 
   constructor(
     private scene: THREE.Scene,
@@ -49,6 +52,22 @@ export class ChunkRenderer {
   ) {
     this.material = new THREE.MeshLambertMaterial({ vertexColors: true, map: options.atlas ?? null });
     this.fluidMaterial = new THREE.MeshLambertMaterial({ vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide });
+    // Les sommets de surface glissent de leur ancienne hauteur à la nouvelle (~0,12 s) et ondulent très légèrement.
+    this.fluidMaterial.onBeforeCompile = (shader) => {
+      shader.uniforms.uTime = this.fluidUniforms.uTime;
+      shader.vertexShader = shader.vertexShader
+        .replace("#include <common>", "#include <common>\nattribute float aPrev;\nattribute float aBirth;\nattribute float aTop;\nuniform float uTime;")
+        .replace(
+          "#include <begin_vertex>",
+          `#include <begin_vertex>
+          if (aTop > 0.5) {
+            float k = clamp((uTime - aBirth) / 0.12, 0.0, 1.0);
+            transformed.y = mix(aPrev, transformed.y, k * k * (3.0 - 2.0 * k));
+            vec4 wp = modelMatrix * vec4(transformed, 1.0);
+            transformed.y += 0.02 * (sin(wp.x * 1.7 + uTime * 1.3) + sin(wp.z * 2.1 - uTime * 1.7 + wp.x * 0.6));
+          }`,
+        );
+    };
   }
 
   /** Nombre de chunks qui ont un maillage affiché. */
@@ -68,6 +87,7 @@ export class ChunkRenderer {
 
   /** À appeler à chaque frame avec la position du point de vue (coordonnées du repère du joueur). */
   update(px: number, py: number, pz: number): void {
+    this.fluidUniforms.uTime.value = performance.now() / 1000;
     const pcx = Math.floor(px / CHUNK_SIZE);
     const pcy = Math.floor(py / CHUNK_SIZE);
     const pcz = Math.floor(pz / CHUNK_SIZE);
@@ -151,13 +171,38 @@ export class ChunkRenderer {
   private build({ cx, cy, cz, key, place }: Wanted): void {
     const data = meshChunk(this.world, this.world.getChunk(cx, cy, cz));
     const old = this.entries.get(key);
+    const previous = old?.tops;
     if (old) this.dispose(key, old);
     let fluid: THREE.Mesh | undefined;
+    let tops: Map<number, number> | undefined;
     if (data.fluid) {
+      const n = data.fluid.tops.length;
+      const aPrev = new Float32Array(n);
+      const aBirth = new Float32Array(n);
+      const aTop = new Float32Array(n);
+      const now = performance.now() / 1000;
+      tops = new Map();
+      for (let i = 0; i < n; i++) {
+        const k = data.fluid.tops[i]!;
+        const y = data.fluid.positions[i * 3 + 1]!;
+        if (k < 0) {
+          aPrev[i] = y;
+          continue;
+        }
+        aTop[i] = 1;
+        tops.set(k, y);
+        // Premier maillage du chunk : pas d'animation ; sinon un coin nouveau monte depuis le fond de sa couche.
+        const before = previous ? (previous.get(k) ?? Math.floor(k / (17 * 17))) : y;
+        aPrev[i] = before;
+        aBirth[i] = before === y ? 0 : now;
+      }
       const fg = new THREE.BufferGeometry();
       fg.setAttribute("position", new THREE.BufferAttribute(data.fluid.positions, 3));
       fg.setAttribute("normal", new THREE.BufferAttribute(data.fluid.normals, 3));
       fg.setAttribute("color", new THREE.BufferAttribute(data.fluid.colors, 4));
+      fg.setAttribute("aPrev", new THREE.BufferAttribute(aPrev, 1));
+      fg.setAttribute("aBirth", new THREE.BufferAttribute(aBirth, 1));
+      fg.setAttribute("aTop", new THREE.BufferAttribute(aTop, 1));
       fg.setIndex(new THREE.BufferAttribute(data.fluid.indices, 1));
       fg.computeBoundingSphere();
       fluid = new THREE.Mesh(fg, this.fluidMaterial);
@@ -167,7 +212,7 @@ export class ChunkRenderer {
       this.scene.add(fluid);
     }
     if (data.faceCount === 0) {
-      this.entries.set(key, { cx, cy, cz, mesh: null, ...(fluid ? { fluid } : {}), place });
+      this.entries.set(key, { cx, cy, cz, mesh: null, ...(fluid ? { fluid } : {}), ...(tops ? { tops } : {}), place });
       return;
     }
 
@@ -183,7 +228,7 @@ export class ChunkRenderer {
     mesh.matrixAutoUpdate = false;
     this.place(mesh, cx, cy, cz, place);
     this.scene.add(mesh);
-    this.entries.set(key, { cx, cy, cz, mesh, ...(fluid ? { fluid } : {}), place });
+    this.entries.set(key, { cx, cy, cz, mesh, ...(fluid ? { fluid } : {}), ...(tops ? { tops } : {}), place });
   }
 
   private dispose(key: string, e: Entry): void {

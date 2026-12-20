@@ -11,7 +11,7 @@ export interface MeshData {
   indices: Uint32Array;
   faceCount: number;
   /** Surfaces des fluides (couleurs RGBA, maillage translucide à part) ; absent si le chunk n'en contient pas. */
-  fluid?: { positions: Float32Array; normals: Float32Array; colors: Float32Array; indices: Uint32Array; faceCount: number };
+  fluid?: { positions: Float32Array; normals: Float32Array; colors: Float32Array; indices: Uint32Array; faceCount: number; /** Par sommet : clé du coin de surface (stable d'un maillage à l'autre, pour animer les hauteurs) ou -1 si le sommet n'est pas en surface. */ tops: Float32Array };
 }
 
 interface Face {
@@ -50,6 +50,7 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
   const fNormals: number[] = [];
   const fColors: number[] = [];
   const fIndices: number[] = [];
+  const fTops: number[] = [];
   let fluidFaces = 0;
   const baseX = chunk.cx * CHUNK_SIZE;
   const baseY = chunk.cy * CHUNK_SIZE;
@@ -61,6 +62,27 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
     return world.getBlock(baseX + x, baseY + y, baseZ + z);
   };
 
+  /**
+   * Hauteur de la surface d'un fluide au coin (x, z) de la couche y : moyenne des cellules qui touchent ce coin
+   * (vide = 0, solide ignoré) ; 1 si du même fluide se trouve au-dessus d'une d'elles. Deux cellules voisines
+   * partagent donc la même hauteur sur leur coin commun : la surface est continue, sans marches.
+   */
+  const cornerHeight = (x: number, y: number, z: number, fluid: string): number => {
+    let sum = 0;
+    let n = 0;
+    for (let k = 0; k < 4; k++) {
+      const cx = x - (k & 1);
+      const cz = z - (k >> 1);
+      const d = registry.get(blockAt(cx, y, cz));
+      if (d.fluid?.fluid === fluid) {
+        if (registry.get(blockAt(cx, y + 1, cz)).fluid?.fluid === fluid) return 1;
+        sum += d.fluid.level / FLUID_LEVELS;
+        n++;
+      } else if (d.transparent && !d.barrier) n++;
+    }
+    return n > 0 ? sum / n : 0;
+  };
+
   for (let y = 0; y < CHUNK_SIZE; y++) {
     for (let z = 0; z < CHUNK_SIZE; z++) {
       for (let x = 0; x < CHUNK_SIZE; x++) {
@@ -70,7 +92,6 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
         if (def.fluid) {
           const fdef = registry.fluidDef(def.fluid.fluid)!;
           const aboveSame = registry.get(blockAt(x, y + 1, z)).fluid?.fluid === def.fluid.fluid;
-          const h = aboveSame ? 1 : def.fluid.level / FLUID_LEVELS;
           for (const face of FACES) {
             const [dx, dy, dz] = face.dir;
             const nd = registry.get(blockAt(x + dx, y + dy, z + dz));
@@ -81,7 +102,8 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
             const g = srgbToLinear((fdef.color >> 8) & 255) * shade;
             const b = srgbToLinear(fdef.color & 255) * shade;
             for (const [cx, cy, cz] of face.corners) {
-              fPositions.push(x + cx, y + cy * h, z + cz);
+              fPositions.push(x + cx, y + (cy ? cornerHeight(x + cx, y, z + cz, def.fluid.fluid) : 0), z + cz);
+              fTops.push(cy && !aboveSame ? (y * 17 + z + cz) * 17 + x + cx : -1);
               fNormals.push(dx, dy, dz);
               fColors.push(r, g, b, fdef.alpha);
             }
@@ -129,7 +151,7 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
     indices: new Uint32Array(indices),
     faceCount,
     ...(fluidFaces > 0
-      ? { fluid: { positions: new Float32Array(fPositions), normals: new Float32Array(fNormals), colors: new Float32Array(fColors), indices: new Uint32Array(fIndices), faceCount: fluidFaces } }
+      ? { fluid: { positions: new Float32Array(fPositions), normals: new Float32Array(fNormals), colors: new Float32Array(fColors), indices: new Uint32Array(fIndices), faceCount: fluidFaces, tops: new Float32Array(fTops) } }
       : {}),
   };
 }
