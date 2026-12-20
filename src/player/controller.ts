@@ -156,6 +156,8 @@ export class Player {
       // Dans un fluide : on monte en maintenant saut, sinon on coule doucement.
       const target = input.jump ? SWIM_UP : -SWIM_SINK;
       vUp += (target - vUp) * Math.min(1, 6 * dt);
+      // Près de la surface (rien de fluide un bloc plus haut) : saut maintenu = vrai saut hors de l'eau, pour grimper sur la berge.
+      if (input.jump && this.fluidIn(1) === null) vUp = Math.max(vUp, JUMP_SPEED);
       this.onGround = false;
     } else {
       if (input.jump && this.onGround) {

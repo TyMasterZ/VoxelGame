@@ -484,3 +484,21 @@ describe("remplissage couche par couche", () => {
     expect(t.volume(0, 1, 0, 1, 0, 1, "base:water")).toBe(8 * FLUID_LEVELS);
   });
 });
+
+describe("sortir de l'eau", () => {
+  it("on grimpe sur une berge à fleur de la surface en avançant et en sautant", () => {
+    const t = make();
+    for (let y = 0; y <= 1; y++) for (let z = -2; z <= 2; z++) for (let x = 0; x <= 3; x++) t.put("base:water", x, y, z);
+    for (let y = 0; y <= 1; y++) for (let z = -2; z <= 2; z++) for (let x = 4; x <= 8; x++) t.world.setBlock(x, y, z, t.stone); // berge : dessus à y = 2, comme la surface
+    for (let y = 0; y <= 1; y++) for (const z of [-3, 3]) for (let x = 0; x <= 8; x++) t.world.setBlock(x, y, z, t.stone);
+    const game = new Game(t.world, 1.5, 0.5);
+    game.player.setPosition(1.5, 0.5, 0.5);
+    game.player.yaw = -Math.PI / 2; // vers l'est (+x)
+    let onLedge = false;
+    for (let i = 0; i < 240; i++) {
+      game.player.update(0.016, { forward: 1, strafe: 0, jump: true, sprint: false });
+      if (game.player.x > 5 && game.player.x < 7.5 && game.player.y >= 1.99) onLedge = true; // sur le dessus de la berge (y = 2)
+    }
+    expect(onLedge).toBe(true);
+  });
+});
