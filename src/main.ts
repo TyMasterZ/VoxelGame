@@ -136,8 +136,8 @@ async function start(choice: MenuChoice): Promise<string | null> {
     active = await manager.prepare(welcome.mods);
     const { world, game, atlas } = await createWorld(welcome.seed, active);
     const session = request.attach(game, welcome);
-    session.onClosed(() => {
-      sessionStorage.setItem(MSG_KEY, "La partie a été fermée par l'hôte");
+    session.onClosed((reason) => {
+      sessionStorage.setItem(MSG_KEY, reason);
       location.reload();
     });
     runGame({ atlas, world, game, session, seed: welcome.seed, active, viewDistance: savedViewDistance(), cleanup: () => joined.peer.destroy() });

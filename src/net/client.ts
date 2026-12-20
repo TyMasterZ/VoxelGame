@@ -76,8 +76,9 @@ export class ClientSession implements Session {
   readonly remotes = new Map<number, RemotePlayer>();
   private sinceSend = 0;
   private lastSeen = Date.now();
-  private closeListeners: (() => void)[] = [];
+  private closeListeners: ((reason: string) => void)[] = [];
   private closed = false;
+  private closeReason = "La partie a été fermée par l'hôte";
   /** Modifications du journal de l'hôte dont le bloc est inconnu localement (ne devrait pas arriver : mods vérifiés). */
   skippedEdits = 0;
   onChatMessage?: (from: string, text: string) => void;
@@ -109,8 +110,9 @@ export class ClientSession implements Session {
     this.sendState();
   }
 
-  onClosed(fn: () => void): void {
-    if (this.closed) fn();
+  /** `fn` reçoit la raison de la fermeture subie (silence de l'hôte, erreur de liaison, fermeture par l'hôte). */
+  onClosed(fn: (reason: string) => void): void {
+    if (this.closed) fn(this.closeReason);
     else this.closeListeners.push(fn);
   }
 
@@ -123,7 +125,10 @@ export class ClientSession implements Session {
   }
 
   tick(dt: number): void {
-    if (!this.closed && Date.now() - this.lastSeen > SILENCE_TIMEOUT_MS) this.conn.close();
+    if (!this.closed && Date.now() - this.lastSeen > SILENCE_TIMEOUT_MS) {
+      this.closeReason = "L'hôte ne répond plus (connexion perdue)";
+      this.conn.close();
+    }
     for (const r of this.remotes.values()) r.smooth(dt);
     this.sinceSend += dt;
     if (this.sinceSend >= SEND_INTERVAL) {
@@ -147,7 +152,8 @@ export class ClientSession implements Session {
   private markClosed(): void {
     if (this.closed) return;
     this.closed = true;
-    for (const fn of this.closeListeners) fn();
+    if (this.conn.failure) this.closeReason = this.conn.failure;
+    for (const fn of this.closeListeners) fn(this.closeReason);
   }
 
   private applyBlock(x: number, y: number, z: number, name: string): boolean {
