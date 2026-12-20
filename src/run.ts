@@ -150,7 +150,7 @@ export function runGame({ world, game, session, seed, active, notices = [], room
   const say = session.say?.bind(session);
   if (say) {
     session.onChatRequest = (player, text) => {
-      if (handleBuiltinCommand(player, text, session, say)) return;
+      if (handleBuiltinCommand(player, text, session, say, { profile: world.profile, teleport: (id, x, z, yaw) => (id === session.localId ? game.teleport(x, z, yaw) : session.teleportRemote?.(id, x, z, yaw)) })) return;
       void runtime.handleChat(player, text, say);
     };
   }
@@ -219,7 +219,7 @@ export function runGame({ world, game, session, seed, active, notices = [], room
     view.setTimeOfDay(session.clock.phase);
     saver?.tick(dt);
     runtime.tick(dt);
-    avatars.update(session.remotes);
+    avatars.update(session.remotes, game.player, world.topology?.period ?? 0);
 
     const p = game.player;
     const [ex, ey, ez] = p.eye();

@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import type { RemotePlayer } from "../net/remotePlayers";
+import { nearest } from "../world/topology";
 
 interface Avatar {
   group: THREE.Group;
@@ -37,7 +38,8 @@ export class Avatars {
 
   constructor(private scene: THREE.Scene) {}
 
-  update(remotes: ReadonlyMap<number, RemotePlayer>): void {
+  /** `ref` : position du joueur local ; sur un tore, chaque avatar est dessiné à la copie la plus proche de lui. */
+  update(remotes: ReadonlyMap<number, RemotePlayer>, ref?: { x: number; z: number }, period = 0): void {
     for (const [id, av] of this.avatars) {
       if (!remotes.has(id)) this.remove(id, av);
     }
@@ -45,7 +47,9 @@ export class Avatars {
       let av = this.avatars.get(id);
       if (!av) this.avatars.set(id, (av = this.create(r)));
       const s = r.shown;
-      av.group.position.set(s.x, s.y, s.z);
+      const x = ref ? ref.x + nearest(s.x - ref.x, period) : s.x;
+      const z = ref ? ref.z + nearest(s.z - ref.z, period) : s.z;
+      av.group.position.set(x, s.y, z);
       av.group.rotation.y = s.yaw;
       av.head.rotation.x = s.pitch;
     }

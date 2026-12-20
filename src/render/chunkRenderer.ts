@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { CHUNK_SIZE, chunkKey } from "../world/chunk";
+import { IDENTITY, type Placement } from "../world/topology";
 import { meshChunk } from "../world/mesher";
 import type { World } from "../world/world";
 
@@ -20,6 +21,17 @@ interface Entry {
   cy: number;
   cz: number;
   mesh: THREE.Mesh | null;
+  /** Placement actuel dans le repère du joueur (tore : change quand le joueur s'approche d'un bord). */
+  place: Placement;
+}
+
+interface Wanted {
+  cx: number;
+  cy: number;
+  cz: number;
+  key: string;
+  place: Placement;
+  score: number;
 }
 
 export class ChunkRenderer {
@@ -50,72 +62,94 @@ export class ChunkRenderer {
     this.options.viewDistance = Math.max(2, Math.min(16, Math.round(chunks)));
   }
 
-  /** À appeler à chaque frame avec la position du point de vue (coordonnées monde). */
+  /** À appeler à chaque frame avec la position du point de vue (coordonnées du repère du joueur). */
   update(px: number, py: number, pz: number): void {
     const pcx = Math.floor(px / CHUNK_SIZE);
     const pcy = Math.floor(py / CHUNK_SIZE);
     const pcz = Math.floor(pz / CHUNK_SIZE);
     const vd = this.options.viewDistance;
+    const topology = this.world.topology;
     // Un monde borné en hauteur (dalle) charge des colonnes entières ; sans bornes, une sphère autour du joueur.
     const bounded = Number.isFinite(this.world.yMin) && Number.isFinite(this.world.yMax);
     const distance = (dx: number, dy: number, dz: number) => (bounded ? Math.hypot(dx, dz) : Math.hypot(dx, dy, dz));
 
     for (const key of this.world.takeDirty()) this.remesh.add(key);
 
-    // Décharge ce qui est trop loin (marge de 1 pour éviter les va-et-vient).
+    const minCy = bounded ? Math.floor(this.world.yMin / CHUNK_SIZE) : pcy - vd - 1;
+    const maxCy = bounded ? Math.ceil(this.world.yMax / CHUNK_SIZE) - 1 : pcy + vd + 1;
+    // Chunks du champ de vision (marge de 1 pour éviter les va-et-vient) : clé canonique et placement dans le repère du joueur.
+    const keep = new Set<string>();
+    const queue: Wanted[] = [];
+    for (let cy = minCy; cy <= maxCy; cy++) {
+      for (let dz = -vd - 1; dz <= vd + 1; dz++) {
+        for (let dx = -vd - 1; dx <= vd + 1; dx++) {
+          const dist = distance(dx, cy - pcy, dz);
+          if (dist > vd + 1) continue;
+          let cx = pcx + dx;
+          let cz = pcz + dz;
+          let place = IDENTITY;
+          if (topology) {
+            const ref = topology.chunk(cx, cz);
+            if (!ref) continue; // hors du monde borné : rien à voir
+            cx = ref.cx;
+            cz = ref.cz;
+            place = ref.place;
+          }
+          const key = chunkKey(cx, cy, cz);
+          keep.add(key);
+          const entry = this.entries.get(key);
+          const dirty = this.remesh.has(key);
+          if (entry && !dirty) {
+            if (entry.place.id !== place.id) this.setPlacement(entry, place);
+            continue;
+          }
+          if (dist > vd) continue;
+          queue.push({ cx, cy, cz, key, place, score: dirty ? dist - 1000 : dist });
+        }
+      }
+    }
+
+    // Décharge ce qui est sorti du champ de vision.
     for (const [key, e] of this.entries) {
-      if (distance(e.cx - pcx, e.cy - pcy, e.cz - pcz) > vd + 1) {
+      if (!keep.has(key)) {
         this.dispose(key, e);
         this.world.unloadChunk(e.cx, e.cy, e.cz);
         this.remesh.delete(key);
       }
     }
 
-    // File des chunks à (re)mailler, les plus proches d'abord ; les dirty visibles en priorité.
-    const minCy = bounded ? Math.floor(this.world.yMin / CHUNK_SIZE) : pcy - vd;
-    const maxCy = bounded ? Math.ceil(this.world.yMax / CHUNK_SIZE) - 1 : pcy + vd;
-    const queue: { cx: number; cy: number; cz: number; key: string; score: number }[] = [];
-    for (let cy = minCy; cy <= maxCy; cy++) {
-      for (let dz = -vd; dz <= vd; dz++) {
-        for (let dx = -vd; dx <= vd; dx++) {
-          const dist = distance(dx, cy - pcy, dz);
-          if (dist > vd) continue;
-          const cx = pcx + dx;
-          const cz = pcz + dz;
-          const key = chunkKey(cx, cy, cz);
-          const dirty = this.remesh.has(key);
-          if (this.entries.has(key) && !dirty) continue;
-          queue.push({ cx, cy, cz, key, score: dirty ? dist - 1000 : dist });
-        }
-      }
-    }
+    // Les chunks à (re)mailler, les plus proches d'abord ; les dirty visibles en priorité.
     queue.sort((a, b) => a.score - b.score);
-
     const start = performance.now();
     const maxMs = this.options.meshBudgetMs ?? Infinity;
     let built = 0;
-    for (const { cx, cy, cz, key } of queue) {
+    for (const w of queue) {
       if (built >= this.options.meshBudget || (built > 0 && performance.now() - start > maxMs)) break;
-      this.build(cx, cy, cz, key);
-      this.remesh.delete(key);
+      this.build(w);
+      this.remesh.delete(w.key);
       built++;
     }
   }
 
-  private build(cx: number, cy: number, cz: number, key: string): void {
-    // Chunk vide ou enfoui dans la roche, que rien n'a touché : aucune face visible, inutile de le générer.
-    const kind = this.world.classifyChunk?.(cx, cy, cz) ?? 2;
-    if (kind !== 2 && !this.world.editedNear(cx, cy, cz)) {
-      const old = this.entries.get(key);
-      if (old) this.dispose(key, old);
-      this.entries.set(key, { cx, cy, cz, mesh: null });
-      return;
-    }
+  private setPlacement(e: Entry, place: Placement): void {
+    e.place = place;
+    if (e.mesh) this.place(e.mesh, e.cx, e.cy, e.cz, place);
+  }
+
+  /** Matrice du maillage : placement (rotation de quarts de tour + translation) appliqué à l'origine du chunk. */
+  private place(mesh: THREE.Mesh, cx: number, cy: number, cz: number, p: Placement): void {
+    const ox = cx * CHUNK_SIZE;
+    const oz = cz * CHUNK_SIZE;
+    mesh.matrix.set(p.m00, 0, p.m01, p.m00 * ox + p.m01 * oz + p.tx, 0, 1, 0, cy * CHUNK_SIZE, p.m10, 0, p.m11, p.m10 * ox + p.m11 * oz + p.tz, 0, 0, 0, 1);
+    mesh.matrixWorldNeedsUpdate = true;
+  }
+
+  private build({ cx, cy, cz, key, place }: Wanted): void {
     const data = meshChunk(this.world, this.world.getChunk(cx, cy, cz));
     const old = this.entries.get(key);
     if (old) this.dispose(key, old);
     if (data.faceCount === 0) {
-      this.entries.set(key, { cx, cy, cz, mesh: null });
+      this.entries.set(key, { cx, cy, cz, mesh: null, place });
       return;
     }
 
@@ -128,9 +162,10 @@ export class ChunkRenderer {
     geometry.computeBoundingSphere();
 
     const mesh = new THREE.Mesh(geometry, this.material);
-    mesh.position.set(cx * CHUNK_SIZE, cy * CHUNK_SIZE, cz * CHUNK_SIZE);
+    mesh.matrixAutoUpdate = false;
+    this.place(mesh, cx, cy, cz, place);
     this.scene.add(mesh);
-    this.entries.set(key, { cx, cy, cz, mesh });
+    this.entries.set(key, { cx, cy, cz, mesh, place });
   }
 
   private dispose(key: string, e: Entry): void {

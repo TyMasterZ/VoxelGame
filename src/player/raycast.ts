@@ -49,7 +49,8 @@ export function raycast(
   const registry = world.registry;
 
   for (;;) {
-    if (registry.get(world.getBlock(x, y, z)).solid) {
+    const def = registry.get(world.getBlock(x, y, z));
+    if (def.solid && !def.barrier) {
       return { x, y, z, nx, ny, nz, distance: t };
     }
     if (maxX <= maxY && maxX <= maxZ) {

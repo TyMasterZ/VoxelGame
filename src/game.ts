@@ -4,7 +4,6 @@ import type { World } from "./world/world";
 import { type MoveInput, Player } from "./player/controller";
 import { raycast, type RayHit } from "./player/raycast";
 import { HOTBAR_SIZE, Inventory } from "./inventory";
-import type { UpIndex } from "./world/frames";
 
 export const REACH = 6;
 
@@ -15,6 +14,10 @@ export class Game {
   readonly inventory = new Inventory();
   selected = 0;
   target: RayHit | null = null;
+  /** Point d'apparition (renvoi par la zone de sécurité). */
+  readonly spawn: [number, number, number];
+  /** Zone de téléportation : si elle renvoie vrai pour la position des pieds, le joueur est renvoyé au point d'apparition. */
+  rescue: ((x: number, y: number, z: number) => boolean) | null = null;
   /** Appelé après chaque modification faite par le joueur local (pour le réseau). */
   onEdit?: (x: number, y: number, z: number, blockId: number) => void;
 
@@ -22,14 +25,10 @@ export class Game {
     readonly world: World,
     spawnX = 0.5,
     spawnZ = 0.5,
-    /** Planète : position et haut d'apparition (pas de colonne verticale à chercher). */
-    spawn?: { x: number; y: number; z: number; up: UpIndex },
   ) {
     this.player = new Player(world);
-    if (spawn) {
-      this.player.setUp(spawn.up);
-      this.player.setPosition(spawn.x, spawn.y, spawn.z);
-    } else this.player.setPosition(spawnX, Game.surfaceY(world, spawnX, spawnZ) + 0.01, spawnZ);
+    this.player.setPosition(spawnX, Game.surfaceY(world, spawnX, spawnZ) + 0.01, spawnZ);
+    this.spawn = [this.player.x, this.player.y, this.player.z];
   }
 
   /** Hauteur des pieds posés sur le dessus de la colonne (x,z). */
@@ -43,13 +42,61 @@ export class Game {
 
   update(dt: number, input: MoveInput): void {
     this.player.update(dt, input);
+    this.recenter();
+    const p = this.player;
+    if (p.y < -2 || this.rescue?.(p.x, p.y, p.z)) this.toSpawn();
     this.updateTarget();
+  }
+
+  /** Téléporte le joueur sur le sol de la colonne (x, z), regard tourné vers `yaw`. */
+  teleport(x: number, z: number, yaw: number): void {
+    this.player.setPosition(x, Game.surfaceY(this.world, x, z) + 0.01, z);
+    this.player.yaw = yaw;
+    this.player.pitch = 0;
+  }
+
+  toSpawn(): void {
+    const p = this.player;
+    p.setPosition(this.spawn[0], this.spawn[1], this.spawn[2]);
+    p.vx = p.vy = p.vz = 0;
+  }
+
+  /**
+   * Tore : quand le joueur franchit un bord, on le recale de l'autre côté (translation pure : la vitesse et le
+   * regard ne changent pas). Les autres mondes n'ont pas de recalage.
+   */
+  private recenter(): void {
+    const topology = this.world.topology;
+    if (!topology) return;
+    const p = this.player;
+    for (let i = 0; i < 3; i++) {
+      const r = topology.exit(p.x, p.z);
+      if (!r) return;
+      const l = r.link;
+      const vx = l.m00 * p.vx + l.m01 * p.vz;
+      const vz = l.m10 * p.vx + l.m11 * p.vz;
+      const dx = -Math.sin(p.yaw);
+      const dz = -Math.cos(p.yaw);
+      const nx = l.m00 * dx + l.m01 * dz;
+      const nz = l.m10 * dx + l.m11 * dz;
+      p.yaw = Math.atan2(-nx, -nz);
+      p.vx = vx;
+      p.vz = vz;
+      p.x = r.x;
+      p.z = r.z;
+    }
   }
 
   updateTarget(): void {
     const [ex, ey, ez] = this.player.eye();
     const [dx, dy, dz] = this.player.lookDir();
     this.target = raycast(this.world, ex, ey, ez, dx, dy, dz, REACH);
+  }
+
+  /** Les coordonnées envoyées au réseau sont canoniques (tore : modulo la taille du monde). */
+  private emitEdit(x: number, y: number, z: number, id: number): void {
+    const c = this.world.canon(x, z);
+    if (c) this.onEdit?.(c.x, y, c.z, id);
   }
 
   selectedBlock(): number {
@@ -67,7 +114,7 @@ export class Game {
     const changed = this.world.setBlock(t.x, t.y, t.z, AIR);
     if (changed) {
       this.inventory.add(id); // inventaire plein : le bloc est perdu
-      this.onEdit?.(t.x, t.y, t.z, AIR);
+      this.emitEdit(t.x, t.y, t.z, AIR);
     }
     return changed;
   }
@@ -85,7 +132,7 @@ export class Game {
     const changed = this.world.setBlock(x, y, z, id);
     if (changed) {
       this.inventory.takeOne(this.selected);
-      this.onEdit?.(x, y, z, id);
+      this.emitEdit(x, y, z, id);
     }
     return changed;
   }

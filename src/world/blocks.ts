@@ -22,6 +22,10 @@ export interface BlockDef {
   side: number;
   bottom: number;
   textures?: BlockTextures;
+  /** Jamais cassé ni remplacé (fond du monde, enceinte de sécurité). */
+  unbreakable?: boolean;
+  /** Barrière invisible : solide pour la physique, jamais visée, jamais maillée (elle remplit l'extérieur d'un monde borné). */
+  barrier?: boolean;
 }
 
 export const WHITE_TEXTURE = "base:white";
@@ -116,8 +120,9 @@ export function createDefaultRegistry(): BlockRegistry {
   solid("base:sand", 0xdcc98a, 0xdcc98a, 0xdcc98a, tx("sand"));
   solid("base:wood", 0x8a6a3d, 0x6e5230, 0x8a6a3d, tx("wood_top", "wood_side", "wood_top"));
   // Blocs sans texture : couleur unie.
-  const plain = (name: string, color: number) => r.register({ name, solid: true, transparent: false, top: color, side: color, bottom: color });
+  const plain = (name: string, color: number, unbreakable = false) => r.register({ name, solid: true, transparent: false, top: color, side: color, bottom: color, ...(unbreakable ? { unbreakable } : {}) });
   plain("base:snow", 0xf2f6fa);
-  plain("base:bedrock", 0x2b2b2e);
+  plain("base:bedrock", 0x2b2b2e, true);
+  r.register({ name: "base:barrier", solid: true, transparent: true, top: 0, side: 0, bottom: 0, unbreakable: true, barrier: true });
   return r;
 }

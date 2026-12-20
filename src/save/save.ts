@@ -15,9 +15,8 @@ export interface SaveData {
   version: typeof SAVE_VERSION;
   seed: number;
   savedAt: number;
-  /** `up` : orientation du haut (planète) ; absent = +Y. */
-  player: { x: number; y: number; z: number; yaw: number; pitch: number; up?: number };
-  /** Nature du monde ; absente des sauvegardes antérieures aux planètes (= monde plat). */
+  player: { x: number; y: number; z: number; yaw: number; pitch: number };
+  /** Nature du monde ; absente des sauvegardes de l'ancien monde infini (qui n'existe plus). */
   world?: WorldProfile;
   edits: [number, number, number, string][];
   mods: ModRef[];
@@ -31,7 +30,7 @@ export function createSave(world: World, game: Game, seed: number, mods: ModRef[
   const p = game.player;
   const edits: SaveData["edits"] = [];
   for (const e of world.allEdits()) edits.push([e.x, e.y, e.z, world.registry.get(e.id).name]);
-  return { version: SAVE_VERSION, seed, savedAt: now, player: { x: p.x, y: p.y, z: p.z, yaw: p.yaw, pitch: p.pitch, ...(p.upIndex !== 2 ? { up: p.upIndex } : {}) }, ...(world.profile.kind === "flat" ? {} : { world: world.profile }), edits, mods: mods.map((m) => ({ ...m })), inventory: game.inventory.toSaved(world.registry), ...(clock ? { time: clock.toSaved() } : {}) };
+  return { version: SAVE_VERSION, seed, savedAt: now, player: { x: p.x, y: p.y, z: p.z, yaw: p.yaw, pitch: p.pitch }, ...(world.profile ? { world: world.profile } : {}), edits, mods: mods.map((m) => ({ ...m })), inventory: game.inventory.toSaved(world.registry), ...(clock ? { time: clock.toSaved() } : {}) };
 }
 
 const isInt = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && Math.abs(v) < 2 ** 30;
@@ -54,9 +53,9 @@ export function parseSave(raw: unknown): SaveData | null {
     if (!Array.isArray(e) || e.length !== 4 || !isInt(e[0]) || !isInt(e[1]) || !isInt(e[2]) || typeof e[3] !== "string" || e[3].length > 100) return null;
     edits.push([e[0], e[1], e[2], e[3]]);
   }
-  const profile = parseProfile(raw.world);
-  if (!profile) return null;
-  if (p.up !== undefined && !(typeof p.up === "number" && Number.isInteger(p.up) && p.up >= 0 && p.up <= 5)) return null;
+  // Absent des sauvegardes de l'ancien monde infini : lisible, mais le jeu refuse de la reprendre.
+  const profile = raw.world === undefined ? undefined : parseProfile(raw.world);
+  if (profile === null) return null;
   const mods: ModRef[] = [];
   for (const m of raw.mods) {
     if (!isRec(m) || typeof m.id !== "string" || m.id.length > 64 || typeof m.version !== "string" || m.version.length > 32 || typeof m.hash !== "string" || m.hash.length > 128) return null;
@@ -78,7 +77,7 @@ export function parseSave(raw: unknown): SaveData | null {
     if (!isRec(t) || !isNum(t.phase) || t.phase < 0 || t.phase > 1 || typeof t.frozen !== "boolean") return null;
     time = { phase: t.phase, frozen: t.frozen };
   }
-  return { version: SAVE_VERSION, seed: raw.seed, savedAt: raw.savedAt, player: { x: p.x, y: p.y, z: p.z, yaw: p.yaw, pitch: p.pitch, ...(p.up !== undefined ? { up: p.up as number } : {}) }, ...(profile.kind === "flat" ? {} : { world: profile }), edits, mods, ...(inventory ? { inventory } : {}), ...(time ? { time } : {}) };
+  return { version: SAVE_VERSION, seed: raw.seed, savedAt: raw.savedAt, player: { x: p.x, y: p.y, z: p.z, yaw: p.yaw, pitch: p.pitch }, ...(profile ? { world: profile } : {}), edits, mods, ...(inventory ? { inventory } : {}), ...(time ? { time } : {}) };
 }
 
 /** Rejoue la sauvegarde ; renvoie le nombre de modifications ignorées (bloc d'un mod absent, hors limites). */
@@ -91,7 +90,6 @@ export function applySave(world: World, game: Game, save: SaveData, clock?: DayC
     else world.setBlock(x, y, z, id);
   }
   const p = save.player;
-  game.player.setUp(p.up ?? 2);
   game.player.setPosition(p.x, p.y, p.z);
   game.player.yaw = p.yaw;
   game.player.pitch = p.pitch;

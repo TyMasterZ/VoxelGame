@@ -1,7 +1,8 @@
 import { AIR, type BlockRegistry } from "./blocks";
 import { blockIndex, CHUNK_SIZE, Chunk, chunkKey, FLAT_HEIGHT } from "./chunk";
 import { UP_Y, type UpIndex } from "./frames";
-import { FLAT_PROFILE, type WorldProfile } from "./profile";
+import type { Topology } from "./topology";
+import type { WorldProfile } from "./profile";
 
 export type ChunkGenerator = (chunk: Chunk) => void;
 
@@ -38,33 +39,15 @@ export class World {
    * Orientation du haut (gravité) au point donné, `current` étant l'orientation actuelle (pour l'hystérésis).
    * Monde plat : toujours +Y ; une planète cubique remplace cette fonction.
    */
-  /** Nature du monde (enregistrée dans la sauvegarde et annoncée aux joueurs qui rejoignent). */
-  profile: WorldProfile = FLAT_PROFILE;
+  /** Nature du monde (enregistrée dans la sauvegarde et annoncée aux joueurs qui rejoignent) ; null seulement pour les mondes de test. */
+  profile: WorldProfile | null = null;
 
   upAt: (x: number, y: number, z: number, current: UpIndex) => UpIndex = () => UP_Y;
 
-  /**
-   * Classe un chunk sans le générer (0 vide, 1 roche pleine, 2 à générer) : le rendu ignore les deux
-   * premiers cas tant qu'aucune modification ne les touche. Absent : tout chunk est à générer.
-   */
-  classifyChunk: ((cx: number, cy: number, cz: number) => number) | null = null;
-
-  /** Haut local d'un bloc (pour orienter dessus/côté/dessous) ; absent : +Y. */
-  blockUp: ((x: number, y: number, z: number) => UpIndex) | null = null;
-
-  /** Vrai si le chunk ou l'un de ses six voisins a été modifié (il ne peut plus passer pour uniforme). */
-  editedNear(cx: number, cy: number, cz: number): boolean {
-    if (this.edits.size === 0) return false;
-    return (
-      this.edits.has(chunkKey(cx, cy, cz)) ||
-      this.edits.has(chunkKey(cx + 1, cy, cz)) ||
-      this.edits.has(chunkKey(cx - 1, cy, cz)) ||
-      this.edits.has(chunkKey(cx, cy + 1, cz)) ||
-      this.edits.has(chunkKey(cx, cy - 1, cz)) ||
-      this.edits.has(chunkKey(cx, cy, cz + 1)) ||
-      this.edits.has(chunkKey(cx, cy, cz - 1))
-    );
-  }
+  /** Monde borné ou tore : les coordonnées au-delà du bord sont résolues (mur invisible ou retour de l'autre côté). Absent : monde plat infini. */
+  topology: Topology | null = null;
+  private scratch = { x: 0, z: 0 };
+  private cornerBlock = 0;
 
   /** Vrai si la hauteur y est dans le monde (au-delà, les blocs sont de l'air et rien ne s'écrit). */
   contains(y: number): boolean {
@@ -93,8 +76,28 @@ export class World {
     this.chunks.delete(chunkKey(cx, cy, cz));
   }
 
+  /** Résout (x, z) vers la cellule canonique ; faux hors d'un monde borné, où l'on trouve une barrière invisible. */
+  private resolve(x: number, z: number): boolean {
+    if (!this.topology) {
+      this.scratch.x = x;
+      this.scratch.z = z;
+      return true;
+    }
+    return this.topology.canonical(x, z, this.scratch);
+  }
+
+  /** Cellule canonique de (x, z) ; null hors d'un monde borné. Les coordonnées envoyées au réseau ou enregistrées sont canoniques. */
+  canon(x: number, z: number): { x: number; z: number } | null {
+    return this.resolve(x, z) ? { x: this.scratch.x, z: this.scratch.z } : null;
+  }
+
   getBlock(x: number, y: number, z: number): number {
     if (!this.contains(y)) return AIR;
+    if (this.topology) {
+      if (!this.resolve(x, z)) return this.cornerBlock || (this.cornerBlock = this.registry.require("base:barrier"));
+      x = this.scratch.x;
+      z = this.scratch.z;
+    }
     const chunk = this.getChunk(floorDiv(x, CHUNK_SIZE), floorDiv(y, CHUNK_SIZE), floorDiv(z, CHUNK_SIZE));
     return chunk.get(mod(x, CHUNK_SIZE), mod(y, CHUNK_SIZE), mod(z, CHUNK_SIZE));
   }
@@ -102,6 +105,11 @@ export class World {
   /** Modifie un bloc, l'inscrit au journal et marque les chunks à remailler. */
   setBlock(x: number, y: number, z: number, id: number): boolean {
     if (!this.contains(y)) return false;
+    if (this.topology) {
+      if (!this.resolve(x, z)) return false;
+      x = this.scratch.x;
+      z = this.scratch.z;
+    }
     const cx = floorDiv(x, CHUNK_SIZE);
     const cy = floorDiv(y, CHUNK_SIZE);
     const cz = floorDiv(z, CHUNK_SIZE);
@@ -110,7 +118,7 @@ export class World {
     const lz = mod(z, CHUNK_SIZE);
     const chunk = this.getChunk(cx, cy, cz);
     const previous = chunk.get(lx, ly, lz);
-    if (previous === id) return false;
+    if (previous === id || this.registry.get(previous).unbreakable) return false;
     chunk.set(lx, ly, lz, id);
 
     const key = chunkKey(cx, cy, cz);
@@ -122,14 +130,20 @@ export class World {
     this.revision++;
 
     this.dirty.add(key);
-    if (lx === 0) this.dirty.add(chunkKey(cx - 1, cy, cz));
-    if (lx === CHUNK_SIZE - 1) this.dirty.add(chunkKey(cx + 1, cy, cz));
+    if (lx === 0) this.markLateral(x - 1, cy, z);
+    if (lx === CHUNK_SIZE - 1) this.markLateral(x + 1, cy, z);
     if (ly === 0) this.dirty.add(chunkKey(cx, cy - 1, cz));
     if (ly === CHUNK_SIZE - 1) this.dirty.add(chunkKey(cx, cy + 1, cz));
-    if (lz === 0) this.dirty.add(chunkKey(cx, cy, cz - 1));
-    if (lz === CHUNK_SIZE - 1) this.dirty.add(chunkKey(cx, cy, cz + 1));
+    if (lz === 0) this.markLateral(x, cy, z - 1);
+    if (lz === CHUNK_SIZE - 1) this.markLateral(x, cy, z + 1);
     this.onChange?.(x, y, z, previous, id);
     return true;
+  }
+
+  /** Marque le chunk contenant la cellule voisine (au-delà d'un bord de plaque, celui de la plaque voisine). */
+  private markLateral(x: number, cy: number, z: number): void {
+    if (!this.resolve(x, z)) return;
+    this.dirty.add(chunkKey(floorDiv(this.scratch.x, CHUNK_SIZE), cy, floorDiv(this.scratch.z, CHUNK_SIZE)));
   }
 
   /** Nombre de blocs modifiés dans le journal (borne de ce que le `welcome` peut transporter). */

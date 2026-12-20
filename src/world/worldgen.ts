@@ -75,3 +75,13 @@ export function pickOre(seed: number, ores: readonly OreRule[], x: number, y: nu
   }
   return fallback;
 }
+
+/** Ajoute un sol de bedrock incassable (y = 0) à un générateur : le fond du monde borné. */
+export function withBedrockFloor(registry: BlockRegistry, generate: (chunk: Chunk) => void): (chunk: Chunk) => void {
+  const bedrock = registry.require("base:bedrock");
+  return (chunk) => {
+    generate(chunk);
+    if (chunk.cy !== 0) return;
+    for (let lz = 0; lz < CHUNK_SIZE; lz++) for (let lx = 0; lx < CHUNK_SIZE; lx++) chunk.set(lx, 0, lz, bedrock);
+  };
+}

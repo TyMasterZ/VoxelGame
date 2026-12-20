@@ -1,17 +1,17 @@
-import { DEFAULT_FACE_CHUNKS, MAX_FACE_CHUNKS, MIN_FACE_CHUNKS } from "../world/profile";
+import { DEFAULT_FACE_CHUNKS, MAX_FACE_CHUNKS, MIN_FACE_CHUNKS, type WorldProfile } from "../world/profile";
 
 export type MenuChoice =
-  | { kind: "solo"; name: string }
-  | { kind: "planet"; name: string; faceChunks: number }
+  | { kind: "solo"; name: string; profile: WorldProfile }
   | { kind: "continue"; name: string }
-  | { kind: "host"; name: string }
+  | { kind: "host"; name: string; profile: WorldProfile }
   | { kind: "continue-host"; name: string }
   | { kind: "join"; name: string; code: string };
 
 const NAME_KEY = "agaf.name";
 const VIEW_KEY = "agaf.viewDistance";
 export const DEFAULT_VIEW_DISTANCE = 7;
-const PLANET_KEY = "agaf.planetChunks";
+const SIZE_KEY = "agaf.worldChunks";
+const TYPE_KEY = "agaf.worldType";
 
 /** Distance de vue choisie (en chunks), bornée ; mémorisée par le navigateur. */
 export function savedViewDistance(): number {
@@ -59,12 +59,15 @@ export function showMenu(onChoose: (choice: MenuChoice) => Promise<string | null
         <h1>AGAF</h1>
         <input id="m-name" maxlength="16" placeholder="Votre pseudo" autocomplete="off" />
         ${save ? `<button id="m-continue">Continuer la partie solo<br><small>${save}</small></button>` : ""}
-        <button id="m-solo">${save ? "Nouvelle partie solo" : "Jouer en solo"}</button>
         <div class="menu-row">
-          <input id="m-planet-size" type="number" min="${MIN_FACE_CHUNKS}" max="${MAX_FACE_CHUNKS}" title="Côté d'une face, en chunks" style="text-transform:none" />
-          <button id="m-planet">Planète (solo)</button>
+          <select id="m-type" title="Type de monde">
+            <option value="bounded">Monde borné (mur invisible)</option>
+            <option value="torus">Tore (les bords se rejoignent)</option>
+          </select>
+          <input id="m-size" type="number" min="${MIN_FACE_CHUNKS}" max="${MAX_FACE_CHUNKS}" title="Côté du monde, en chunks (1 chunk = 16 blocs)" style="text-transform:none" />
         </div>
-        <small>Planète : côté d'une face en chunks (1 chunk = 16 blocs)</small>
+        <small>Côté du monde en chunks (1 chunk = 16 blocs), pour une nouvelle partie solo ou hébergée</small>
+        <button id="m-solo">${save ? "Nouvelle partie solo" : "Jouer en solo"}</button>
         ${hostSave ? `<button id="m-host-continue">Reprendre la partie hébergée<br><small>${hostSave}</small></button>` : ""}
         <button id="m-host">${hostSave ? "Héberger une nouvelle partie" : "Héberger une partie"}</button>
         <button id="m-mods">Mods…</button>
@@ -119,25 +122,34 @@ export function showMenu(onChoose: (choice: MenuChoice) => Promise<string | null
       buttons.forEach((b) => (b.disabled = false));
     };
 
-    const planetSize = $<HTMLInputElement>("m-planet-size");
-    planetSize.value = localStorage.getItem(PLANET_KEY) ?? String(DEFAULT_FACE_CHUNKS);
-    $("m-planet").addEventListener("click", () => {
-      const n = Math.round(Number(planetSize.value));
-      if (!Number.isFinite(n) || n < MIN_FACE_CHUNKS || n > MAX_FACE_CHUNKS) return setStatus(`Taille de face : de ${MIN_FACE_CHUNKS} à ${MAX_FACE_CHUNKS} chunks.`, true);
-      localStorage.setItem(PLANET_KEY, String(n));
-      if (save && !confirm("Une partie solo est déjà sauvegardée : une nouvelle partie va la remplacer. Continuer ?")) return;
-      void go((name) => ({ kind: "planet", name, faceChunks: n }));
-    });
+    const typeSelect = $<HTMLSelectElement>("m-type");
+    const sizeInput = $<HTMLInputElement>("m-size");
+    typeSelect.value = localStorage.getItem(TYPE_KEY) === "torus" ? "torus" : "bounded";
+    sizeInput.value = localStorage.getItem(SIZE_KEY) ?? String(DEFAULT_FACE_CHUNKS);
+    /** Monde choisi dans le menu ; null (avec message) si la taille est hors limites. */
+    const chosenProfile = (): WorldProfile | null => {
+      const n = Math.round(Number(sizeInput.value));
+      if (!Number.isFinite(n) || n < MIN_FACE_CHUNKS || n > MAX_FACE_CHUNKS) {
+        setStatus(`Taille du monde : de ${MIN_FACE_CHUNKS} à ${MAX_FACE_CHUNKS} chunks.`, true);
+        return null;
+      }
+      const kind = typeSelect.value === "torus" ? "torus" : "bounded";
+      localStorage.setItem(SIZE_KEY, String(n));
+      localStorage.setItem(TYPE_KEY, kind);
+      return { kind, faceChunks: n };
+    };
     $("m-mods").addEventListener("click", () => onMods?.());
     root.querySelector("#m-continue")?.addEventListener("click", () => void go((name) => ({ kind: "continue", name })));
     $("m-solo").addEventListener("click", () => {
       if (save && !confirm("Une partie solo est déjà sauvegardée : une nouvelle partie va la remplacer. Continuer ?")) return;
-      void go((name) => ({ kind: "solo", name }));
+      const profile = chosenProfile();
+      if (profile) void go((name) => ({ kind: "solo", name, profile }));
     });
     root.querySelector("#m-host-continue")?.addEventListener("click", () => void go((name) => ({ kind: "continue-host", name })));
     $("m-host").addEventListener("click", () => {
       if (hostSave && !confirm("Une partie hébergée est déjà sauvegardée : une nouvelle partie va la remplacer. Continuer ?")) return;
-      void go((name) => ({ kind: "host", name }));
+      const profile = chosenProfile();
+      if (profile) void go((name) => ({ kind: "host", name, profile }));
     });
     $("m-join").addEventListener("click", () => void go((name) => ({ kind: "join", name, code: codeInput.value })));
     codeInput.addEventListener("keydown", (e) => {

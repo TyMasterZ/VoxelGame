@@ -2,7 +2,7 @@
  * Protocole hôte autoritaire. Tout message reçu vient d'un pair non fiable : il est
  * validé strictement (`parseClientMsg` / `parseHostMsg`) avant toute utilisation.
  */
-export const PROTOCOL_VERSION = 2;
+export const PROTOCOL_VERSION = 3;
 export const MAX_CHAT_LENGTH = 200;
 const MAX_MODS = 32;
 export const MAX_PLAYERS = 8;
@@ -11,6 +11,7 @@ export const MAX_EDITS = 200_000;
 const COORD_LIMIT = 1_000_000;
 const MAX_BLOCK_NAME = 64;
 
+import { parseProfile, type WorldProfile } from "../world/profile";
 import { MOD_ID_RE, type ModRef, VERSION_RE } from "../modding/api";
 
 export interface PlayerState {
@@ -43,6 +44,8 @@ export interface WelcomeMsg {
   v: number;
   id: number;
   seed: number;
+  /** Nature et taille du monde de l'hôte (le client génère le même). */
+  world?: WorldProfile;
   /** Pseudo attribué par l'hôte (peut différer de celui demandé : doublon, nom réservé). */
   name?: string;
   players: PlayerInfo[];
@@ -56,6 +59,7 @@ export type HostMsg =
   | { t: "reject"; reason: string }
   | { t: "setBlock"; x: number; y: number; z: number; b: string }
   | { t: "states"; s: StateTuple[]; time?: number }
+  | { t: "tp"; x: number; z: number; yaw: number }
   | { t: "join"; p: PlayerInfo }
   | { t: "leave"; id: number }
   | { t: "chat"; from: string; text: string };
@@ -146,8 +150,10 @@ export function parseHostMsg(raw: unknown): HostMsg | null {
       }
       const mods = parseMods(raw.mods ?? []);
       if (!mods) return null;
+      const world = raw.world === undefined ? undefined : parseProfile(raw.world);
+      if (world === null) return null;
       const name = typeof raw.name === "string" ? sanitizeName(raw.name) : undefined;
-      return { t: "welcome", v: raw.v, id: raw.id, seed: raw.seed | 0, ...(name ? { name } : {}), players, edits, mods };
+      return { t: "welcome", v: raw.v, id: raw.id, seed: raw.seed | 0, ...(world ? { world } : {}), ...(name ? { name } : {}), players, edits, mods };
     }
     case "reject":
       return typeof raw.reason === "string" ? { t: "reject", reason: raw.reason.slice(0, 200) } : null;
@@ -166,6 +172,8 @@ export function parseHostMsg(raw: unknown): HostMsg | null {
       const time = isNum(raw.time) && raw.time >= 0 && raw.time <= 1 ? raw.time : undefined;
       return { t: "states", s, ...(time !== undefined ? { time } : {}) };
     }
+    case "tp":
+      return isPos(raw.x) && isPos(raw.z) && isAngle(raw.yaw) ? { t: "tp", x: raw.x, z: raw.z, yaw: raw.yaw } : null;
     case "join": {
       const p = parseInfo(raw.p);
       return p ? { t: "join", p } : null;

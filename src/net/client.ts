@@ -81,6 +81,7 @@ export class ClientSession implements Session {
   private closeListeners: ((reason: string) => void)[] = [];
   private closed = false;
   readonly localName: string;
+  private period: number;
   readonly clock = new DayClock();
   /** Limite les chunks que l'hôte peut nous faire créer par ses modifications. */
   private budget = new ChunkBudget();
@@ -99,11 +100,12 @@ export class ClientSession implements Session {
     queued: HostMsg[],
     alreadyClosed: boolean,
   ) {
+    this.period = game.world.topology?.period ?? 0;
     this.localId = welcome.id;
     this.localName = welcome.name ?? requestedName;
     for (const [x, y, z, name] of welcome.edits) if (!this.applyBlock(x, y, z, name)) this.skippedEdits++;
     for (const p of welcome.players) {
-      if (p.id !== this.localId) this.remotes.set(p.id, new RemotePlayer(p.id, p.name, p.state));
+      if (p.id !== this.localId) this.remotes.set(p.id, new RemotePlayer(p.id, p.name, p.state, this.period));
     }
 
     conn.onMessage((raw) => {
@@ -181,10 +183,13 @@ export class ClientSession implements Session {
           if (id !== this.localId) this.remotes.get(id)?.setTarget({ x, y, z, yaw, pitch });
         }
         break;
+      case "tp":
+        this.game.teleport(msg.x, msg.z, msg.yaw);
+        break;
       case "join":
         // Un hôte hostile ne peut pas faire grossir la liste sans limite.
         if (msg.p.id !== this.localId && (this.remotes.has(msg.p.id) || this.remotes.size < MAX_PLAYERS)) {
-          this.remotes.set(msg.p.id, new RemotePlayer(msg.p.id, msg.p.name, msg.p.state));
+          this.remotes.set(msg.p.id, new RemotePlayer(msg.p.id, msg.p.name, msg.p.state, this.period));
           this.onPlayerJoin?.(msg.p.id, msg.p.name);
         }
         break;

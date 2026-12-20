@@ -16,6 +16,7 @@ import {
   type StateTuple,
 } from "./protocol";
 import { DayClock } from "../world/daycycle";
+import { nearest } from "../world/topology";
 import { RemotePlayer } from "./remotePlayers";
 import type { Session } from "./session";
 import type { Connection } from "./transport";
@@ -166,6 +167,17 @@ export class HostSession implements Session {
     }
   }
 
+  /** Téléporte un joueur distant : sa position est recalée côté hôte (sinon son saut serait refusé) puis annoncée. */
+  teleportRemote(id: number, x: number, z: number, yaw: number): void {
+    const e = this.ready().find((c) => c.id === id);
+    if (!e) return;
+    const y = Game.surfaceY(this.game.world, x, z);
+    e.state = { x, y, z, yaw, pitch: 0 };
+    e.stateAt = this.now();
+    this.remotes.get(id)?.setTarget(e.state);
+    e.conn.send({ t: "tp", x, z, yaw } satisfies HostMsg);
+  }
+
   dispose(): void {
     for (const e of [...this.entries]) e.conn.close();
     this.entries.clear();
@@ -226,6 +238,7 @@ export class HostSession implements Session {
     const world = this.game.world;
     const id = this.nextId++;
     const spawn = this.spawnState();
+    const period = world.topology?.period ?? 0;
     // Pas de doublon ni de nom réservé : sinon un joueur peut se faire passer pour l'hôte ou pour un message système.
     const name = uniqueName(msg.name, [this.localName, ...this.ready().map((e) => e.name)]);
     entry.id = id;
@@ -237,23 +250,29 @@ export class HostSession implements Session {
     for (const e of this.ready()) if (e.id !== id) players.push({ id: e.id, name: e.name, state: e.state });
     const edits = [...world.allEdits()].map((e): [number, number, number, string] => [e.x, e.y, e.z, world.registry.get(e.id).name]);
 
-    entry.conn.send({ t: "welcome", v: PROTOCOL_VERSION, id, seed: this.seed, name, players, edits, mods: this.mods } satisfies HostMsg);
+    entry.conn.send({ t: "welcome", v: PROTOCOL_VERSION, id, seed: this.seed, ...(world.profile ? { world: world.profile } : {}), name, players, edits, mods: this.mods } satisfies HostMsg);
     this.broadcast({ t: "join", p: { id, name, state: spawn } }, id);
-    this.remotes.set(id, new RemotePlayer(id, name, spawn));
+    this.remotes.set(id, new RemotePlayer(id, name, spawn, period));
     this.onPlayersChanged?.();
     this.onPlayerJoin?.(id, name);
   }
 
   private spawnState(): PlayerState {
-    return { x: 0.5, y: Game.surfaceY(this.game.world, 0.5, 0.5), z: 0.5, yaw: 0, pitch: 0 };
+    const [x, y, z] = this.game.spawn;
+    return { x, y, z, yaw: 0, pitch: 0 };
   }
 
   /** Accepte une position seulement si elle est atteignable à vitesse humaine depuis la précédente. */
   private updateState(entry: ClientEntry & { id: number; state: PlayerState }, s: PlayerState): void {
     const now = this.now();
     const elapsed = Math.max(0, now - entry.stateAt) / 1000;
-    const moved = Math.hypot(s.x - entry.state.x, s.y - entry.state.y, s.z - entry.state.z);
-    if (moved > MAX_PLAYER_SPEED * elapsed + POSITION_SLACK) {
+    // Sur un tore, passer le bord est un saut d'un côté du monde à l'autre : on mesure l'écart sur la copie la plus proche.
+    const period = this.game.world.topology?.period ?? 0;
+    const moved = Math.hypot(nearest(s.x - entry.state.x, period), s.y - entry.state.y, nearest(s.z - entry.state.z, period));
+    // Retour au point d'apparition (zone de sécurité, chute dans le vide) : seul saut accepté.
+    const [sx, , sz] = this.game.spawn;
+    const respawn = Math.hypot(nearest(s.x - sx, period), nearest(s.z - sz, period)) < 3;
+    if (!respawn && moved > MAX_PLAYER_SPEED * elapsed + POSITION_SLACK) {
       // Téléportation : la position est ignorée (et la date conservée, la tolérance grandit avec le temps).
       if (++entry.invalid > MAX_INVALID_MESSAGES) entry.conn.close();
       return;
@@ -267,7 +286,8 @@ export class HostSession implements Session {
     const world = this.game.world;
     const { x, y, z } = msg;
     const s = entry.state;
-    const dist = Math.hypot(x + 0.5 - s.x, y + 0.5 - (s.y + EYE_HEIGHT), z + 0.5 - s.z);
+    const period = world.topology?.period ?? 0;
+    const dist = Math.hypot(nearest(x + 0.5 - s.x, period), y + 0.5 - (s.y + EYE_HEIGHT), nearest(z + 0.5 - s.z, period));
     const blockId = world.registry.idOf(msg.b);
 
     if (!entry.editLimit.take()) {
@@ -283,7 +303,10 @@ export class HostSession implements Session {
       this.correct(entry, x, y, z);
       return;
     }
-    world.setBlock(x, y, z, blockId);
+    if (!world.setBlock(x, y, z, blockId)) {
+      this.correct(entry, x, y, z); // bloc incassable, mur invisible ou déjà en place
+      return;
+    }
     this.broadcast({ t: "setBlock", x, y, z, b: msg.b }); // y compris l'émetteur : confirmation
   }
 

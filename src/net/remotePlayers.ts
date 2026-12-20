@@ -1,3 +1,4 @@
+import { nearest } from "../world/topology";
 import type { PlayerState } from "./protocol";
 
 /** Joueur distant : dernier état reçu + état lissé pour l'affichage. */
@@ -11,6 +12,8 @@ export class RemotePlayer {
     readonly id: number,
     readonly name: string,
     state: PlayerState,
+    /** Période du monde (tore) : une position qui passe le bord est ramenée à la copie proche, sans traverser la carte. */
+    private period = 0,
   ) {
     this.target = { ...state };
     this.shown = { ...state };
@@ -18,6 +21,10 @@ export class RemotePlayer {
 
   setTarget(s: PlayerState): void {
     this.target = { ...s };
+    if (this.period > 0) {
+      this.target.x = this.shown.x + nearest(s.x - this.shown.x, this.period);
+      this.target.z = this.shown.z + nearest(s.z - this.shown.z, this.period);
+    }
   }
 
   /** Lissage exponentiel indépendant du framerate (comble les 20 Hz d'envoi). */
