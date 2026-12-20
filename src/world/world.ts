@@ -1,5 +1,6 @@
 import { AIR, type BlockRegistry } from "./blocks";
 import { blockIndex, CHUNK_SIZE, Chunk, chunkKey, FLAT_HEIGHT } from "./chunk";
+import { UP_Y, type UpIndex } from "./frames";
 
 export type ChunkGenerator = (chunk: Chunk) => void;
 
@@ -31,6 +32,12 @@ export class World {
     readonly yMin: number = 0,
     readonly yMax: number = FLAT_HEIGHT,
   ) {}
+
+  /**
+   * Orientation du haut (gravité) au point donné, `current` étant l'orientation actuelle (pour l'hystérésis).
+   * Monde plat : toujours +Y ; une planète cubique remplace cette fonction.
+   */
+  upAt: (x: number, y: number, z: number, current: UpIndex) => UpIndex = () => UP_Y;
 
   /** Vrai si la hauteur y est dans le monde (au-delà, les blocs sont de l'air et rien ne s'écrit). */
   contains(y: number): boolean {

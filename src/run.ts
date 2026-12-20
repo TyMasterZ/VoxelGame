@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { frameOf } from "./world/frames";
 import type { Game } from "./game";
 import { Input } from "./core/input";
 import { startLoop } from "./core/loop";
@@ -83,9 +84,26 @@ export function runGame({ world, game, session, seed, active, notices = [], room
         report({ slowDetail: slowDetail.splice(0), suspicious, lookFrames: look.frames, lookMoved: look.moved, lookMeanPx: +m.toFixed(2), lookSdPx: +sd.toFixed(2), mouseEvents: look.events - 0, fps: +s.fps.toFixed(1), worstMs: +s.worstMs.toFixed(1), slow: s.slow, top, chunksMs: +s.chunksMs.toFixed(2), renderMs: +s.renderMs.toFixed(2), calls: s.calls, triangles: s.triangles, meshes: s.meshes, turn: +turn.toFixed(2), speed: +speed.toFixed(1), locked: document.pointerLockElement !== null, hidden: document.hidden });
       }),
   );
+  // Orientation de la caméra : toujours celle du regard ; quand la gravité bascule (arête d'une planète), un
+  // décalage de rotation, qui s'efface en une fraction de seconde, adoucit le saut de 90°.
+  const camOffset = new THREE.Quaternion();
+  const camIdentity = new THREE.Quaternion();
+  const camTarget = new THREE.Quaternion();
+  const turnQuat = new THREE.Quaternion();
+  const turnFrom = new THREE.Vector3();
+  const turnTo = new THREE.Vector3();
+  game.player.onGravityTurn = (from, to) => {
+    const [fx, fy, fz] = frameOf(from).up;
+    const [tx, ty, tz] = frameOf(to).up;
+    turnQuat.setFromUnitVectors(turnFrom.set(fx, fy, fz), turnTo.set(tx, ty, tz));
+    camOffset.multiply(turnQuat.invert());
+  };
+  const camBack = new THREE.Vector3();
+  const camRight = new THREE.Vector3();
+  const camTop = new THREE.Vector3();
+  const camBasis = new THREE.Matrix4();
   const hud = new Hud(document.body, game, atlas?.tileUrl);
   input.onLockChange((locked) => hud.setLocked(locked));
-  view.camera.rotation.order = "YXZ";
 
   // Commandes proposées par Tab dans le chat : celles du jeu, puis celles des mods (sans doublon).
   const availableCommands = (): CommandSpec[] => {
@@ -206,7 +224,16 @@ export function runGame({ world, game, session, seed, active, notices = [], room
     const p = game.player;
     const [ex, ey, ez] = p.eye();
     view.camera.position.set(ex, ey, ez);
-    view.camera.rotation.set(p.pitch, p.yaw, 0);
+    const [ux, uy, uz] = p.up();
+    const [lx, ly, lz] = p.lookDir();
+    camBack.set(-lx, -ly, -lz);
+    camRight.set(uy * camBack.z - uz * camBack.y, uz * camBack.x - ux * camBack.z, ux * camBack.y - uy * camBack.x);
+    if (camRight.lengthSq() < 1e-8) camRight.set(1, 0, 0);
+    camRight.normalize();
+    camTop.crossVectors(camBack, camRight);
+    camTarget.setFromRotationMatrix(camBasis.makeBasis(camRight, camTop, camBack));
+    camOffset.slerp(camIdentity, 1 - Math.exp(-dt * 8));
+    view.camera.quaternion.copy(camOffset).multiply(camTarget);
 
     const t = game.target;
     outline.visible = t !== null;
