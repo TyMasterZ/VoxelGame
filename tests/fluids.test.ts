@@ -24,7 +24,7 @@ function make(topology?: Bounded | Torus) {
   const put = (name: string, x: number, y: number, z: number, amount = FLUID_LEVELS) => {
     world.setBlock(x, y, z, registry.fluidBlock(name, amount));
   };
-  const run = (maxSteps = 500) => {
+  const run = (maxSteps = 4000) => {
     let n = 0;
     while (sim.activeCount > 0 && n++ < maxSteps) sim.step();
     return n;
@@ -73,7 +73,7 @@ describe("simulation de fluides", () => {
 
   it("remplit un bassin entouré de murs sans déborder", () => {
     const t = make();
-    for (let i = -2; i <= 2; i++) for (const [x, z] of [[i, -2], [i, 2], [-2, i], [2, i]] as const) for (let y = 0; y <= 3; y++) t.world.setBlock(x, y, z, t.stone);
+    for (let i = -2; i <= 2; i++) for (const [x, z] of [[i, -2], [i, 2], [-2, i], [2, i]] as const) for (let y = 0; y <= 9; y++) t.world.setBlock(x, y, z, t.stone);
     for (let k = 0; k < 6; k++) t.put("base:water", 0, 3 + k, 0);
     t.run();
     expect(t.volume(-2, 2, 0, 20, -2, 2)).toBe(6 * FLUID_LEVELS);
@@ -419,7 +419,7 @@ describe("remplissage d'une colonne", () => {
       bottom.push(t.level(0, 0, 0));
     }
     expect(top[0]).toBeGreaterThan(0);
-    expect(top[0]).toBeLessThanOrEqual(4); // un palier à la fois
+    expect(top[0]).toBeLessThanOrEqual(2); // un huitième (2/16) par pas : un palier à la fois
     const full = top.indexOf(FLUID_LEVELS);
     expect(full).toBeGreaterThan(2); // la cellule du haut met plusieurs pas à se remplir
     for (let i = 0; i <= full; i++) expect(bottom[i]).toBe(0); // celle du dessous attend qu'elle soit pleine

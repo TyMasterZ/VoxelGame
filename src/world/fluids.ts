@@ -38,8 +38,8 @@ export interface FluidChange {
 
 /** Distance maximale (en cases) à laquelle une cellule bloquée cherche un trou. */
 const DROP_RADIUS = 8;
-/** Quantité (sur 16) qu'une cellule déverse au plus vers le bas à chaque pas : une cellule se remplit en 4 pas (0,2 s). */
-const FALL_RATE = 4;
+/** Quantité (sur 16) qu'une cellule déverse au plus vers le bas à chaque pas : un huitième par pas : une cellule se remplit en 8 pas (0,4 s). */
+const FALL_RATE = 2;
 const HORIZONTAL: readonly (readonly [number, number])[] = [
   [0, -1],
   [1, 0],
@@ -276,7 +276,14 @@ export class FluidSim {
         });
         continue;
       }
-      const flows = options.map((o) => Math.max(1, Math.floor(o.diff / (options.length + 1))));
+      // Diffusion stable : coefficient 1/5 (4 voisins + soi), sans plancher à 1, sinon l'eau oscille d'une case à l'autre sans jamais
+      // se poser. Quand tous les écarts sont trop petits pour ce coefficient, une unité passe vers l'unique voisin le plus bas.
+      let flows = options.map((o) => Math.floor(o.diff / 5));
+      if (flows.every((f) => f === 0)) {
+        const low = Math.max(...options.map((o) => o.diff));
+        const lowest = options.filter((o) => o.diff === low);
+        flows = options.map((o) => (lowest.length === 1 && o === lowest[0] ? 1 : 0));
+      }
       const total = flows.reduce((a, b) => a + b, 0);
       const alloc = flows.slice();
       if (!here.source && total > here.amount) {

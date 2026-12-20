@@ -75,8 +75,11 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
       const cz = z - (k >> 1);
       const d = registry.get(blockAt(cx, y, cz));
       if (d.fluid?.fluid === fluid) {
-        if (registry.get(blockAt(cx, y + 1, cz)).fluid?.fluid === fluid) return 1;
-        sum += d.fluid.level / FLUID_LEVELS;
+        // Une cellule alimentée par le haut ne laisse passer que si elle est pleine : si elle a déjà du fluide dessous, elle s'affiche
+        // pleine, sans suivre les petits va-et-vient de son niveau réel. Sinon elle monte, un huitième après l'autre.
+        const fed = registry.get(blockAt(cx, y + 1, cz)).fluid?.fluid === fluid;
+        const passing = fed && registry.get(blockAt(cx, y - 1, cz)).fluid?.fluid === fluid;
+        sum += passing || d.fluid.level === FLUID_LEVELS ? 1 : d.fluid.level / FLUID_LEVELS;
         n++;
       }
     }
