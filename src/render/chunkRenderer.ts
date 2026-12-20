@@ -16,6 +16,19 @@ export interface ChunkRendererOptions {
 }
 
 /** Un chunk traité : son maillage, ou `null` s'il n'a aucune face visible (air, roche pleine). */
+/** État d'animation d'un coin de surface : on glisse de `prev` à `cur` depuis `birth` (secondes). */
+interface FluidTop {
+  prev: number;
+  cur: number;
+  birth: number;
+}
+
+const MORPH_SECONDS = 0.12;
+const morphed = (t: FluidTop, now: number): number => {
+  const u = Math.min(1, Math.max(0, (now - t.birth) / MORPH_SECONDS));
+  return t.prev + (t.cur - t.prev) * u * u * (3 - 2 * u);
+};
+
 interface Entry {
   cx: number;
   cy: number;
@@ -24,7 +37,7 @@ interface Entry {
   /** Surface des fluides du chunk (translucide), s'il en contient. */
   fluid?: THREE.Mesh;
   /** Hauteur de chaque coin de surface au dernier maillage (clé du mesher → y local), pour animer le changement. */
-  tops?: Map<number, number>;
+  tops?: Map<number, FluidTop>;
   /** Placement actuel dans le repère du joueur (tore : change quand le joueur s'approche d'un bord). */
   place: Placement;
 }
@@ -61,7 +74,7 @@ export class ChunkRenderer {
           "#include <begin_vertex>",
           `#include <begin_vertex>
           if (aTop > 0.5) {
-            float k = clamp((uTime - aBirth) / 0.12, 0.0, 1.0);
+            float k = clamp((uTime - aBirth) / ${MORPH_SECONDS.toFixed(2)}, 0.0, 1.0);
             transformed.y = mix(aPrev, transformed.y, k * k * (3.0 - 2.0 * k));
             vec4 wp = modelMatrix * vec4(transformed, 1.0);
             transformed.y += 0.02 * (sin(wp.x * 1.7 + uTime * 1.3) + sin(wp.z * 2.1 - uTime * 1.7 + wp.x * 0.6));
@@ -174,7 +187,7 @@ export class ChunkRenderer {
     const previous = old?.tops;
     if (old) this.dispose(key, old);
     let fluid: THREE.Mesh | undefined;
-    let tops: Map<number, number> | undefined;
+    let tops: Map<number, FluidTop> | undefined;
     if (data.fluid) {
       const n = data.fluid.tops.length;
       const aPrev = new Float32Array(n);
@@ -190,11 +203,17 @@ export class ChunkRenderer {
           continue;
         }
         aTop[i] = 1;
-        tops.set(k, y);
-        // Premier maillage du chunk : pas d'animation ; sinon un coin nouveau monte depuis le fond de sa couche.
-        const before = previous ? (previous.get(k) ?? Math.floor(k / (17 * 17))) : y;
-        aPrev[i] = before;
-        aBirth[i] = before === y ? 0 : now;
+        let top = tops.get(k);
+        if (!top) {
+          const old = previous?.get(k);
+          if (!previous) top = { prev: y, cur: y, birth: 0 }; // premier maillage du chunk : pas d'animation
+          else if (!old) top = { prev: Math.floor(k / (17 * 17)), cur: y, birth: now }; // coin nouveau : monte depuis le fond de sa couche
+          else if (old.cur === y) top = old; // inchangé : l'animation en cours continue
+          else top = { prev: morphed(old, now), cur: y, birth: now }; // repart de la hauteur réellement affichée
+          tops.set(k, top);
+        }
+        aPrev[i] = top.prev;
+        aBirth[i] = top.birth;
       }
       const fg = new THREE.BufferGeometry();
       fg.setAttribute("position", new THREE.BufferAttribute(data.fluid.positions, 3));
