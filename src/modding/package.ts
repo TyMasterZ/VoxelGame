@@ -2,6 +2,7 @@ import { sha256Hex } from "./sha256";
 import {
   API_VERSION,
   type BlockSpec,
+  type FluidSpec,
   MAX_DEPENDENCIES,
   MAX_FILE_BYTES,
   MAX_ORES_PER_MOD,
@@ -17,11 +18,12 @@ import { TILE_SIZE } from "../world/atlasLayout";
 import { WORLD_MAX_Y, WORLD_MIN_Y } from "../world/chunk";
 
 /** Fichiers lus dans un dossier de mod ; tout le reste (README, images…) est ignoré. */
-export const MOD_FILE_NAMES = ["mod.json", "blocks.json", "worldgen.json", "main.js"] as const;
+export const MOD_FILE_NAMES = ["mod.json", "blocks.json", "fluids.json", "worldgen.json", "main.js"] as const;
 
 export interface ModPackage {
   manifest: ModManifest;
   blocks: BlockSpec[];
+  fluids: FluidSpec[];
   ores: OreSpec[];
   /** Textures PNG du mod : nom court → contenu en base64. */
   textures: Map<string, string>;
@@ -177,6 +179,33 @@ function parseManifest(raw: unknown): ModManifest {
   return { id: raw.id, name: raw.name.trim(), version: raw.version, apiVersion: API_VERSION, dependencies: deps as string[], description };
 }
 
+function parseFluids(raw: unknown, blocks: readonly BlockSpec[]): FluidSpec[] {
+  if (!isObj(raw) || !Array.isArray(raw.fluids)) throw new Error('fluids.json : { "fluids": [...] } attendu');
+  const out: FluidSpec[] = [];
+  const names = new Set<string>();
+  raw.fluids.forEach((f: unknown, i: number) => {
+    const where = `fluids.json[${i}]`;
+    if (!isObj(f)) throw new Error(`${where} : fluide invalide`);
+    if (typeof f.name !== "string" || !SHORT_NAME_RE.test(f.name)) throw new Error(`${where} : nom de fluide invalide (a-z, 0-9, _ ; commence par une lettre)`);
+    if (names.has(f.name)) throw new Error(`fluids.json : fluide "${f.name}" en double`);
+    // Les blocs niveau <nom>_1..8 ne doivent pas entrer en collision avec un bloc du mod.
+    const prefix = `${f.name}_`;
+    for (const b of blocks) {
+      if (b.name.startsWith(prefix) && /^[1-8]$/.test(b.name.slice(prefix.length))) throw new Error(`fluids.json : le bloc "${b.name}" est réservé au fluide "${f.name}"`);
+    }
+    const color = parseColor(f.color);
+    if (color === null) throw new Error(`${where} : "color" doit être une couleur #rrggbb`);
+    const alpha = f.alpha === undefined ? 0.6 : f.alpha;
+    if (typeof alpha !== "number" || !(alpha > 0) || alpha > 1) throw new Error(`${where} : "alpha" doit être dans ]0 ; 1]`);
+    const viscosity = f.viscosity === undefined ? 1 : f.viscosity;
+    if (typeof viscosity !== "number" || !Number.isInteger(viscosity) || viscosity < 1 || viscosity > 20) throw new Error(`${where} : "viscosity" doit être un entier de 1 à 20`);
+    if (f.hot !== undefined && typeof f.hot !== "boolean") throw new Error(`${where} : "hot" doit être un booléen`);
+    names.add(f.name);
+    out.push({ name: f.name, color, alpha, viscosity, hot: f.hot === true });
+  });
+  return out;
+}
+
 function parseBlocks(raw: unknown): BlockSpec[] {
   if (!isObj(raw) || !Array.isArray(raw.blocks)) throw new Error('blocks.json : { "blocks": [...] } attendu');
   const blocks = raw.blocks.map((b, i) => parseBlockSpec(b, `blocks.json[${i}]`));
@@ -219,7 +248,9 @@ export function parseModPackage(files: ReadonlyMap<string, string>): ParseResult
     const manifest = parseManifest(parseJson(mod, "mod.json"));
     const blocksText = files.get("blocks.json");
     const oresText = files.get("worldgen.json");
+    const fluidsText = files.get("fluids.json");
     const blocks = blocksText === undefined ? [] : parseBlocks(parseJson(blocksText, "blocks.json"));
+    const fluids = fluidsText === undefined ? [] : parseFluids(parseJson(fluidsText, "fluids.json"), blocks);
     const ores = oresText === undefined ? [] : parseOres(parseJson(oresText, "worldgen.json"));
     const mainSource = files.get("main.js") ?? null;
 
@@ -255,7 +286,7 @@ export function parseModPackage(files: ReadonlyMap<string, string>): ParseResult
       stored[`textures/${name}.png`] = textures.get(name)!;
       material += `textures/${name}.png\0${textures.get(name)}\0`;
     }
-    return { ok: true, pkg: { manifest, blocks, ores, textures, mainSource, hash: contentHash(material), files: stored } };
+    return { ok: true, pkg: { manifest, blocks, fluids, ores, textures, mainSource, hash: contentHash(material), files: stored } };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : String(e) };
   }

@@ -1,3 +1,5 @@
+import { createGenerator, SEA_LEVEL, terrainHeight } from "../src/world/worldgen";
+import { createTorusGenerator } from "../src/world/torusGen";
 import { Game } from "../src/game";
 import { meshChunk } from "../src/world/mesher";
 import { describe, expect, it } from "vitest";
@@ -220,5 +222,48 @@ describe("rendu, nage et lave", () => {
     t.put("base:water", 5, 0, 5);
     t.put("base:water", 5, 1, 5);
     expect(Game.surfaceY(t.world, 5.5, 5.5)).toBe(2);
+  });
+});
+
+describe("fluides de mods et mers", () => {
+  it("un fluide de mod enregistre ses 8 niveaux et s'écoule", async () => {
+    const { parseModPackage } = await import("../src/modding/package");
+    const { ActiveMods } = await import("../src/modding/manager");
+    const r = parseModPackage(new Map([
+      ["mod.json", JSON.stringify({ id: "chimie", name: "Chimie", version: "1.0.0", apiVersion: 1 })],
+      ["fluids.json", JSON.stringify({ fluids: [{ name: "acide", color: "#33ff44", viscosity: 2 }] })],
+    ]));
+    if (!r.ok) throw new Error(r.error);
+    const registry = createDefaultRegistry();
+    new ActiveMods([r.pkg], new Map(), null, []).registerBlocks(registry);
+    expect(registry.fluidNames).toContain("chimie:acide");
+    expect(registry.get(registry.fluidBlock("chimie:acide", 3)).name).toBe("chimie:acide_3");
+    expect(registry.fluidDef("chimie:acide")?.viscosity).toBe(2);
+  });
+
+  it("monde borné et tore : l'eau comble les creux jusqu'au niveau de la mer", () => {
+    const registry = createDefaultRegistry();
+    const water = registry.fluidBlock("base:water", FLUID_LEVELS);
+    const gen = createGenerator(3, registry);
+    const world = new World(registry, gen);
+    let found = 0;
+    for (let x = -200; x < 200 && found < 5; x += 7) {
+      const h = terrainHeight(3, x, 5);
+      if (h >= SEA_LEVEL) continue;
+      found++;
+      expect(world.getBlock(x, h, 5)).not.toBe(water);
+      expect(world.getBlock(x, h + 1, 5)).toBe(water);
+      expect(world.getBlock(x, SEA_LEVEL, 5)).toBe(water);
+      expect(world.getBlock(x, SEA_LEVEL + 1, 5)).toBe(0);
+    }
+    expect(found).toBeGreaterThan(0);
+    const dry = new World(registry, createGenerator(3, registry, [], false));
+    for (let x = -200; x < 200; x += 7) expect(dry.getBlock(x, SEA_LEVEL, 5)).not.toBe(water);
+    const torus = new Torus(8);
+    const tw = new World(registry, createTorusGenerator(3, registry, torus));
+    tw.topology = torus;
+    let wet = 0;
+    for (let x = 0; x < torus.size && wet === 0; x += 5) for (let z = 0; z < torus.size; z += 5) if (tw.getBlock(x, SEA_LEVEL, z) === water) wet++;
+    expect(wet).toBeGreaterThan(0);
   });
 });

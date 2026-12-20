@@ -50,7 +50,7 @@ describe("chunks cubiques : monde plat identique à l'ancien générateur", () =
     [7, ores],
     [-123456, ores],
   ] as const)("seed %i, %i règle(s) de minerai", (seed, rules) => {
-    const world = new World(registry, createGenerator(seed, registry, rules));
+    const world = new World(registry, createGenerator(seed, registry, rules, false));
     for (const [cx, cz] of [[0, 0], [-1, 3], [5, -7], [40, 40]] as const) {
       const legacy = legacyColumn(seed, registry, rules, cx, cz);
       for (let cy = 0; cy < FLAT_HEIGHT / CHUNK_SIZE; cy++) {

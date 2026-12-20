@@ -1,4 +1,4 @@
-import type { BlockRegistry } from "./blocks";
+import { FLUID_LEVELS, type BlockRegistry } from "./blocks";
 import { CHUNK_SIZE, FLAT_HEIGHT, WORLD_MIN_Y, type Chunk } from "./chunk";
 import { fbm4, valueNoise4 } from "./noise";
 import type { Torus } from "./torus";
@@ -20,7 +20,8 @@ export function torusSafeCube(torus: Torus): { x0: number; z0: number } {
  * avec des distances respectées (échelle size/2π). Biomes en bandes : neige autour de la jonction nord-sud
  * (z = 0), sable à z = size/4 et 3·size/4, herbe ailleurs ; sable au bas du relief. Fond (y = -256) en bedrock.
  */
-export function createTorusGenerator(seed: number, registry: BlockRegistry, torus: Torus, ores: readonly OreRule[] = []): (chunk: Chunk) => void {
+export function createTorusGenerator(seed: number, registry: BlockRegistry, torus: Torus, ores: readonly OreRule[] = [], fillSea = true): (chunk: Chunk) => void {
+  const water = registry.fluidBlock("base:water", FLUID_LEVELS);
   const grass = registry.require("base:grass");
   const dirt = registry.require("base:dirt");
   const stone = registry.require("base:stone");
@@ -108,6 +109,8 @@ export function createTorusGenerator(seed: number, registry: BlockRegistry, toru
           else id = ores.length > 0 ? pickOre(seed, ores, x, y, z, stone) : stone;
           chunk.set(lx, y - baseY, lz, id);
         }
+        // Mers et lacs : l'eau comble les creux jusqu'au niveau de la mer (pas dans l'enceinte de sécurité).
+        if (fillSea && !inCube) for (let y = Math.max(h + 1, baseY, WORLD_MIN_Y); y <= Math.min(SEA_LEVEL, baseY + CHUNK_SIZE - 1); y++) chunk.set(lx, y - baseY, lz, water);
       }
     }
   };
