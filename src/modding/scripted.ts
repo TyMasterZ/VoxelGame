@@ -259,7 +259,6 @@ export class ScriptedMod {
         if (names.has(b.name)) throw new Error(`bloc "${b.name}" déclaré deux fois`);
         names.add(b.name);
       }
-      if (blocks.length > 64) throw new Error("64 blocs maximum par mod");
       const commands = msg.commands
         .filter((c) => isObj(c) && typeof c.name === "string" && typeof c.help === "string")
         .map((c) => ({ name: c.name, help: c.help }));

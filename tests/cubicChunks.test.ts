@@ -56,7 +56,8 @@ describe("chunks cubiques : monde plat identique à l'ancien générateur", () =
       for (let cy = 0; cy < FLAT_HEIGHT / CHUNK_SIZE; cy++) {
         const chunk = world.getChunk(cx, cy, cz);
         const expected = legacy.subarray(cy * CHUNK_SIZE ** 3, (cy + 1) * CHUNK_SIZE ** 3);
-        expect(Buffer.from(chunk.data).equals(Buffer.from(expected))).toBe(true);
+        const actual = Uint8Array.from({ length: CHUNK_SIZE ** 3 }, (_, i) => chunk.getIndex(i));
+        expect(Buffer.from(actual).equals(Buffer.from(expected))).toBe(true);
       }
     }
   });
@@ -111,6 +112,6 @@ describe("chunks cubiques : monde et journal", () => {
     const c = new Chunk(0, 0, 0);
     c.set(15, 15, 15, 9);
     expect(c.get(15, 15, 15)).toBe(9);
-    expect(c.data.length).toBe(4096);
+    expect(c.getIndex(4095)).toBe(9);
   });
 });

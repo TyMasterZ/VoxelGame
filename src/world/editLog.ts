@@ -5,11 +5,11 @@ const DENSE_AT = 512;
 
 /**
  * Journal des modifications d'un chunk : cellule (index 0..4095) → id de bloc. Creux (table) tant que peu de
- * cellules sont modifiées, puis dense (id + 1 ; 0 = non modifiée) pour qu'un chunk très modifié reste borné.
+ * cellules sont modifiées, puis dense (id + 1 sur 32 bits ; 0 = non modifiée) pour qu'un chunk très modifié reste borné.
  */
 export class EditLog {
   private sparse: Map<number, number> | null = new Map();
-  private dense: Uint16Array | null = null;
+  private dense: Uint32Array | null = null;
   private count = 0;
 
   get size(): number {
@@ -44,7 +44,7 @@ export class EditLog {
   }
 
   private densify(): void {
-    const d = new Uint16Array(CHUNK_VOLUME);
+    const d = new Uint32Array(CHUNK_VOLUME);
     for (const [i, id] of this.sparse!) d[i] = id + 1;
     this.dense = d;
     this.sparse = null;

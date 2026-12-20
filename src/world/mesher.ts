@@ -1,5 +1,5 @@
 import { AIR, type BlockRegistry } from "./blocks";
-import { atlasRows, tileUv } from "./atlasLayout";
+import { atlasCols, atlasRows, tileUv } from "./atlasLayout";
 import { CHUNK_SIZE, type Chunk } from "./chunk";
 import type { World } from "./world";
 
@@ -41,6 +41,7 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
   const normals: number[] = [];
   const colors: number[] = [];
   const uvs: number[] = [];
+  const cols = atlasCols(registry.textureCount);
   const rows = atlasRows(registry.textureCount);
   const indices: number[] = [];
   const baseX = chunk.cx * CHUNK_SIZE;
@@ -81,7 +82,7 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
             normals.push(dx, dy, dz);
             colors.push(r, g, b);
             // Coins dans l'ordre bas-gauche, bas-droite, haut-droite, haut-gauche.
-            uvs.push(...tileUv(tile, rows, c === 1 || c === 2 ? 1 : 0, c >= 2 ? 1 : 0));
+            uvs.push(...tileUv(tile, cols, rows, c === 1 || c === 2 ? 1 : 0, c >= 2 ? 1 : 0));
           }
           indices.push(first, first + 1, first + 2, first, first + 2, first + 3);
           faceCount++;

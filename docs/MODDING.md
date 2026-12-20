@@ -48,7 +48,7 @@ Seuls ces fichiers sont lus (le reste du dossier est ignoré) ; les fichiers tex
 - `top` : couleur (`"#rrggbb"` ou entier), obligatoire sauf si le bloc a une texture ; `side` et `bottom` valent `top` par défaut. La couleur sert aux faces sans texture.
 - `texture` : nom d'une texture appliquée à toutes les faces. `textures` : `{ "top": …, "side": …, "bottom": … }` pour les distinguer ; `side` vaut `top` par défaut, `bottom` vaut `side`. Un nom `rubis` désigne le fichier `textures/rubis.png` du mod.
 - `solid` (défaut `true`), `transparent` (défaut `false`).
-- 64 blocs maximum par mod, 255 au total dans le jeu.
+- Aucun plafond de nombre de blocs (par mod ni au total). Un bloc est identifié par son nom `mod:nom` ; l'entier interne n'est qu'un index local (jamais échangé ni enregistré). Seules les tailles en octets ci-dessous limitent un mod.
 
 ## Textures
 
@@ -57,7 +57,7 @@ Seuls ces fichiers sont lus (le reste du dossier est ignoré) ; les fichiers tex
 ```
 
 - Fichiers `textures/<nom>.png`, `<nom>` en `a-z`, `0-9`, `_` (commence par une lettre).
-- **Exactement 16×16 pixels**, 16 Kio maximum, 64 textures par mod. Un autre format ou une autre taille fait refuser le mod avec un message.
+- **Exactement 16×16 pixels**, 16 Kio maximum par texture (pas de plafond de nombre ; l'atlas s'agrandit, jusqu'à la taille de texture des cartes graphiques). Un autre format ou une autre taille fait refuser le mod avec un message.
 - Le jeu assemble toutes les textures (jeu de base et mods) dans un atlas ; l'affichage est net, sans lissage. Pour changer l'aspect d'un bloc, changez le PNG : le hash du mod change, donc les joueurs doivent tous avoir la même version.
 - Les blocs déclarés par script (`api.registerBlock`) acceptent les mêmes champs `texture` / `textures` ; une texture absente du dossier fait écarter le mod.
 - Le mod exemple montre `rubis.png` (données) et `or.png` (script).

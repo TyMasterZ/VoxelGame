@@ -65,7 +65,7 @@ export class World {
       chunk = new Chunk(cx, cy, cz);
       this.generate(chunk);
       const edits = this.edits.get(key);
-      if (edits) for (const [index, id] of edits) chunk.data[index] = id;
+      if (edits) for (const [index, id] of edits) chunk.setIndex(index, id);
       this.chunks.set(key, chunk);
     }
     return chunk;
@@ -200,7 +200,7 @@ export class World {
     for (const [index, id] of cells) {
       if (index < 0 || index >= CHUNK_SIZE ** 3) continue;
       if (log.set(index, id)) this.editTotal++;
-      if (chunk) chunk.data[index] = id;
+      if (chunk) chunk.setIndex(index, id);
       any = true;
     }
     if (!any) {

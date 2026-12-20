@@ -10,7 +10,7 @@ export const MAX_NAME_LENGTH = 16;
 /** Un lot de synchronisation tient dans un message de liaison de données (≈ 50 Kio) ; le journal total, lui, n'est pas borné. */
 export const MAX_BATCH_CELLS = 4096;
 export const MAX_BATCH_CHUNKS = 64;
-const MAX_BATCH_NAMES = 256;
+const MAX_BATCH_NAMES = 4096;
 const COORD_LIMIT = 1_000_000;
 const MAX_BLOCK_NAME = 64;
 

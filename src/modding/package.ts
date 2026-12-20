@@ -2,11 +2,9 @@ import { sha256Hex } from "./sha256";
 import {
   API_VERSION,
   type BlockSpec,
-  MAX_BLOCKS_PER_MOD,
   MAX_DEPENDENCIES,
   MAX_FILE_BYTES,
   MAX_ORES_PER_MOD,
-  MAX_TEXTURES_PER_MOD,
   MAX_TEXTURE_BYTES,
   MOD_ID_RE,
   type ModManifest,
@@ -180,7 +178,6 @@ function parseManifest(raw: unknown): ModManifest {
 
 function parseBlocks(raw: unknown): BlockSpec[] {
   if (!isObj(raw) || !Array.isArray(raw.blocks)) throw new Error('blocks.json : { "blocks": [...] } attendu');
-  if (raw.blocks.length > MAX_BLOCKS_PER_MOD) throw new Error(`blocks.json : ${MAX_BLOCKS_PER_MOD} blocs maximum`);
   const blocks = raw.blocks.map((b, i) => parseBlockSpec(b, `blocks.json[${i}]`));
   const names = new Set<string>();
   for (const b of blocks) {
@@ -232,7 +229,6 @@ export function parseModPackage(files: ReadonlyMap<string, string>): ParseResult
       validatePng(data, m[1]!);
       textures.set(m[1]!, data);
     }
-    if (textures.size > MAX_TEXTURES_PER_MOD) throw new Error(`${MAX_TEXTURES_PER_MOD} textures maximum par mod`);
     for (const b of blocks) {
       for (const t of texturesUsedBy(b)) {
         if (!textures.has(t)) throw new Error(`blocks.json : le bloc "${b.name}" utilise la texture "${t}" absente de textures/${t}.png`);
