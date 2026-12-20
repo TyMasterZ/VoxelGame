@@ -1,6 +1,10 @@
 export const CHUNK_SIZE = 16;
 export const CHUNK_VOLUME = CHUNK_SIZE * CHUNK_SIZE * CHUNK_SIZE;
-/** Hauteur du monde plat, en blocs : y ∈ [0, 64[ (soit 4 chunks cubiques empilés). */
+/** Fond du monde : la bedrock occupe y = WORLD_MIN_Y. */
+export const WORLD_MIN_Y = -256;
+/** Plafond du monde (exclu) : on ne peut ni aller ni construire à y ≥ WORLD_MAX_Y. Soit 32 chunks cubiques empilés. */
+export const WORLD_MAX_Y = 256;
+/** Plafond du relief généré, en blocs : au-dessus, le générateur ne produit que de l'air (le joueur peut y construire). */
 export const FLAT_HEIGHT = 64;
 
 /** Index linéaire d'un bloc local (x, y, z dans [0,16)). */

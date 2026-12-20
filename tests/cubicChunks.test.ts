@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { createDefaultRegistry } from "../src/world/blocks";
-import { CHUNK_SIZE, Chunk, FLAT_HEIGHT, chunkKey } from "../src/world/chunk";
+import { CHUNK_SIZE, Chunk, FLAT_HEIGHT, WORLD_MAX_Y, WORLD_MIN_Y, chunkKey } from "../src/world/chunk";
 import { hash3 } from "../src/world/noise";
 import { World } from "../src/world/world";
 import { type OreRule, SEA_LEVEL, createGenerator, terrainHeight } from "../src/world/worldgen";
@@ -64,12 +64,12 @@ describe("chunks cubiques : monde plat identique à l'ancien générateur", () =
 
   test("hors de la dalle : de l'air, et rien ne s'écrit", () => {
     const world = new World(registry, createGenerator(3, registry));
-    expect(world.getBlock(0, -1, 0)).toBe(0);
-    expect(world.getBlock(0, FLAT_HEIGHT, 0)).toBe(0);
-    expect(world.setBlock(0, -1, 0, registry.require("base:stone"))).toBe(false);
-    expect(world.contains(0)).toBe(true);
-    expect(world.contains(FLAT_HEIGHT - 1)).toBe(true);
-    expect(world.contains(FLAT_HEIGHT)).toBe(false);
+    expect(world.getBlock(0, WORLD_MIN_Y - 1, 0)).toBe(0);
+    expect(world.getBlock(0, WORLD_MAX_Y, 0)).toBe(0);
+    expect(world.setBlock(0, WORLD_MIN_Y - 1, 0, registry.require("base:stone"))).toBe(false);
+    expect(world.contains(WORLD_MIN_Y)).toBe(true);
+    expect(world.contains(WORLD_MAX_Y - 1)).toBe(true);
+    expect(world.contains(WORLD_MAX_Y)).toBe(false);
   });
 });
 

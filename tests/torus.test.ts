@@ -1,3 +1,4 @@
+import { WORLD_MIN_Y } from "../src/world/chunk";
 import { describe, expect, it } from "vitest";
 import { Torus } from "../src/world/torus";
 import { createTorusGenerator, SAFE_FLOOR, SAFE_SIZE, torusSafeCube } from "../src/world/torusGen";
@@ -81,8 +82,9 @@ describe("monde en tore", () => {
   it("fond en bedrock incassable et enceinte de sécurité", () => {
     const { w, torus, registry } = make();
     const bedrock = registry.require("base:bedrock");
-    expect(w.getBlock(40, 0, 40)).toBe(bedrock);
-    expect(w.setBlock(40, 0, 40, 0)).toBe(false);
+    expect(w.getBlock(40, WORLD_MIN_Y, 40)).toBe(bedrock);
+    expect(w.setBlock(40, WORLD_MIN_Y, 40, 0)).toBe(false);
+    expect(w.getBlock(40, WORLD_MIN_Y + 1, 40)).not.toBe(bedrock);
     const c = torusSafeCube(torus);
     expect(w.getBlock(c.x0, SAFE_FLOOR, c.z0)).toBe(bedrock);
     expect(w.getBlock(c.x0 + 5, SAFE_FLOOR + 5, c.z0 + 5)).toBe(0);

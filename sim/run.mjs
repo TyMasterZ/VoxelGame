@@ -52,7 +52,7 @@ async function step(name, fn) {
 
 const blockAt = (x, y, z) => `window.__agaf.world.getBlock(${x},${y},${z})`;
 const surface = (x, z) =>
-  `(() => { const w = window.__agaf.world; for (let y = 63; y >= 0; y--) if (w.registry.get(w.getBlock(${x},y,${z})).solid) return y + 1; return 0; })()`;
+  `(() => { const w = window.__agaf.world; for (let y = 63; y >= -256; y--) if (w.registry.get(w.getBlock(${x},y,${z})).solid) return y + 1; return 0; })()`;
 
 async function main() {
   // Relançable après un échec survenu pendant la coupure réseau de B.

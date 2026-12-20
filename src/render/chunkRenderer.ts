@@ -69,14 +69,13 @@ export class ChunkRenderer {
     const pcz = Math.floor(pz / CHUNK_SIZE);
     const vd = this.options.viewDistance;
     const topology = this.world.topology;
-    // Un monde borné en hauteur (dalle) charge des colonnes entières ; sans bornes, une sphère autour du joueur.
-    const bounded = Number.isFinite(this.world.yMin) && Number.isFinite(this.world.yMax);
-    const distance = (dx: number, dy: number, dz: number) => (bounded ? Math.hypot(dx, dz) : Math.hypot(dx, dy, dz));
+    // Sphère de chunks autour du joueur, limitée aux couches du monde (le sous-sol profond n'est chargé qu'à proximité).
+    const distance = (dx: number, dy: number, dz: number) => Math.hypot(dx, dy, dz);
 
     for (const key of this.world.takeDirty()) this.remesh.add(key);
 
-    const minCy = bounded ? Math.floor(this.world.yMin / CHUNK_SIZE) : pcy - vd - 1;
-    const maxCy = bounded ? Math.ceil(this.world.yMax / CHUNK_SIZE) - 1 : pcy + vd + 1;
+    const minCy = Math.max(pcy - vd - 1, Math.floor(this.world.yMin / CHUNK_SIZE));
+    const maxCy = Math.min(pcy + vd + 1, Math.ceil(this.world.yMax / CHUNK_SIZE) - 1);
     // Chunks du champ de vision (marge de 1 pour éviter les va-et-vient) : clé canonique et placement dans le repère du joueur.
     const keep = new Set<string>();
     const queue: Wanted[] = [];

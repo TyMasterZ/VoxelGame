@@ -14,6 +14,7 @@ import {
   VERSION_RE,
 } from "./api";
 import { TILE_SIZE } from "../world/atlasLayout";
+import { WORLD_MAX_Y, WORLD_MIN_Y } from "../world/chunk";
 
 /** Fichiers lus dans un dossier de mod ; tout le reste (README, images…) est ignoré. */
 export const MOD_FILE_NAMES = ["mod.json", "blocks.json", "worldgen.json", "main.js"] as const;
@@ -196,8 +197,8 @@ function parseOres(raw: unknown): OreSpec[] {
     if (!isObj(o)) throw new Error(`${where} : objet attendu`);
     if (typeof o.block !== "string" || !/^([a-z][a-z0-9_]{1,31}:)?[a-z][a-z0-9_]{0,31}$/.test(o.block)) throw new Error(`${where} : "block" invalide`);
     const { minY, maxY, chance } = o;
-    if (typeof minY !== "number" || typeof maxY !== "number" || !Number.isInteger(minY) || !Number.isInteger(maxY) || minY < 0 || maxY > 63 || minY > maxY) {
-      throw new Error(`${where} : "minY"/"maxY" doivent être des entiers 0..63 avec minY ≤ maxY`);
+    if (typeof minY !== "number" || typeof maxY !== "number" || !Number.isInteger(minY) || !Number.isInteger(maxY) || minY < WORLD_MIN_Y || maxY >= WORLD_MAX_Y || minY > maxY) {
+      throw new Error(`${where} : "minY"/"maxY" doivent être des entiers ${WORLD_MIN_Y}..${WORLD_MAX_Y - 1} avec minY ≤ maxY`);
     }
     if (typeof chance !== "number" || !(chance > 0) || chance > 0.5) throw new Error(`${where} : "chance" doit être dans ]0 ; 0,5]`);
     return { block: o.block, minY, maxY, chance };

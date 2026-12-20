@@ -1,5 +1,5 @@
 import type { BlockRegistry } from "./blocks";
-import { CHUNK_SIZE, FLAT_HEIGHT, type Chunk } from "./chunk";
+import { CHUNK_SIZE, FLAT_HEIGHT, WORLD_MIN_Y, type Chunk } from "./chunk";
 import { fbm2, hash3 } from "./noise";
 
 export const SEA_LEVEL = 24;
@@ -46,8 +46,9 @@ export function createGenerator(seed: number, registry: BlockRegistry, ores: rea
 
   return (chunk) => {
     const baseY = chunk.cy * CHUNK_SIZE;
-    if (baseY < 0 || baseY >= FLAT_HEIGHT) return; // hors de la dalle : de l'air
+    if (baseY + CHUNK_SIZE <= WORLD_MIN_Y || baseY >= FLAT_HEIGHT) return; // sous le fond ou au-dessus du relief : de l'air
     const column = columnHeights(chunk.cx, chunk.cz);
+    const yStart = Math.max(baseY, WORLD_MIN_Y);
     for (let lz = 0; lz < CHUNK_SIZE; lz++) {
       for (let lx = 0; lx < CHUNK_SIZE; lx++) {
         const wx = chunk.cx * CHUNK_SIZE + lx;
@@ -55,7 +56,7 @@ export function createGenerator(seed: number, registry: BlockRegistry, ores: rea
         const h = column[lz * CHUNK_SIZE + lx]!;
         const beach = h <= SEA_LEVEL + 1;
         const top = Math.min(h, baseY + CHUNK_SIZE - 1);
-        for (let y = baseY; y <= top; y++) {
+        for (let y = yStart; y <= top; y++) {
           let id = stone;
           if (y === h) id = beach ? sand : grass;
           else if (y >= h - 3) id = beach ? sand : dirt;
@@ -76,12 +77,13 @@ export function pickOre(seed: number, ores: readonly OreRule[], x: number, y: nu
   return fallback;
 }
 
-/** Ajoute un sol de bedrock incassable (y = 0) à un générateur : le fond du monde borné. */
-export function withBedrockFloor(registry: BlockRegistry, generate: (chunk: Chunk) => void): (chunk: Chunk) => void {
+/** Ajoute un sol de bedrock incassable (y = WORLD_MIN_Y) à un générateur : le fond du monde borné. */
+export function withBedrockFloor(registry: BlockRegistry, generate: (chunk: Chunk) => void, floorY = WORLD_MIN_Y): (chunk: Chunk) => void {
   const bedrock = registry.require("base:bedrock");
   return (chunk) => {
     generate(chunk);
-    if (chunk.cy !== 0) return;
-    for (let lz = 0; lz < CHUNK_SIZE; lz++) for (let lx = 0; lx < CHUNK_SIZE; lx++) chunk.set(lx, 0, lz, bedrock);
+    const ly = floorY - chunk.cy * CHUNK_SIZE;
+    if (ly < 0 || ly >= CHUNK_SIZE) return;
+    for (let lz = 0; lz < CHUNK_SIZE; lz++) for (let lx = 0; lx < CHUNK_SIZE; lx++) chunk.set(lx, ly, lz, bedrock);
   };
 }
