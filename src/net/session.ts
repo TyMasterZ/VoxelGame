@@ -1,3 +1,4 @@
+import { DayClock } from "../world/daycycle";
 import type { RemotePlayer } from "./remotePlayers";
 
 /** Ce que la boucle de jeu voit d'une partie, qu'elle soit solo, hébergée ou rejointe. */
@@ -6,6 +7,8 @@ export interface Session {
   readonly localId: number;
   readonly localName: string;
   readonly remotes: ReadonlyMap<number, RemotePlayer>;
+  /** Heure du jour : avance à chaque `tick`, l'hôte fait foi. */
+  readonly clock: DayClock;
   /** Le joueur local vient de modifier un bloc. */
   onLocalEdit(x: number, y: number, z: number, blockId: number): void;
   /** Le joueur local envoie une ligne de discussion (ou une commande « /… »). */
@@ -28,6 +31,7 @@ export class SoloSession implements Session {
   readonly mode = "solo" as const;
   readonly localId = 0;
   readonly remotes = new Map<number, RemotePlayer>();
+  readonly clock = new DayClock();
   onChatMessage?: (from: string, text: string) => void;
   /** Branché par la partie : traite la ligne (commandes de mods comprises). */
   onChatRequest?: (player: { id: number; name: string }, text: string) => void;
@@ -40,6 +44,8 @@ export class SoloSession implements Session {
     this.onChatMessage?.(from, text);
   }
   onLocalEdit(): void {}
-  tick(): void {}
+  tick(dt: number): void {
+    this.clock.advance(dt);
+  }
   dispose(): void {}
 }

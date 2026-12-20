@@ -91,16 +91,19 @@ async function start(choice: MenuChoice): Promise<string | null> {
     const seed = chosenSeed();
     const { world, game, atlas } = await createWorld(seed, active);
     await soloSaves.clear().catch((e) => console.warn("[save] ancienne sauvegarde non effacée", e));
-    const saver = new AutoSaver(world, game, seed, active.refs, soloSaves, 10, saveError, saveOk);
-    runGame({ atlas, world, game, session: new SoloSession(name), seed, active, notices: noticesOf(active), viewDistance: savedViewDistance(), saver });
+    const session = new SoloSession(name);
+    const saver = new AutoSaver(world, game, seed, active.refs, soloSaves, 10, saveError, saveOk, session.clock);
+    runGame({ atlas, world, game, session, seed, active, notices: noticesOf(active), viewDistance: savedViewDistance(), saver });
     void saver.flush();
     return null;
   }
 
   if (choice.kind === "continue") {
     const r = await restore(soloSaves);
-    const saver = new AutoSaver(r.world, r.game, r.save.seed, r.active.refs, soloSaves, 10, saveError, saveOk);
-    runGame({ atlas: r.atlas, world: r.world, game: r.game, session: new SoloSession(name), seed: r.save.seed, active: r.active, notices: r.notices, viewDistance: savedViewDistance(), saver });
+    const session = new SoloSession(name);
+    if (r.save.time) session.clock.load(r.save.time);
+    const saver = new AutoSaver(r.world, r.game, r.save.seed, r.active.refs, soloSaves, 10, saveError, saveOk, session.clock);
+    runGame({ atlas: r.atlas, world: r.world, game: r.game, session, seed: r.save.seed, active: r.active, notices: r.notices, viewDistance: savedViewDistance(), saver });
     return null;
   }
 
@@ -118,8 +121,9 @@ async function start(choice: MenuChoice): Promise<string | null> {
     const seed = r?.save.seed ?? chosenSeed();
     const { world, game, atlas } = r ?? (await createWorld(seed, active));
     if (!r) await hostSaves.clear().catch((e) => console.warn("[save] ancienne sauvegarde non effacée", e));
-    const saver = new AutoSaver(world, game, seed, active.refs, hostSaves, 10, saveError, saveOk);
     const session = new HostSession(game, seed, name, active.refs);
+    if (r?.save.time) session.clock.load(r.save.time);
+    const saver = new AutoSaver(world, game, seed, active.refs, hostSaves, 10, saveError, saveOk, session.clock);
     room.onConnection((conn) => session.addConnection(conn));
     const hosted = room;
     runGame({ atlas, world, game, session, seed, active, notices: r?.notices ?? noticesOf(active), viewDistance: savedViewDistance(), roomCode: hosted.code, saver, cleanup: () => hosted.close() });

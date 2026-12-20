@@ -1,6 +1,7 @@
 import type { Game } from "../game";
 import { INVENTORY_SIZE, MAX_STACK, type SavedSlot } from "../inventory";
 import type { ModRef } from "../modding/api";
+import type { DayClock, SavedTime } from "../world/daycycle";
 import type { World } from "../world/world";
 import { ChunkBudget } from "../world/chunkBudget";
 
@@ -18,13 +19,15 @@ export interface SaveData {
   mods: ModRef[];
   /** Absent des sauvegardes antérieures à l'inventaire. */
   inventory?: SavedSlot[];
+  /** Heure du jour ; absente des sauvegardes antérieures au cycle jour/nuit. */
+  time?: SavedTime;
 }
 
-export function createSave(world: World, game: Game, seed: number, mods: ModRef[], now = Date.now()): SaveData {
+export function createSave(world: World, game: Game, seed: number, mods: ModRef[], now = Date.now(), clock?: DayClock): SaveData {
   const p = game.player;
   const edits: SaveData["edits"] = [];
   for (const e of world.allEdits()) edits.push([e.x, e.y, e.z, world.registry.get(e.id).name]);
-  return { version: SAVE_VERSION, seed, savedAt: now, player: { x: p.x, y: p.y, z: p.z, yaw: p.yaw, pitch: p.pitch }, edits, mods: mods.map((m) => ({ ...m })), inventory: game.inventory.toSaved(world.registry) };
+  return { version: SAVE_VERSION, seed, savedAt: now, player: { x: p.x, y: p.y, z: p.z, yaw: p.yaw, pitch: p.pitch }, edits, mods: mods.map((m) => ({ ...m })), inventory: game.inventory.toSaved(world.registry), ...(clock ? { time: clock.toSaved() } : {}) };
 }
 
 const isInt = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && Math.abs(v) < 2 ** 30;
@@ -32,6 +35,8 @@ const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFin
 const isPos = (v: unknown): v is number => isNum(v) && Math.abs(v) <= 1_000_000;
 const isAngle = (v: unknown): v is number => isNum(v) && Math.abs(v) <= 1e4;
 const MAX_SAVED_MODS = 32;
+/** Écart de phase du jour (0,05 ≈ 30 s) au-delà duquel l'heure est réécrite sans autre modification. */
+const TIME_SAVE_STEP = 0.05;
 const isRec = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 /** Valide une sauvegarde lue du disque / importée (donnée non fiable). */
@@ -60,11 +65,17 @@ export function parseSave(raw: unknown): SaveData | null {
       else return null;
     }
   }
-  return { version: SAVE_VERSION, seed: raw.seed, savedAt: raw.savedAt, player: { x: p.x, y: p.y, z: p.z, yaw: p.yaw, pitch: p.pitch }, edits, mods, ...(inventory ? { inventory } : {}) };
+  let time: SavedTime | undefined;
+  if (raw.time !== undefined) {
+    const t = raw.time;
+    if (!isRec(t) || !isNum(t.phase) || t.phase < 0 || t.phase > 1 || typeof t.frozen !== "boolean") return null;
+    time = { phase: t.phase, frozen: t.frozen };
+  }
+  return { version: SAVE_VERSION, seed: raw.seed, savedAt: raw.savedAt, player: { x: p.x, y: p.y, z: p.z, yaw: p.yaw, pitch: p.pitch }, edits, mods, ...(inventory ? { inventory } : {}), ...(time ? { time } : {}) };
 }
 
 /** Rejoue la sauvegarde ; renvoie le nombre de modifications ignorées (bloc d'un mod absent, hors limites). */
-export function applySave(world: World, game: Game, save: SaveData): { skipped: number } {
+export function applySave(world: World, game: Game, save: SaveData, clock?: DayClock): { skipped: number } {
   let skipped = 0;
   const budget = new ChunkBudget();
   for (const [x, y, z, name] of save.edits) {
@@ -77,6 +88,7 @@ export function applySave(world: World, game: Game, save: SaveData): { skipped: 
   game.player.yaw = p.yaw;
   game.player.pitch = p.pitch;
   if (save.inventory) skipped += game.inventory.load(save.inventory, world.registry);
+  if (save.time && clock) clock.load(save.time);
   return { skipped };
 }
 
@@ -194,6 +206,7 @@ export class IdbSaveStorage implements SaveStorage {
 export class AutoSaver {
   private elapsed = 0;
   private savedRevision: number;
+  private savedTime: SavedTime | null;
   private writing = false;
 
   constructor(
@@ -205,15 +218,26 @@ export class AutoSaver {
     private intervalSec = 10,
     private onError: (e: unknown) => void = () => {},
     private onSaved: () => void = () => {},
+    private clock?: DayClock,
   ) {
     this.savedRevision = world.revision;
+    this.savedTime = clock ? clock.toSaved() : null;
+  }
+
+  /** L'heure a assez avancé (≈ 30 s de jeu) ou a été changée à la main : elle vaut une écriture même sans modification de bloc. */
+  private timeChanged(): boolean {
+    if (!this.clock || !this.savedTime) return false;
+    const now = this.clock.toSaved();
+    if (now.frozen !== this.savedTime.frozen) return true;
+    const d = Math.abs(now.phase - this.savedTime.phase);
+    return Math.min(d, 1 - d) >= TIME_SAVE_STEP;
   }
 
   tick(dt: number): void {
     this.elapsed += dt;
     if (this.elapsed < this.intervalSec) return;
     this.elapsed = 0;
-    if (this.world.revision !== this.savedRevision) void this.flush();
+    if (this.world.revision !== this.savedRevision || this.timeChanged()) void this.flush();
   }
 
   /** Écrit maintenant (sans attendre l'intervalle). */
@@ -221,9 +245,11 @@ export class AutoSaver {
     if (this.writing) return;
     this.writing = true;
     const revision = this.world.revision;
+    const time = this.clock ? this.clock.toSaved() : null;
     try {
-      await this.storage.save(createSave(this.world, this.game, this.seed, this.mods));
+      await this.storage.save(createSave(this.world, this.game, this.seed, this.mods, Date.now(), this.clock));
       this.savedRevision = revision;
+      this.savedTime = time;
       this.onSaved();
     } catch (e) {
       this.onError(e);
