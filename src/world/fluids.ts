@@ -1,5 +1,6 @@
 import { FLUID_LEVELS } from "./blocks";
-import { WORLD_MIN_Y } from "./chunk";
+import { CHUNK_SIZE, WORLD_MIN_Y } from "./chunk";
+import { nearest } from "./topology";
 import type { World } from "./world";
 
 /** Coordonnées horizontales dans [-2^18, 2^18[ (monde ≤ 10 000 chunks de 16 blocs) : clé numérique d'une cellule. */
@@ -17,6 +18,14 @@ interface Cell {
   fluid: string;
   amount: number;
 }
+
+/** Position d'un joueur (x, y, z) : la simulation n'avance qu'autour d'eux. */
+export type Viewer = readonly [number, number, number];
+
+/** Rayon d'activité autour d'un joueur, en blocs. */
+export const FLUID_RANGE = 96;
+/** Pas entre deux mises à jour des cellules dormantes et des chunks réveillés. */
+const REFRESH_EVERY = 10;
 
 export interface FluidChange {
   x: number;
@@ -40,6 +49,10 @@ const HORIZONTAL: readonly (readonly [number, number])[] = [
  */
 export class FluidSim {
   private active = new Set<number>();
+  /** Cellules actives mais trop loin de tout joueur : en attente de leur approche. */
+  private dormant = new Set<number>();
+  /** Chunks modifiés dont les fluides ont déjà été réveillés (et qui sont encore proches). */
+  private awake = new Set<string>();
   private changes = new Map<number, number>();
   private applying = false;
   private tickCount = 0;
@@ -80,10 +93,62 @@ export class FluidSim {
     return out;
   }
 
-  /** Un pas : traite au plus `maxCells` cellules actives (les plus basses d'abord) ; renvoie le nombre traité. */
-  step(maxCells = 4096): number {
+  /** Cellules dormantes (loin des joueurs). */
+  get dormantCount(): number {
+    return this.dormant.size;
+  }
+
+  private isNear(x: number, y: number, z: number, viewers: readonly Viewer[]): boolean {
+    const period = this.world.topology?.period ?? 0;
+    for (const v of viewers) {
+      if (Math.abs(y - v[1]) <= FLUID_RANGE && Math.abs(nearest(x - v[0], period)) <= FLUID_RANGE && Math.abs(nearest(z - v[2], period)) <= FLUID_RANGE) return true;
+    }
+    return false;
+  }
+
+  /** Réveille les cellules dormantes qui sont devenues proches et les fluides des chunks modifiés entrés dans la zone. */
+  private refresh(viewers: readonly Viewer[]): void {
+    for (const key of [...this.dormant]) {
+      const [x, y, z] = decode(key);
+      if (this.isNear(x, y, z, viewers)) {
+        this.dormant.delete(key);
+        this.active.add(key);
+      }
+    }
+    const world = this.world;
+    for (const key of world.editedChunkKeys()) {
+      const [cx, cy, cz] = key.split(",").map(Number) as [number, number, number];
+      const near = this.isNear(cx * CHUNK_SIZE + CHUNK_SIZE / 2, cy * CHUNK_SIZE + CHUNK_SIZE / 2, cz * CHUNK_SIZE + CHUNK_SIZE / 2, viewers);
+      if (!near) {
+        this.awake.delete(key);
+        continue;
+      }
+      if (this.awake.has(key)) continue;
+      this.awake.add(key);
+      for (const [index, id] of world.chunkEdits(key)) {
+        if (!world.registry.get(id).fluid) continue;
+        this.activateAround(cx * CHUNK_SIZE + (index % CHUNK_SIZE), cy * CHUNK_SIZE + Math.floor(index / (CHUNK_SIZE * CHUNK_SIZE)), cz * CHUNK_SIZE + (Math.floor(index / CHUNK_SIZE) % CHUNK_SIZE));
+      }
+    }
+  }
+
+  /**
+   * Un pas : traite au plus `maxCells` cellules actives (les plus basses d'abord) ; renvoie le nombre traité.
+   * Avec `viewers`, seules les cellules proches d'un joueur avancent ; les autres dorment jusqu'à son approche.
+   */
+  step(maxCells = 4096, viewers?: readonly Viewer[]): number {
     this.tickCount++;
-    const keys = [...this.active].sort((a, b) => a - b);
+    let keys = [...this.active];
+    if (viewers) {
+      if (this.tickCount % REFRESH_EVERY === 1) this.refresh(viewers);
+      keys = [...this.active].filter((key) => {
+        const [x, y, z] = decode(key);
+        if (this.isNear(x, y, z, viewers)) return true;
+        this.dormant.add(key);
+        return false;
+      });
+    }
+    keys.sort((a, b) => a - b);
     this.active = new Set(keys.slice(maxCells));
     const batch = keys.length > maxCells ? keys.slice(0, maxCells) : keys;
     this.applying = true;

@@ -2,7 +2,7 @@
  * Protocole hôte autoritaire. Tout message reçu vient d'un pair non fiable : il est
  * validé strictement (`parseClientMsg` / `parseHostMsg`) avant toute utilisation.
  */
-export const PROTOCOL_VERSION = 4;
+export const PROTOCOL_VERSION = 5;
 export const MAX_CHAT_LENGTH = 200;
 const MAX_MODS = 32;
 export const MAX_PLAYERS = 8;
@@ -64,6 +64,8 @@ export type HostMsg =
   | { t: "setBlock"; x: number; y: number; z: number; b: string }
   | { t: "states"; s: StateTuple[]; time?: number }
   | { t: "edits"; names: string[]; chunks: EditChunkMsg[] }
+  /** Changements de la simulation de fluides : noms de blocs, puis cellules à plat [x, y, z, numéro de nom, …]. */
+  | { t: "blocks"; names: string[]; cells: number[] }
   | { t: "syncDone" }
   | { t: "tp"; x: number; z: number; yaw: number }
   | { t: "join"; p: PlayerInfo }
@@ -196,6 +198,21 @@ export function parseHostMsg(raw: unknown): HostMsg | null {
         chunks.push([c[0], c[1], c[2], flat]);
       }
       return { t: "edits", names, chunks };
+    }
+    case "blocks": {
+      if (!Array.isArray(raw.names) || raw.names.length > MAX_BATCH_NAMES || !Array.isArray(raw.cells) || raw.cells.length % 4 !== 0 || raw.cells.length > MAX_BATCH_CELLS * 4) return null;
+      const names: string[] = [];
+      for (const n of raw.names) {
+        if (!isBlockName(n)) return null;
+        names.push(n);
+      }
+      const cells: number[] = [];
+      for (let i = 0; i < raw.cells.length; i += 4) {
+        const [x, y, z, name] = [raw.cells[i], raw.cells[i + 1], raw.cells[i + 2], raw.cells[i + 3]];
+        if (!isCoord(x) || !isCoord(y) || !isCoord(z) || !isNum(name) || !Number.isInteger(name) || name < 0 || name >= names.length) return null;
+        cells.push(x, y, z, name);
+      }
+      return { t: "blocks", names, cells };
     }
     case "syncDone":
       return { t: "syncDone" };

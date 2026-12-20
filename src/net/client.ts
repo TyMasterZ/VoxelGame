@@ -216,6 +216,9 @@ export class ClientSession implements Session {
       case "edits":
         this.applyEdits(msg.names, msg.chunks);
         break;
+      case "blocks":
+        for (let i = 0; i < msg.cells.length; i += 4) this.applyBlock(msg.cells[i]!, msg.cells[i + 1]!, msg.cells[i + 2]!, msg.names[msg.cells[i + 3]!]!);
+        break;
       case "syncDone":
         this.synced = true;
         this.onSyncDone?.(this.skippedEdits);

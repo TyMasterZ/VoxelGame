@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { Game } from "../src/game";
 import { ClientSession, JoinRequest, SILENCE_TIMEOUT_MS } from "../src/net/client";
+import { FluidSim } from "../src/world/fluids";
 import { HostSession } from "../src/net/host";
 import { MAX_CHAT_LENGTH, MAX_PLAYERS, PROTOCOL_VERSION, cleanChat, parseClientMsg, parseHostMsg, sanitizeName } from "../src/net/protocol";
 import { RemotePlayer } from "../src/net/remotePlayers";
@@ -537,3 +538,44 @@ describe("sauvegarde côté hôte", () => {
 
 // typage : `Connection` reste importé pour documenter le contrat utilisé ci-dessus.
 export type _Conn = Connection;
+
+describe("fluides sur le réseau", () => {
+  test("blocks : validation stricte", () => {
+    expect(parseHostMsg({ t: "blocks", names: ["base:water_3"], cells: [1, 2, 3, 0] })).toEqual({ t: "blocks", names: ["base:water_3"], cells: [1, 2, 3, 0] });
+    for (const bad of [
+      { t: "blocks", names: ["base:water_3"], cells: [1, 2, 3, 1] },
+      { t: "blocks", names: ["base:water_3"], cells: [1, 2, 3] },
+      { t: "blocks", names: [42], cells: [] },
+      { t: "blocks", names: ["a"], cells: [1.5, 2, 3, 0] },
+      { t: "blocks", names: ["a"], cells: new Array(4097 * 4).fill(0) },
+    ]) expect(parseHostMsg(bad)).toBeNull();
+  });
+});
+
+describe("fluides : hôte et client", () => {
+  test("l'hôte simule, le client reçoit exactement le même état (y compris en rejoignant plus tard)", async () => {
+    const h = makeHost();
+    const c = await join(h, "Zoé");
+    const sim = new FluidSim(h.world);
+    const y = groundY(h.world) + 4;
+    const water = h.registry.fluidBlock("base:water", 8);
+    h.world.setBlock(0, y, 0, water);
+    h.session.onLocalEdit(0, y, 0, water);
+    for (let i = 0; i < 300 && sim.activeCount > 0; i++) {
+      sim.step();
+      h.session.sendBlocks(sim.drainChanges());
+    }
+    await new Promise((r) => setTimeout(r, 20));
+    const cells = (w: World) => {
+      const out: number[] = [];
+      for (let z = -12; z <= 12; z++) for (let x = -12; x <= 12; x++) for (let yy = y - 8; yy <= y + 1; yy++) out.push(w.getBlock(x, yy, z));
+      return out;
+    };
+    const host = cells(h.world);
+    expect(host.some((id) => id !== 0 && h.registry.get(id).fluid)).toBe(true);
+    expect(cells(c.world)).toEqual(host);
+    // Un joueur qui arrive après la simulation reçoit les fluides par le journal.
+    const late = await join(h, "Léa");
+    expect(cells(late.world)).toEqual(host);
+  });
+});

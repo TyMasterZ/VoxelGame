@@ -18,6 +18,7 @@ import { Hud } from "./ui/hud";
 import { InventoryScreen } from "./ui/inventoryScreen";
 import { PerfOverlay } from "./ui/perf";
 import { startPerfReport } from "./ui/perfReport";
+import { FluidSim, type Viewer } from "./world/fluids";
 import type { World } from "./world/world";
 
 const MOUSE_SENSITIVITY = 0.0022;
@@ -57,6 +58,10 @@ export function runGame({ world, game, session, seed, active, notices = [], room
   const view = createRenderer(document.body);
   const chunks = new ChunkRenderer(view.scene, world, { viewDistance, meshBudget: 12, meshBudgetMs: 6, atlas: atlas?.texture });
   const avatars = new Avatars(view.scene);
+  // Les fluides sont simulés par l'hôte (et en solo) ; un client reçoit les changements.
+  const fluids = session.mode === "client" ? null : new FluidSim(world);
+  const FLUID_STEP = 0.1;
+  let fluidClock = 0;
   const input = new Input(view.renderer.domElement);
   const report = import.meta.env.DEV ? startPerfReport() : undefined;
   let prev = { yaw: 0, x: 0, z: 0, at: performance.now() };
@@ -231,6 +236,19 @@ export function runGame({ world, game, session, seed, active, notices = [], room
 
     const tSvc = performance.now();
     session.tick(dt);
+    if (fluids) {
+      fluidClock += dt;
+      for (let n = 0; fluidClock >= FLUID_STEP && n < 3; n++) {
+        fluidClock -= FLUID_STEP;
+        const p0 = game.player;
+        const viewers: Viewer[] = [[p0.x, p0.y, p0.z]];
+        for (const r of session.remotes.values()) viewers.push([r.target.x, r.target.y, r.target.z]);
+        fluids.step(4096, viewers);
+        const changes = fluids.drainChanges();
+        if (changes.length > 0) session.sendBlocks?.(changes);
+      }
+      if (fluidClock > FLUID_STEP * 3) fluidClock = 0; // trop de retard : on ne rattrape pas
+    }
     view.setTimeOfDay(session.clock.phase);
     saver?.tick(dt);
     runtime.tick(dt);

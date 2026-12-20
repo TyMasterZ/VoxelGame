@@ -149,3 +149,29 @@ describe("simulation de fluides", () => {
     expect(t.sim.drainChanges()).toEqual([]);
   });
 });
+
+describe("portée autour des joueurs", () => {
+  it("les cellules loin des joueurs dorment puis reprennent à leur approche", () => {
+    const t = make();
+    t.put("base:water", 500, 4, 0);
+    const far = [[0, 5, 0]] as const;
+    for (let i = 0; i < 30; i++) t.sim.step(4096, far);
+    expect(t.level(500, 4, 0)).toBe(FLUID_LEVELS); // rien n'a bougé
+    expect(t.sim.dormantCount).toBeGreaterThan(0);
+    const near = [[500, 5, 0]] as const;
+    for (let i = 0; i < 200 && t.sim.activeCount + t.sim.dormantCount > 0; i++) t.sim.step(4096, near);
+    expect(t.level(500, 4, 0)).toBe(0);
+    expect(t.volume(480, 520, 0, 10, -20, 20)).toBe(FLUID_LEVELS);
+  });
+
+  it("le fluide du journal d'un chunk modifié est réveillé quand un joueur s'en approche", () => {
+    const t = make();
+    t.world.restoreChunkEdits(40, 0, 0, [[0, t.registry.fluidBlock("base:water", 8)]]); // (640, 0, 0), en l'air
+    expect(t.sim.activeCount).toBe(0);
+    for (let i = 0; i < 40; i++) t.sim.step(4096, [[0, 1, 0]]);
+    expect(t.level(640, 0, 0)).toBe(FLUID_LEVELS); // trop loin : reste figé
+    for (let i = 0; i < 40; i++) t.sim.step(4096, [[640, 1, 0]]);
+    expect(t.volume(620, 660, -5, 10, -20, 20)).toBe(FLUID_LEVELS);
+    expect(t.level(640, 0, 0)).toBeLessThan(FLUID_LEVELS);
+  });
+});
