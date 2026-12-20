@@ -16,6 +16,7 @@ import { World } from "./world/world";
 import { createGenerator, withBedrockFloor } from "./world/worldgen";
 import { Bounded } from "./world/bounded";
 import { Torus } from "./world/torus";
+import { createTestGenerator } from "./world/testWorld";
 import { createTorusGenerator, SAFE_FLOOR, SAFE_SIZE, torusSafeCube } from "./world/torusGen";
 import { DEFAULT_FACE_CHUNKS, parseProfile, type WorldProfile } from "./world/profile";
 
@@ -37,6 +38,12 @@ async function createWorld(seed: number, active: ActiveMods, profile: WorldProfi
     world.profile = profile;
     world.topology = bounded;
     game = new Game(world, bounded.half + 0.5, bounded.half + 0.5);
+  } else if (profile.kind === "test") {
+    const bounded = new Bounded(profile.faceChunks);
+    world = new World(registry, withBedrockFloor(registry, createTestGenerator(registry, bounded.half, bounded.half)));
+    world.profile = profile;
+    world.topology = bounded;
+    game = new Game(world, bounded.half + 0.5, bounded.half + 10.5); // à côté du bassin, pas dedans
   } else if (profile.kind === "torus") {
     const torus = new Torus(profile.faceChunks);
     world = new World(registry, createTorusGenerator(seed, registry, torus, ores));
@@ -191,7 +198,7 @@ async function autostart(): Promise<boolean> {
   const mode = params.get("autostart");
   if (!mode || import.meta.env.VITE_SIM !== "true") return false;
   const name = params.get("name") ?? "Bot";
-  const kind = params.get("world") === "torus" ? "torus" : "bounded";
+  const kind = params.get("world") === "torus" ? "torus" : params.get("world") === "test" ? "test" : "bounded";
   const profile = parseProfile({ kind, faceChunks: Number(params.get("size") ?? DEFAULT_FACE_CHUNKS) }) ?? { kind: "bounded", faceChunks: DEFAULT_FACE_CHUNKS };
   const choice: MenuChoice =
     mode === "host" ? { kind: "host", name, profile } : mode === "host-continue" ? { kind: "continue-host", name } : { kind: "join", name, code: params.get("code") ?? "" };

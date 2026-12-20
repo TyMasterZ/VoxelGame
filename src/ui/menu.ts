@@ -63,6 +63,7 @@ export function showMenu(onChoose: (choice: MenuChoice) => Promise<string | null
           <select id="m-type" title="Type de monde">
             <option value="bounded">Monde borné (mur invisible)</option>
             <option value="torus">Tore (les bords se rejoignent)</option>
+            <option value="test">Monde de test (plat, bassin d'eau au centre)</option>
           </select>
           <input id="m-size" type="number" min="${MIN_FACE_CHUNKS}" max="${MAX_FACE_CHUNKS}" title="Côté du monde, en chunks (1 chunk = 16 blocs)" style="text-transform:none" />
         </div>
@@ -124,7 +125,8 @@ export function showMenu(onChoose: (choice: MenuChoice) => Promise<string | null
 
     const typeSelect = $<HTMLSelectElement>("m-type");
     const sizeInput = $<HTMLInputElement>("m-size");
-    typeSelect.value = localStorage.getItem(TYPE_KEY) === "torus" ? "torus" : "bounded";
+    const savedType = localStorage.getItem(TYPE_KEY);
+    typeSelect.value = savedType === "torus" || savedType === "test" ? savedType : "bounded";
     sizeInput.value = localStorage.getItem(SIZE_KEY) ?? String(DEFAULT_FACE_CHUNKS);
     /** Monde choisi dans le menu ; null (avec message) si la taille est hors limites. */
     const chosenProfile = (): WorldProfile | null => {
@@ -133,7 +135,7 @@ export function showMenu(onChoose: (choice: MenuChoice) => Promise<string | null
         setStatus(`Taille du monde : de ${MIN_FACE_CHUNKS} à ${MAX_FACE_CHUNKS} chunks.`, true);
         return null;
       }
-      const kind = typeSelect.value === "torus" ? "torus" : "bounded";
+      const kind = typeSelect.value === "torus" ? "torus" : typeSelect.value === "test" ? "test" : "bounded";
       localStorage.setItem(SIZE_KEY, String(n));
       localStorage.setItem(TYPE_KEY, kind);
       return { kind, faceChunks: n };
