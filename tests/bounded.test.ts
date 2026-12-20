@@ -7,14 +7,14 @@ import { createDefaultRegistry } from "../src/world/blocks";
 import { parseProfile, type WorldProfile } from "../src/world/profile";
 import { edgeTarget } from "../src/world/teleport";
 import { World } from "../src/world/world";
-import { createGenerator } from "../src/world/worldgen";
+import { createGenerator, withBedrockFloor } from "../src/world/worldgen";
 
 const N = 32;
 const S = N * 16;
 
 function make() {
   const registry = createDefaultRegistry();
-  const w = new World(registry, createGenerator(3, registry));
+  const w = new World(registry, withBedrockFloor(registry, createGenerator(3, registry)));
   w.topology = new Bounded(N);
   w.profile = { kind: "bounded", faceChunks: N };
   return { w, game: new Game(w, S / 2 + 0.5, S / 2 + 0.5), registry };
@@ -39,6 +39,16 @@ describe("monde plat borné", () => {
     for (let i = 0; i < 240; i++) game.update(1 / 60, { forward: 1, back: 0, left: 0, right: 0, jump: false, sprint: true } as never);
     expect(p.x).toBeLessThan(S);
     expect(w.getBlock(Math.floor(p.x), 30, Math.floor(p.z))).not.toBe(w.registry.require("base:barrier"));
+  });
+
+  it("le sol est en bedrock incassable", () => {
+    const { w, registry } = make();
+    const bedrock = registry.require("base:bedrock");
+    for (const [x, z] of [[0, 0], [100, 37], [S - 1, S - 1]] as const) {
+      expect(w.getBlock(x, 0, z)).toBe(bedrock);
+      expect(w.setBlock(x, 0, z, 0)).toBe(false);
+      expect(w.getBlock(x, 1, z)).not.toBe(bedrock);
+    }
   });
 
   it("profil sauvegardable", () => {

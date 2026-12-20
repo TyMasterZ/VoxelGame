@@ -13,7 +13,7 @@ import { type MenuChoice, savedViewDistance, showMenu } from "./ui/menu";
 import { showModsScreen } from "./ui/modsScreen";
 import { createDefaultRegistry } from "./world/blocks";
 import { World } from "./world/world";
-import { createGenerator } from "./world/worldgen";
+import { createGenerator, withBedrockFloor } from "./world/worldgen";
 import { Bounded } from "./world/bounded";
 import { Torus } from "./world/torus";
 import { createTorusGenerator, SAFE_FLOOR, SAFE_SIZE, torusSafeCube } from "./world/torusGen";
@@ -33,7 +33,7 @@ async function createWorld(seed: number, active: ActiveMods, profile: WorldProfi
   let game: Game;
   if (profile.kind === "bounded") {
     const bounded = new Bounded(profile.faceChunks);
-    world = new World(registry, createGenerator(seed, registry, ores));
+    world = new World(registry, withBedrockFloor(registry, createGenerator(seed, registry, ores)));
     world.profile = profile;
     world.topology = bounded;
     game = new Game(world, bounded.half + 0.5, bounded.half + 0.5);
