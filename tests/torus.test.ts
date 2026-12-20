@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { Torus } from "../src/world/torus";
-import { createTorusGenerator, torusSafeCube } from "../src/world/torusGen";
-import { SAFE_FLOOR, SAFE_SIZE } from "../src/world/globeGen";
+import { createTorusGenerator, SAFE_FLOOR, SAFE_SIZE, torusSafeCube } from "../src/world/torusGen";
+
 import { createDefaultRegistry } from "../src/world/blocks";
 import { World } from "../src/world/world";
 import { Game } from "../src/game";

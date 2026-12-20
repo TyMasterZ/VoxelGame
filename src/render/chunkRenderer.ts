@@ -21,7 +21,7 @@ interface Entry {
   cy: number;
   cz: number;
   mesh: THREE.Mesh | null;
-  /** Placement actuel dans le repère du joueur (globe : change quand le joueur passe sur une autre plaque). */
+  /** Placement actuel dans le repère du joueur (tore : change quand le joueur s'approche d'un bord). */
   place: Placement;
 }
 
@@ -68,7 +68,7 @@ export class ChunkRenderer {
     const pcy = Math.floor(py / CHUNK_SIZE);
     const pcz = Math.floor(pz / CHUNK_SIZE);
     const vd = this.options.viewDistance;
-    const globe = this.world.topology;
+    const topology = this.world.topology;
     // Un monde borné en hauteur (dalle) charge des colonnes entières ; sans bornes, une sphère autour du joueur.
     const bounded = Number.isFinite(this.world.yMin) && Number.isFinite(this.world.yMax);
     const distance = (dx: number, dy: number, dz: number) => (bounded ? Math.hypot(dx, dz) : Math.hypot(dx, dy, dz));
@@ -88,9 +88,9 @@ export class ChunkRenderer {
           let cx = pcx + dx;
           let cz = pcz + dz;
           let place = IDENTITY;
-          if (globe) {
-            const ref = globe.chunk(cx, cz);
-            if (!ref) continue; // coin du cube : rien à voir
+          if (topology) {
+            const ref = topology.chunk(cx, cz);
+            if (!ref) continue; // hors du monde borné : rien à voir
             cx = ref.cx;
             cz = ref.cz;
             place = ref.place;

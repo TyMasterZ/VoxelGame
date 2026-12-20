@@ -150,7 +150,7 @@ export function runGame({ world, game, session, seed, active, notices = [], room
   const say = session.say?.bind(session);
   if (say) {
     session.onChatRequest = (player, text) => {
-      if (handleBuiltinCommand(player, text, session, say)) return;
+      if (handleBuiltinCommand(player, text, session, say, { profile: world.profile, teleport: (x, z, yaw) => game.teleport(x, z, yaw) })) return;
       void runtime.handleChat(player, text, say);
     };
   }

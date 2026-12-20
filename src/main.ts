@@ -14,10 +14,9 @@ import { showModsScreen } from "./ui/modsScreen";
 import { createDefaultRegistry } from "./world/blocks";
 import { World } from "./world/world";
 import { createGenerator } from "./world/worldgen";
-import { createGlobeGenerator, safeCube, SAFE_FLOOR, SAFE_SIZE } from "./world/globeGen";
-import { Globe } from "./world/globe";
+import { Bounded } from "./world/bounded";
 import { Torus } from "./world/torus";
-import { createTorusGenerator, torusSafeCube } from "./world/torusGen";
+import { createTorusGenerator, SAFE_FLOOR, SAFE_SIZE, torusSafeCube } from "./world/torusGen";
 import { FLAT_PROFILE, type WorldProfile } from "./world/profile";
 
 const MSG_KEY = "agaf.msg";
@@ -32,18 +31,12 @@ async function createWorld(seed: number, active: ActiveMods, profile: WorldProfi
   const ores = active.oreRules(registry);
   let world: World;
   let game: Game;
-  if (profile.kind === "globe") {
-    const globe = new Globe(profile.faceChunks);
-    world = new World(registry, createGlobeGenerator(seed, registry, globe, ores));
+  if (profile.kind === "bounded") {
+    const bounded = new Bounded(profile.faceChunks);
+    world = new World(registry, createGenerator(seed, registry, ores));
     world.profile = profile;
-    world.topology = globe;
-    // Apparition au milieu de l'équateur (plaque 0) ; l'enceinte de bedrock est juste dessous.
-    game = new Game(world, globe.originX(0) + globe.half + 0.5, globe.originZ(0) + globe.half + 0.5);
-    const c = safeCube(globe);
-    const x0 = globe.originX(0) + c.u0 + 1;
-    const z0 = globe.originZ(0) + c.v0 + 1;
-    const inner = SAFE_SIZE - 2;
-    game.rescue = (x, y, z) => x >= x0 && x < x0 + inner && z >= z0 && z < z0 + inner && y >= SAFE_FLOOR + 1 && y < SAFE_FLOOR + 1 + inner;
+    world.topology = bounded;
+    game = new Game(world, bounded.half + 0.5, bounded.half + 0.5);
   } else if (profile.kind === "torus") {
     const torus = new Torus(profile.faceChunks);
     world = new World(registry, createTorusGenerator(seed, registry, torus, ores));
@@ -118,10 +111,10 @@ async function restore(storage: SaveStorage) {
 async function start(choice: MenuChoice): Promise<string | null> {
   const name = choice.name || "Joueur";
 
-  if (choice.kind === "solo" || choice.kind === "globe" || choice.kind === "torus") {
+  if (choice.kind === "solo" || choice.kind === "bounded" || choice.kind === "torus") {
     const active = await manager.prepare();
     const seed = chosenSeed();
-    const profile: WorldProfile = choice.kind === "globe" || choice.kind === "torus" ? { kind: choice.kind, faceChunks: choice.faceChunks } : FLAT_PROFILE;
+    const profile: WorldProfile = choice.kind === "bounded" || choice.kind === "torus" ? { kind: choice.kind, faceChunks: choice.faceChunks } : FLAT_PROFILE;
     const { world, game, atlas } = await createWorld(seed, active, profile);
     await soloSaves.clear().catch((e) => console.warn("[save] ancienne sauvegarde non effacée", e));
     const session = new SoloSession(name);

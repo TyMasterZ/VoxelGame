@@ -48,6 +48,13 @@ export class Game {
     this.updateTarget();
   }
 
+  /** Téléporte le joueur sur le sol de la colonne (x, z), regard tourné vers `yaw`. */
+  teleport(x: number, z: number, yaw: number): void {
+    this.player.setPosition(x, Game.surfaceY(this.world, x, z) + 0.01, z);
+    this.player.yaw = yaw;
+    this.player.pitch = 0;
+  }
+
   toSpawn(): void {
     const p = this.player;
     p.setPosition(this.spawn[0], this.spawn[1], this.spawn[2]);
@@ -55,15 +62,15 @@ export class Game {
   }
 
   /**
-   * Globe : quand le joueur franchit le bord de sa plaque, on le recale sur la plaque voisine (position, vitesse
-   * et regard tournés d'un multiple de 90°) : le sol reste plat, rien ne change à l'écran.
+   * Tore : quand le joueur franchit un bord, on le recale de l'autre côté (translation pure : la vitesse et le
+   * regard ne changent pas). Les autres mondes n'ont pas de recalage.
    */
   private recenter(): void {
-    const globe = this.world.topology;
-    if (!globe) return;
+    const topology = this.world.topology;
+    if (!topology) return;
     const p = this.player;
     for (let i = 0; i < 3; i++) {
-      const r = globe.exit(p.x, p.z);
+      const r = topology.exit(p.x, p.z);
       if (!r) return;
       const l = r.link;
       const vx = l.m00 * p.vx + l.m01 * p.vz;
@@ -86,7 +93,7 @@ export class Game {
     this.target = raycast(this.world, ex, ey, ez, dx, dy, dz, REACH);
   }
 
-  /** Les coordonnées envoyées au réseau sont canoniques (globe : celles de la plaque qui contient le bloc). */
+  /** Les coordonnées envoyées au réseau sont canoniques (tore : modulo la taille du monde). */
   private emitEdit(x: number, y: number, z: number, id: number): void {
     const c = this.world.canon(x, z);
     if (c) this.onEdit?.(c.x, y, c.z, id);

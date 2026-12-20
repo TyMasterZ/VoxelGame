@@ -2,7 +2,7 @@ import { DEFAULT_FACE_CHUNKS, MAX_FACE_CHUNKS, MIN_FACE_CHUNKS } from "../world/
 
 export type MenuChoice =
   | { kind: "solo"; name: string }
-  | { kind: "globe"; name: string; faceChunks: number }
+  | { kind: "bounded"; name: string; faceChunks: number }
   | { kind: "torus"; name: string; faceChunks: number }
   | { kind: "continue"; name: string }
   | { kind: "host"; name: string }
@@ -62,11 +62,11 @@ export function showMenu(onChoose: (choice: MenuChoice) => Promise<string | null
         ${save ? `<button id="m-continue">Continuer la partie solo<br><small>${save}</small></button>` : ""}
         <button id="m-solo">${save ? "Nouvelle partie solo" : "Jouer en solo"}</button>
         <div class="menu-row">
-          <input id="m-globe-size" type="number" min="${MIN_FACE_CHUNKS}" max="${MAX_FACE_CHUNKS}" title="Côté d'une face, en chunks" style="text-transform:none" />
-          <button id="m-globe">Globe (solo)</button>
+          <input id="m-globe-size" type="number" min="${MIN_FACE_CHUNKS}" max="${MAX_FACE_CHUNKS}" title="Côté du monde, en chunks" style="text-transform:none" />
+          <button id="m-bounded">Plat borné (solo)</button>
           <button id="m-torus">Tore (solo)</button>
         </div>
-        <small>Globe : côté d'une plaque, tore : côté du monde, en chunks (1 chunk = 16 blocs)</small>
+        <small>Plat borné (mur invisible) ou tore : côté du monde, en chunks (1 chunk = 16 blocs)</small>
         ${hostSave ? `<button id="m-host-continue">Reprendre la partie hébergée<br><small>${hostSave}</small></button>` : ""}
         <button id="m-host">${hostSave ? "Héberger une nouvelle partie" : "Héberger une partie"}</button>
         <button id="m-mods">Mods…</button>
@@ -123,14 +123,14 @@ export function showMenu(onChoose: (choice: MenuChoice) => Promise<string | null
 
     const globeSize = $<HTMLInputElement>("m-globe-size");
     globeSize.value = localStorage.getItem(GLOBE_KEY) ?? String(DEFAULT_FACE_CHUNKS);
-    const startSized = (kind: "globe" | "torus") => {
+    const startSized = (kind: "bounded" | "torus") => {
       const n = Math.round(Number(globeSize.value));
-      if (!Number.isFinite(n) || n < MIN_FACE_CHUNKS || n > MAX_FACE_CHUNKS) return setStatus(`Taille de face : de ${MIN_FACE_CHUNKS} à ${MAX_FACE_CHUNKS} chunks.`, true);
+      if (!Number.isFinite(n) || n < MIN_FACE_CHUNKS || n > MAX_FACE_CHUNKS) return setStatus(`Taille du monde : de ${MIN_FACE_CHUNKS} à ${MAX_FACE_CHUNKS} chunks.`, true);
       localStorage.setItem(GLOBE_KEY, String(n));
       if (save && !confirm("Une partie solo est déjà sauvegardée : une nouvelle partie va la remplacer. Continuer ?")) return;
-      void go((name) => (kind === "globe" ? { kind, name, faceChunks: n } : { kind, name, faceChunks: n }));
+      void go((name) => (kind === "bounded" ? { kind, name, faceChunks: n } : { kind, name, faceChunks: n }));
     };
-    $("m-globe").addEventListener("click", () => startSized("globe"));
+    $("m-bounded").addEventListener("click", () => startSized("bounded"));
     $("m-torus").addEventListener("click", () => startSized("torus"));
     $("m-mods").addEventListener("click", () => onMods?.());
     root.querySelector("#m-continue")?.addEventListener("click", () => void go((name) => ({ kind: "continue", name })));

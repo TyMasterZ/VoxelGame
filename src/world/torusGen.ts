@@ -2,8 +2,12 @@ import type { BlockRegistry } from "./blocks";
 import { CHUNK_SIZE, FLAT_HEIGHT, type Chunk } from "./chunk";
 import { fbm4, valueNoise4 } from "./noise";
 import type { Torus } from "./torus";
-import { SAFE_FLOOR, SAFE_SIZE } from "./globeGen";
 import { type OreRule, pickOre, SEA_LEVEL } from "./worldgen";
+
+/** Côté de l'enceinte de sécurité (cube de bedrock creux, épaisseur 1). */
+export const SAFE_SIZE = 16;
+/** Hauteur du plancher de l'enceinte : elle occupe y ∈ [1, 17[. */
+export const SAFE_FLOOR = 1;
 
 /** Coin (x, z) de l'enceinte de sécurité du tore : sous le point d'apparition, au milieu du monde. */
 export function torusSafeCube(torus: Torus): { x0: number; z0: number } {

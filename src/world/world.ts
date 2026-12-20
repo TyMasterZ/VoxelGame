@@ -44,7 +44,7 @@ export class World {
 
   upAt: (x: number, y: number, z: number, current: UpIndex) => UpIndex = () => UP_Y;
 
-  /** Globe ou tore : les coordonnées au-delà du bord d'une plaque sont résolues vers la plaque voisine. Absent : monde plat. */
+  /** Monde borné ou tore : les coordonnées au-delà du bord sont résolues (mur invisible ou retour de l'autre côté). Absent : monde plat infini. */
   topology: Topology | null = null;
   private scratch = { x: 0, z: 0 };
   private cornerBlock = 0;
@@ -76,7 +76,7 @@ export class World {
     this.chunks.delete(chunkKey(cx, cy, cz));
   }
 
-  /** Résout (x, z) vers la cellule canonique (globe) ; faux dans un coin du cube, où le monde est une barrière invisible. */
+  /** Résout (x, z) vers la cellule canonique ; faux hors d'un monde borné, où l'on trouve une barrière invisible. */
   private resolve(x: number, z: number): boolean {
     if (!this.topology) {
       this.scratch.x = x;
@@ -86,7 +86,7 @@ export class World {
     return this.topology.canonical(x, z, this.scratch);
   }
 
-  /** Cellule canonique de (x, z) ; null dans un coin. Les coordonnées envoyées au réseau ou enregistrées sont canoniques. */
+  /** Cellule canonique de (x, z) ; null hors d'un monde borné. Les coordonnées envoyées au réseau ou enregistrées sont canoniques. */
   canon(x: number, z: number): { x: number; z: number } | null {
     return this.resolve(x, z) ? { x: this.scratch.x, z: this.scratch.z } : null;
   }

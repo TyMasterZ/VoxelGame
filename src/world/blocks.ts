@@ -24,7 +24,7 @@ export interface BlockDef {
   textures?: BlockTextures;
   /** Jamais cassé ni remplacé (fond du monde, enceinte de sécurité). */
   unbreakable?: boolean;
-  /** Barrière invisible : solide pour la physique, jamais visée, jamais maillée (elle ne remplit que les coins du globe). */
+  /** Barrière invisible : solide pour la physique, jamais visée, jamais maillée (elle remplit l'extérieur d'un monde borné). */
   barrier?: boolean;
 }
 

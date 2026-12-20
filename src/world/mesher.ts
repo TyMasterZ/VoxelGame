@@ -47,7 +47,6 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
   const baseY = chunk.cy * CHUNK_SIZE;
   const baseZ = chunk.cz * CHUNK_SIZE;
   let faceCount = 0;
-  const globe = world.topology !== null;
 
   const blockAt = (x: number, y: number, z: number): number => {
     if (x >= 0 && x < CHUNK_SIZE && y >= 0 && y < CHUNK_SIZE && z >= 0 && z < CHUNK_SIZE) return chunk.get(x, y, z);
@@ -71,8 +70,7 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
           // Face texturée : la teinte est neutre (la texture porte la couleur) ; sinon couleur unie sur la tuile blanche.
           const tile = registry.tilesOf(id)[face.part];
           const color = tile === 0 ? def[face.part] : 0xffffff;
-          // Globe : l'orientation des plaques change d'une face à l'autre, une ombre par direction créerait des coutures.
-          const shade = globe && face.part === "side" ? 0.8 : face.shade;
+          const shade = face.shade;
           const r = srgbToLinear((color >> 16) & 255) * shade;
           const g = srgbToLinear((color >> 8) & 255) * shade;
           const b = srgbToLinear(color & 255) * shade;

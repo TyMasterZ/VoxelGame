@@ -1,4 +1,4 @@
-/** Topologie d’un monde borné : comment les coordonnées au-delà des bords se rattachent au monde (globe, tore). */
+/** Topologie d’un monde borné : comment les coordonnées au-delà des bords se rattachent au monde (monde borné, tore). */
 
 /** Liaison entre un repère de plaque et celui de la voisine : canonique = M·repère + T (coordonnées globales). */
 export interface Link {
@@ -31,7 +31,7 @@ export interface ChunkRef {
 }
 
 export interface Topology {
-  /** Cellule canonique d’une cellule du repère du joueur ; faux si elle n’existe pas (coin du globe). */
+  /** Cellule canonique d’une cellule du repère du joueur ; faux si elle n’existe pas (hors du monde borné). */
   canonical(x: number, z: number, out: { x: number; z: number }): boolean;
   /** Chunk du repère du joueur → chunk canonique et placement ; null s’il n’y a rien à voir. */
   chunk(ccx: number, ccz: number): ChunkRef | null;
