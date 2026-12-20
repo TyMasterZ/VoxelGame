@@ -130,3 +130,30 @@ describe("resolveOrder", () => {
     expect(errors.get("aa")).toContain("double");
   });
 });
+
+describe("fluids.json", () => {
+  const fluids = (list: unknown[]) => JSON.stringify({ fluids: list });
+  test("fluide valide, valeurs par défaut", () => {
+    const p = ok({ "mod.json": manifest(), "fluids.json": fluids([{ name: "acide", color: "#33ff44" }, { name: "boue", color: "#553311", alpha: 1, viscosity: 8, hot: false }]) });
+    expect(p.fluids).toEqual([
+      { name: "acide", color: 0x33ff44, alpha: 0.6, viscosity: 1, hot: false },
+      { name: "boue", color: 0x553311, alpha: 1, viscosity: 8, hot: false },
+    ]);
+    expect(p.hash).not.toBe(ok({ "mod.json": manifest() }).hash);
+  });
+
+  test.each([
+    ["sans couleur", [{ name: "a" }], "color"],
+    ["nom invalide", [{ name: "A-b", color: "#fff000" }], "nom de fluide"],
+    ["doublon", [{ name: "a", color: "#fff000" }, { name: "a", color: "#fff000" }], "en double"],
+    ["viscosité 0", [{ name: "a", color: "#fff000", viscosity: 0 }], "viscosity"],
+    ["viscosité décimale", [{ name: "a", color: "#fff000", viscosity: 1.5 }], "viscosity"],
+    ["opacité nulle", [{ name: "a", color: "#fff000", alpha: 0 }], "alpha"],
+  ])("refusé : %s", (_n, list, msg) => {
+    expect(err({ "mod.json": manifest(), "fluids.json": fluids(list as unknown[]) })).toContain(msg);
+  });
+
+  test("un bloc du mod ne peut pas prendre le nom d'un niveau de fluide", () => {
+    expect(err({ "mod.json": manifest(), "blocks.json": JSON.stringify({ blocks: [{ name: "acide_3", top: 1 }] }), "fluids.json": fluids([{ name: "acide", color: "#33ff44" }]) })).toContain("réservé");
+  });
+});

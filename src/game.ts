@@ -35,7 +35,8 @@ export class Game {
   static surfaceY(world: World, x: number, z: number): number {
     const top = Math.min(world.yMax, FLAT_HEIGHT); // le relief généré ne dépasse pas FLAT_HEIGHT
     for (let y = top - 1; y >= world.yMin; y--) {
-      if (world.registry.get(world.getBlock(Math.floor(x), y, Math.floor(z))).solid) return y + 1;
+      const def = world.registry.get(world.getBlock(Math.floor(x), y, Math.floor(z)));
+      if (def.solid || def.fluid) return y + 1; // l'eau compte comme sol : on apparaît à sa surface
     }
     return world.yMin;
   }
@@ -44,8 +45,18 @@ export class Game {
     this.player.update(dt, input);
     this.recenter();
     const p = this.player;
-    if (p.y < this.world.yMin - 2 || this.rescue?.(p.x, p.y, p.z)) this.toSpawn();
+    if (p.y < this.world.yMin - 2 || this.inHotFluid() || this.rescue?.(p.x, p.y, p.z)) this.toSpawn();
     this.updateTarget();
+  }
+
+  /** Vrai si le corps du joueur est dans un fluide brûlant (lave). */
+  inHotFluid(): boolean {
+    const registry = this.world.registry;
+    for (const dy of [0.1, 0.9]) {
+      const f = this.player.fluidIn(dy);
+      if (f && registry.fluidDef(f)?.hot) return true;
+    }
+    return false;
   }
 
   /** Téléporte le joueur sur le sol de la colonne (x, z), regard tourné vers `yaw`. */

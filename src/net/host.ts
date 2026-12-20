@@ -150,6 +150,26 @@ export class HostSession implements Session {
     this.broadcast({ t: "setBlock", x, y, z, b: this.game.world.registry.get(blockId).name });
   }
 
+  /** Diffuse les changements de la simulation de fluides, par lots de MAX_BATCH_CELLS cellules. */
+  sendBlocks(changes: readonly { x: number; y: number; z: number; id: number }[]): void {
+    const registry = this.game.world.registry;
+    for (let start = 0; start < changes.length; start += MAX_BATCH_CELLS) {
+      const names: string[] = [];
+      const index = new Map<number, number>();
+      const cells: number[] = [];
+      for (const c of changes.slice(start, start + MAX_BATCH_CELLS)) {
+        let n = index.get(c.id);
+        if (n === undefined) {
+          n = names.length;
+          names.push(registry.get(c.id).name);
+          index.set(c.id, n);
+        }
+        cells.push(c.x, c.y, c.z, n);
+      }
+      this.broadcast({ t: "blocks", names, cells });
+    }
+  }
+
   tick(dt: number): void {
     this.clock.advance(dt);
     const now = this.now();

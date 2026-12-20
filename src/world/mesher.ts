@@ -1,4 +1,4 @@
-import { AIR, type BlockRegistry } from "./blocks";
+import { AIR, FLUID_LEVELS, type BlockRegistry } from "./blocks";
 import { atlasCols, atlasRows, tileUv } from "./atlasLayout";
 import { CHUNK_SIZE, type Chunk } from "./chunk";
 import type { World } from "./world";
@@ -10,6 +10,8 @@ export interface MeshData {
   uvs: Float32Array;
   indices: Uint32Array;
   faceCount: number;
+  /** Surfaces des fluides (couleurs RGBA, maillage translucide à part) ; absent si le chunk n'en contient pas. */
+  fluid?: { positions: Float32Array; normals: Float32Array; colors: Float32Array; indices: Uint32Array; faceCount: number };
 }
 
 interface Face {
@@ -44,6 +46,11 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
   const cols = atlasCols(registry.textureCount);
   const rows = atlasRows(registry.textureCount);
   const indices: number[] = [];
+  const fPositions: number[] = [];
+  const fNormals: number[] = [];
+  const fColors: number[] = [];
+  const fIndices: number[] = [];
+  let fluidFaces = 0;
   const baseX = chunk.cx * CHUNK_SIZE;
   const baseY = chunk.cy * CHUNK_SIZE;
   const baseZ = chunk.cz * CHUNK_SIZE;
@@ -60,6 +67,29 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
         const id = chunk.get(x, y, z);
         if (id === AIR) continue;
         const def = registry.get(id);
+        if (def.fluid) {
+          const fdef = registry.fluidDef(def.fluid.fluid)!;
+          const aboveSame = registry.get(blockAt(x, y + 1, z)).fluid?.fluid === def.fluid.fluid;
+          const h = aboveSame ? 1 : def.fluid.level / FLUID_LEVELS;
+          for (const face of FACES) {
+            const [dx, dy, dz] = face.dir;
+            const nd = registry.get(blockAt(x + dx, y + dy, z + dz));
+            if (nd.fluid?.fluid === def.fluid.fluid || !nd.transparent || nd.barrier) continue;
+            const base = fPositions.length / 3;
+            const shade = face.shade;
+            const r = srgbToLinear((fdef.color >> 16) & 255) * shade;
+            const g = srgbToLinear((fdef.color >> 8) & 255) * shade;
+            const b = srgbToLinear(fdef.color & 255) * shade;
+            for (const [cx, cy, cz] of face.corners) {
+              fPositions.push(x + cx, y + cy * h, z + cz);
+              fNormals.push(dx, dy, dz);
+              fColors.push(r, g, b, fdef.alpha);
+            }
+            fIndices.push(base, base + 1, base + 2, base, base + 2, base + 3);
+            fluidFaces++;
+          }
+          continue;
+        }
         for (const face of FACES) {
           const [dx, dy, dz] = face.dir;
           const ny = y + dy;
@@ -98,5 +128,8 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
     uvs: new Float32Array(uvs),
     indices: new Uint32Array(indices),
     faceCount,
+    ...(fluidFaces > 0
+      ? { fluid: { positions: new Float32Array(fPositions), normals: new Float32Array(fNormals), colors: new Float32Array(fColors), indices: new Uint32Array(fIndices), faceCount: fluidFaces } }
+      : {}),
   };
 }

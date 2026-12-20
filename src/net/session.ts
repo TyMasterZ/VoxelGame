@@ -24,6 +24,8 @@ export interface Session {
   onSyncProgress?: (done: number, total: number) => void;
   onSyncDone?: (skipped: number) => void;
   onEditSkipped?: (name: string) => void;
+  /** Hôte uniquement : diffuse les changements de la simulation de fluides aux clients. */
+  sendBlocks?(changes: readonly { x: number; y: number; z: number; id: number }[]): void;
   /** Hôte uniquement : téléporte un joueur distant. */
   teleportRemote?(id: number, x: number, z: number, yaw: number): void;
   /** Un joueur arrive / part (hôte et client). */

@@ -26,6 +26,24 @@ export interface BlockDef {
   unbreakable?: boolean;
   /** Barrière invisible : solide pour la physique, jamais visée, jamais maillée (elle remplit l'extérieur d'un monde borné). */
   barrier?: boolean;
+  /** Bloc « niveau » d'un fluide : `fluid` = nom du fluide, `level` = quantité 1..FLUID_LEVELS (plein = FLUID_LEVELS). */
+  fluid?: { fluid: string; level: number };
+}
+
+/** Nombre de niveaux d'un fluide dans une cellule (8 = cellule pleine). */
+export const FLUID_LEVELS = 8;
+
+/** Propriétés d'un fluide ; ses 8 blocs niveau `<nom>_1` … `<nom>_8` sont enregistrés avec lui. */
+export interface FluidDef {
+  /** Nom namespacé (`base:water`). */
+  name: string;
+  /** Couleur de rendu (0xRRGGBB) et opacité (0..1). */
+  color: number;
+  alpha: number;
+  /** Une cellule s'écoule tous les `viscosity` pas de simulation (1 = fluide, plus grand = visqueux). */
+  viscosity: number;
+  /** Brûlant : réagit au contact d'un fluide non brûlant (lave) et renvoie le joueur au point d'apparition. */
+  hot: boolean;
 }
 
 export const WHITE_TEXTURE = "base:white";
@@ -41,6 +59,8 @@ export class BlockRegistry {
   /** Noms des textures, dans l'ordre des tuiles de l'atlas (0 = blanc). */
   private textureList: string[] = [WHITE_TEXTURE];
   private textureIndex = new Map<string, number>([[WHITE_TEXTURE, 0]]);
+  private fluidDefs = new Map<string, FluidDef>();
+  private fluidIds = new Map<string, number[]>();
 
   constructor() {
     this.register({ name: "base:air", solid: false, transparent: true, top: 0, side: 0, bottom: 0 });
@@ -84,6 +104,34 @@ export class BlockRegistry {
     return id;
   }
 
+  /** Enregistre un fluide et ses blocs niveau ; renvoie les ids (indice = niveau − 1). */
+  registerFluid(def: FluidDef): number[] {
+    if (this.fluidDefs.has(def.name)) throw new Error(`Fluide déjà enregistré : ${def.name}`);
+    if (!Number.isInteger(def.viscosity) || def.viscosity < 1) throw new Error(`Viscosité invalide pour ${def.name}`);
+    const ids: number[] = [];
+    for (let level = 1; level <= FLUID_LEVELS; level++) {
+      ids.push(this.register({ name: `${def.name}_${level}`, solid: false, transparent: true, top: def.color, side: def.color, bottom: def.color, fluid: { fluid: def.name, level } }));
+    }
+    this.fluidDefs.set(def.name, def);
+    this.fluidIds.set(def.name, ids);
+    return ids;
+  }
+
+  fluidDef(name: string): FluidDef | undefined {
+    return this.fluidDefs.get(name);
+  }
+
+  get fluidNames(): readonly string[] {
+    return [...this.fluidDefs.keys()];
+  }
+
+  /** Id du bloc de ce fluide au niveau donné (1..FLUID_LEVELS). */
+  fluidBlock(name: string, level: number): number {
+    const id = this.fluidIds.get(name)?.[level - 1];
+    if (id === undefined) throw new Error(`Fluide ou niveau inconnu : ${name} ${level}`);
+    return id;
+  }
+
   get(id: number): BlockDef {
     const def = this.defs[id];
     if (!def) throw new Error(`Id de bloc inconnu : ${id}`);
@@ -124,6 +172,9 @@ export function createDefaultRegistry(): BlockRegistry {
   const plain = (name: string, color: number, unbreakable = false) => r.register({ name, solid: true, transparent: false, top: color, side: color, bottom: color, ...(unbreakable ? { unbreakable } : {}) });
   plain("base:snow", 0xf2f6fa);
   plain("base:bedrock", 0x2b2b2e, true);
+  plain("base:obsidian", 0x1b1030);
   r.register({ name: "base:barrier", solid: true, transparent: true, top: 0, side: 0, bottom: 0, unbreakable: true, barrier: true });
+  r.registerFluid({ name: "base:water", color: 0x3a6fd8, alpha: 0.6, viscosity: 1, hot: false });
+  r.registerFluid({ name: "base:lava", color: 0xe8590c, alpha: 1, viscosity: 4, hot: true });
   return r;
 }

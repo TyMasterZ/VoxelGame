@@ -32,6 +32,18 @@ export interface BlockSpec {
   textures?: { top?: string; side?: string; bottom?: string };
 }
 
+export interface FluidSpec {
+  /** Nom court ; le nom réel est `modid:nom` (blocs niveau `modid:nom_1` … `modid:nom_8`). */
+  name: string;
+  color: number;
+  /** Opacité 0..1. */
+  alpha: number;
+  /** Écoulement tous les N pas de simulation (1 = comme l'eau, 4 = comme la lave). */
+  viscosity: number;
+  /** Brûlant : réagit avec les fluides non brûlants et renvoie le joueur au point d'apparition. */
+  hot: boolean;
+}
+
 export interface OreSpec {
   /** Nom court (bloc du mod) ou nom complet `mod:bloc`. */
   block: string;

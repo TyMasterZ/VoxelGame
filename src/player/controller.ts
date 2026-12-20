@@ -19,6 +19,10 @@ export const EYE_HEIGHT = 1.62;
 const GRAVITY = 28;
 const JUMP_SPEED = 8.5;
 const WALK_SPEED = 4.5;
+/** Dans un fluide : vitesse horizontale réduite, montée (saut maintenu) et descente lentes. */
+const SWIM_SLOWDOWN = 0.55;
+const SWIM_UP = 3.5;
+const SWIM_SINK = 1.5;
 const SPRINT_SPEED = 7;
 const TERMINAL_VELOCITY = 50;
 const MAX_STEP = 0.25; // déplacement max par sous-pas (évite de traverser les blocs)
@@ -78,6 +82,12 @@ export class Player {
     this.pitch = Math.max(-Math.PI / 2 + 0.01, Math.min(Math.PI / 2 - 0.01, this.pitch + dpitch));
   }
 
+  /** Nom du fluide dans la cellule située à `dy` au-dessus des pieds, ou null. */
+  fluidIn(dy: number): string | null {
+    const id = this.world.getBlock(Math.floor(this.x), Math.floor(this.y + dy), Math.floor(this.z));
+    return this.world.registry.get(id).fluid?.fluid ?? null;
+  }
+
   /** Vrai si la boîte du joueur chevauche le cube [bx,bx+1]×[by,by+1]×[bz,bz+1]. */
   intersectsBlock(bx: number, by: number, bz: number): boolean {
     const p = [this.x, this.y, this.z];
@@ -132,7 +142,8 @@ export class Player {
       ix /= len;
       iz /= len;
     }
-    const speed = input.sprint ? SPRINT_SPEED : WALK_SPEED;
+    const swimming = this.fluidIn(0.4) !== null;
+    const speed = (input.sprint ? SPRINT_SPEED : WALK_SPEED) * (swimming ? SWIM_SLOWDOWN : 1);
     const cy = Math.cos(this.yaw);
     const sy = Math.sin(this.yaw);
     for (let i = 0; i < 3; i++) {
@@ -141,11 +152,18 @@ export class Player {
     }
 
     let vUp = this.getV(a) * s;
-    if (input.jump && this.onGround) {
-      vUp = JUMP_SPEED;
+    if (swimming) {
+      // Dans un fluide : on monte en maintenant saut, sinon on coule doucement.
+      const target = input.jump ? SWIM_UP : -SWIM_SINK;
+      vUp += (target - vUp) * Math.min(1, 6 * dt);
       this.onGround = false;
+    } else {
+      if (input.jump && this.onGround) {
+        vUp = JUMP_SPEED;
+        this.onGround = false;
+      }
+      vUp = Math.max(vUp - GRAVITY * dt, -TERMINAL_VELOCITY);
     }
-    vUp = Math.max(vUp - GRAVITY * dt, -TERMINAL_VELOCITY);
     this.setV(a, vUp * s);
 
     const d = [this.vx * dt, this.vy * dt, this.vz * dt];

@@ -70,6 +70,20 @@ Seuls ces fichiers sont lus (le reste du dossier est ignoré) ; les fichiers tex
 
 Remplace de la pierre dans `[minY, maxY]` (−256 à 255) avec la probabilité `chance` (]0 ; 0,5]) par bloc. `block` est un bloc du mod (nom court) ou d'une dépendance (`autre:bloc`). Le résultat est déterministe : mêmes mods + même seed = même monde chez tous les joueurs.
 
+## fluids.json
+
+Déclare des fluides qui coulent et s'étalent (volume conservé). Chaque fluide crée 8 blocs « niveau » `modid:nom_1` … `modid:nom_8` (8 = cellule pleine) ; ces noms sont réservés (un bloc du mod ne peut pas les prendre).
+
+```json
+{ "fluids": [ { "name": "acide", "color": "#33ff44", "alpha": 0.6, "viscosity": 2, "hot": false } ] }
+```
+
+- `color` (obligatoire) : couleur #rrggbb ; `alpha` (]0 ; 1], défaut 0,6) : opacité ;
+- `viscosity` (entier 1 à 20, défaut 1) : la cellule s'écoule tous les N pas de simulation (10 pas par seconde) ; l'eau vaut 1, la lave 4 ;
+- `hot` (défaut false) : un fluide brûlant renvoie le joueur au point d'apparition et réagit avec les fluides non brûlants (la lave devient de l'obsidienne au contact de l'eau).
+
+La simulation tourne chez l'hôte (et en solo), autour des joueurs seulement. `/fluide <eau|lave|nom> [quantité]` donne des blocs pleins à l'hôte ou au joueur solo. Un fluide ne contient jamais deux fluides dans la même cellule.
+
 ## main.js (script)
 
 ```js

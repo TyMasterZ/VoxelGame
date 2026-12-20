@@ -53,6 +53,7 @@ export class ActiveMods {
   registerOne(registry: BlockRegistry, pkg: ModPackage): void {
     const id = pkg.manifest.id;
     for (const name of [...pkg.textures.keys()].sort()) registry.declareTexture(`${id}:${name}`);
+    for (const f of pkg.fluids) registry.registerFluid({ name: `${id}:${f.name}`, color: f.color, alpha: f.alpha, viscosity: f.viscosity, hot: f.hot });
     for (const b of [...pkg.blocks, ...(this.scriptBlocks.get(id) ?? [])]) {
       const full = (t: string | undefined) => {
         if (t === undefined) return undefined;

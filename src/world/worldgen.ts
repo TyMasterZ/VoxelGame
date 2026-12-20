@@ -1,4 +1,4 @@
-import type { BlockRegistry } from "./blocks";
+import { FLUID_LEVELS, type BlockRegistry } from "./blocks";
 import { CHUNK_SIZE, FLAT_HEIGHT, WORLD_MIN_Y, type Chunk } from "./chunk";
 import { fbm2, hash3 } from "./noise";
 
@@ -22,7 +22,8 @@ export interface OreRule {
  * Générateur déterministe : mêmes (seed, minerais, chunk) → mêmes blocs. L'ordre des règles
  * compte (la première qui touche un bloc l'emporte) : il doit être identique chez tous les joueurs.
  */
-export function createGenerator(seed: number, registry: BlockRegistry, ores: readonly OreRule[] = []): (chunk: Chunk) => void {
+export function createGenerator(seed: number, registry: BlockRegistry, ores: readonly OreRule[] = [], fillSea = true): (chunk: Chunk) => void {
+  const water = registry.fluidBlock("base:water", FLUID_LEVELS);
   const grass = registry.require("base:grass");
   const dirt = registry.require("base:dirt");
   const stone = registry.require("base:stone");
@@ -63,6 +64,8 @@ export function createGenerator(seed: number, registry: BlockRegistry, ores: rea
           else if (ores.length > 0) id = pickOre(seed, ores, wx, y, wz, stone);
           chunk.set(lx, y - baseY, lz, id);
         }
+        // Mers et lacs : l'eau comble les creux jusqu'au niveau de la mer.
+        if (fillSea) for (let y = Math.max(h + 1, baseY); y <= Math.min(SEA_LEVEL, baseY + CHUNK_SIZE - 1); y++) chunk.set(lx, y - baseY, lz, water);
       }
     }
   };
