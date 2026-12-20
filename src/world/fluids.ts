@@ -38,6 +38,8 @@ export interface FluidChange {
 
 /** Distance maximale (en cases) à laquelle une cellule bloquée cherche un trou. */
 const DROP_RADIUS = 8;
+/** Quantité (sur 16) qu'une cellule déverse au plus vers le bas à chaque pas : une cellule se remplit en 4 pas (0,2 s). */
+const FALL_RATE = 4;
 const HORIZONTAL: readonly (readonly [number, number])[] = [
   [0, -1],
   [1, 0],
@@ -209,7 +211,11 @@ export class FluidSim {
     if (this.react(x, y, z, here, def.hot)) return;
     const below = this.read(x, y - 1, z);
     if (!this.accepts(below, fluid)) return;
-    const moved = Math.min(here.amount, FLUID_LEVELS - below.amount);
+    // Une chute remplit la cellule du dessous à vitesse limitée, et une cellule alimentée par le haut attend d'être pleine
+    // avant de laisser passer : la colonne se remplit cellule après cellule, de haut en bas.
+    const fed = this.read(x, y + 1, z).kind === "fluid";
+    if (fed && !here.source && here.amount < FLUID_LEVELS) return;
+    const moved = Math.min(here.amount, FLUID_LEVELS - below.amount, FALL_RATE);
     this.write(x, y - 1, z, fluid, below.amount + moved);
     // Une source n'est jamais décrémentée : ce qui en sort est créé.
     if (!here.source) this.write(x, y, z, fluid, here.amount - moved);

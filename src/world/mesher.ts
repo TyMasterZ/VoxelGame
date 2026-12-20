@@ -64,7 +64,7 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
 
   /**
    * Hauteur de la surface d'un fluide au coin (x, z) de la couche y : moyenne des cellules qui touchent ce coin
-   * (vide = 0, solide ignoré) ; 1 si du même fluide se trouve au-dessus d'une d'elles. Deux cellules voisines
+   * (les cellules vides et les solides ne comptent pas : une cellule isolée garde sa hauteur) ; 1 si du même fluide se trouve au-dessus d'une d'elles. Deux cellules voisines
    * partagent donc la même hauteur sur leur coin commun : la surface est continue, sans marches.
    */
   const cornerHeight = (x: number, y: number, z: number, fluid: string): number => {
@@ -78,7 +78,7 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
         if (registry.get(blockAt(cx, y + 1, cz)).fluid?.fluid === fluid) return 1;
         sum += d.fluid.level / FLUID_LEVELS;
         n++;
-      } else if (d.transparent && !d.barrier) n++;
+      }
     }
     return n > 0 ? sum / n : 0;
   };

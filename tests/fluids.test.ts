@@ -188,8 +188,8 @@ describe("rendu, nage et lave", () => {
     expect(one.faceCount).toBe(0);
     expect(one.fluid?.faceCount).toBe(5 + 0); // 4 côtés + dessus ; le dessous touche la pierre du chunk du dessous
     const tops = one.fluid!.positions.filter((_, i) => i % 3 === 1);
-    // Surface lisse : les coins touchent l'air (4/16 de niveau, réparti sur 4 cellules : 0,0625).
-    expect(Math.max(...tops)).toBeCloseTo(0.0625);
+    // Surface lisse : les cellules vides ne comptent pas, une cellule isolée garde sa hauteur (4/16).
+    expect(Math.max(...tops)).toBeCloseTo(0.25);
     t.put("base:water", 2, 1, 2, 8);
     const two = meshChunk(t.world, t.world.getChunk(0, 0, 0));
     expect(two.fluid!.faceCount).toBeLessThan(10); // pas de face entre les deux cellules
@@ -403,5 +403,26 @@ describe("canal vers un trou", () => {
     expect(t.volume(-2, 9, -3, 1, -2, 2, "base:water")).toBe(FLUID_LEVELS);
     expect(t.volume(0, 6, 0, 0, 0, 0, "base:water")).toBe(0);
     expect(t.volume(7, 7, -2, -1, 0, 0, "base:water")).toBe(FLUID_LEVELS);
+  });
+});
+
+describe("remplissage d'une colonne", () => {
+  it("la colonne se remplit cellule après cellule, de haut en bas, par paliers visibles", () => {
+    const t = make();
+    for (let y = 0; y <= 2; y++) for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) t.world.setBlock(dx, y, dz, t.stone);
+    t.world.setBlock(0, 2, 0, t.registry.fluidBlock("base:water", "source"));
+    const top: number[] = [];
+    const bottom: number[] = [];
+    for (let i = 0; i < 20; i++) {
+      t.sim.step();
+      top.push(t.level(0, 1, 0));
+      bottom.push(t.level(0, 0, 0));
+    }
+    expect(top[0]).toBeGreaterThan(0);
+    expect(top[0]).toBeLessThanOrEqual(4); // un palier à la fois
+    const full = top.indexOf(FLUID_LEVELS);
+    expect(full).toBeGreaterThan(2); // la cellule du haut met plusieurs pas à se remplir
+    for (let i = 0; i <= full; i++) expect(bottom[i]).toBe(0); // celle du dessous attend qu'elle soit pleine
+    expect(bottom[19]).toBe(FLUID_LEVELS);
   });
 });
