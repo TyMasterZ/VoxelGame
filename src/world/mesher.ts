@@ -13,7 +13,7 @@ export interface MeshData {
   /** Surfaces des fluides (couleurs RGBA, maillage translucide à part) ; absent si le chunk n'en contient pas. */
   fluid?: { positions: Float32Array; normals: Float32Array; colors: Float32Array; indices: Uint32Array; faceCount: number; /** Par sommet : clé du coin de surface (stable d'un maillage à l'autre, pour animer les hauteurs) ou -1 si le sommet n'est pas en surface. */ tops: Float32Array };
   /** Cellules de ce chunk affichées « pleines et alimentées » : à repasser au maillage suivant (voir `meshChunk`). */
-  latched?: Set<number>;
+  latched?: Map<number, number>;
 }
 
 interface Face {
@@ -43,17 +43,19 @@ const srgbToLinear = (c: number) => Math.pow(c / 255, 2.2);
  * au chunk (le mesh est placé à l'origine du chunk). Les chunks voisins sont lus
  * via le monde pour décider des faces de bordure.
  */
-export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = world.registry, latchedBefore?: ReadonlySet<number>): MeshData {
-  const latchedNow = new Set<number>();
+export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = world.registry, latchedBefore?: ReadonlyMap<number, number>): MeshData {
+  const latchedNow = new Map<number, number>();
   /**
-   * Une cellule alimentée par le haut qui a atteint le plein reste affichée pleine tant qu'elle est alimentée (et à moitié pleine
-   * au moins), même si son niveau réel oscille de 16 à 15 en répandant de l'eau sur les côtés : plus de clignotement.
+   * Niveau affiché d'une cellule de fluide. Tant qu'elle est alimentée par le haut, il ne redescend jamais (elle se remplit
+   * de façon continue, même si son niveau réel bouge parce qu'elle répand de l'eau sur les côtés) : plus de clignotement.
+   * Une cellule qui perd son alimentation retrouve son niveau réel.
    */
-  const isLatched = (x: number, y: number, z: number, fluid: string): boolean => {
-    if (x < 0 || x >= CHUNK_SIZE || y < 0 || y >= CHUNK_SIZE || z < 0 || z >= CHUNK_SIZE) return false; // hors du chunk : niveau réel
-    const f = registry.get(chunk.get(x, y, z)).fluid;
-    if (f?.fluid !== fluid || registry.get(blockAt(x, y + 1, z)).fluid?.fluid !== fluid) return false;
-    return f.level === FLUID_LEVELS || (f.level >= FLUID_LEVELS / 2 && latchedBefore?.has((y * CHUNK_SIZE + z) * CHUNK_SIZE + x) === true);
+  const shownLevel = (x: number, y: number, z: number, fluid: string): number => {
+    const f = registry.get(blockAt(x, y, z)).fluid;
+    if (f?.fluid !== fluid) return 0;
+    if (x < 0 || x >= CHUNK_SIZE || y < 0 || y >= CHUNK_SIZE || z < 0 || z >= CHUNK_SIZE) return f.level; // hors du chunk : niveau réel
+    if (registry.get(blockAt(x, y + 1, z)).fluid?.fluid !== fluid) return f.level;
+    return Math.min(FLUID_LEVELS, Math.max(f.level, latchedBefore?.get((y * CHUNK_SIZE + z) * CHUNK_SIZE + x) ?? 0));
   };
   const positions: number[] = [];
   const normals: number[] = [];
@@ -95,7 +97,8 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
         // pleine, sans suivre les petits va-et-vient de son niveau réel. Sinon elle monte, un huitième après l'autre.
         const fed = registry.get(blockAt(cx, y + 1, cz)).fluid?.fluid === fluid;
         const passing = fed && registry.get(blockAt(cx, y - 1, cz)).fluid?.fluid === fluid;
-        sum += passing || d.fluid.level === FLUID_LEVELS || isLatched(cx, y, cz, fluid) ? 1 : d.fluid.level / FLUID_LEVELS;
+        const shown = shownLevel(cx, y, cz, fluid);
+        sum += passing || shown === FLUID_LEVELS ? 1 : shown / FLUID_LEVELS;
         n++;
       }
     }
@@ -114,10 +117,10 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
           // Cellule en train de se remplir sous du fluide : l'eau est accrochée au plafond de la cellule et s'allonge vers le bas
           // (un seizième à la fois), jusqu'à la remplir ; ensuite seulement la cellule du dessous commence.
           const belowSame = registry.get(blockAt(x, y - 1, z)).fluid?.fluid === def.fluid.fluid;
-          const latched = isLatched(x, y, z, def.fluid.fluid);
-          if (latched) latchedNow.add((y * CHUNK_SIZE + z) * CHUNK_SIZE + x);
-          const hanging = aboveSame && !belowSame && !latched && def.fluid.level < FLUID_LEVELS && !def.fluid.source;
-          const hangBottom = 1 - def.fluid.level / FLUID_LEVELS;
+          const shown = shownLevel(x, y, z, def.fluid.fluid);
+          if (aboveSame) latchedNow.set((y * CHUNK_SIZE + z) * CHUNK_SIZE + x, shown);
+          const hanging = aboveSame && !belowSame && shown < FLUID_LEVELS && !def.fluid.source;
+          const hangBottom = 1 - shown / FLUID_LEVELS;
           for (const face of FACES) {
             const [dx, dy, dz] = face.dir;
             const nd = registry.get(blockAt(x + dx, y + dy, z + dz));

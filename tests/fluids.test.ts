@@ -447,12 +447,40 @@ describe("cellule pleine alimentée : pas de clignotement", () => {
     t.put("base:water", 2, 1, 2); // au-dessus, plein
     t.put("base:water", 2, 0, 2); // plein, sur le sol de pierre
     const full = meshChunk(t.world, t.world.getChunk(0, 0, 0));
-    expect(full.latched?.has((0 * 16 + 2) * 16 + 2)).toBe(true);
+    expect(full.latched?.get((0 * 16 + 2) * 16 + 2)).toBe(FLUID_LEVELS);
     t.put("base:water", 2, 0, 2, 15); // le niveau réel oscille
     const next = meshChunk(t.world, t.world.getChunk(0, 0, 0), undefined, full.latched);
     const again = meshChunk(t.world, t.world.getChunk(0, 0, 0), undefined, next.latched);
     expect(Array.from(again.fluid!.positions)).toEqual(Array.from(full.fluid!.positions)); // même affichage qu'à 16
     const fresh = meshChunk(t.world, t.world.getChunk(0, 0, 0)); // sans mémoire : la cellule serait suspendue
     expect(Array.from(fresh.fluid!.positions)).not.toEqual(Array.from(full.fluid!.positions));
+  });
+});
+
+describe("remplissage couche par couche", () => {
+  it("le dessus ne s'écarte de la colonne qu'au-dessus d'une case du bas déjà pleine", () => {
+    const t = make();
+    // Un trou de 2 × 2 × 2 (x, z de 0 à 1 ; y = 0 et 1) entouré de pierre, une source au-dessus de la case (0, 0).
+    for (let y = 0; y <= 2; y++) for (let z = -1; z <= 2; z++) for (let x = -1; x <= 2; x++) {
+      const inside = x >= 0 && x <= 1 && z >= 0 && z <= 1 && y <= 1;
+      if (!inside && !(x === 0 && z === 0 && y === 2)) t.world.setBlock(x, y, z, t.stone);
+    }
+    t.world.setBlock(0, 2, 0, t.registry.fluidBlock("base:water", "source"));
+    const cells = [[0, 0], [1, 0], [0, 1], [1, 1]] as const;
+    let upperSpread = false;
+    const started = new Set<string>();
+    for (let i = 0; i < 600; i++) {
+      t.sim.step();
+      for (const [x, z] of cells) {
+        if (x === 0 && z === 0) continue;
+        if (t.level(x, 1, z) > 0 && !started.has(`${x},${z}`)) {
+          started.add(`${x},${z}`);
+          upperSpread = true;
+          expect(t.level(x, 0, z)).toBeGreaterThanOrEqual(FLUID_LEVELS - 1); // le haut ne démarre qu'au-dessus d'une case du bas (quasi) pleine
+        }
+      }
+    }
+    expect(upperSpread).toBe(true); // ensuite la couche du dessus se remplit bien
+    expect(t.volume(0, 1, 0, 1, 0, 1, "base:water")).toBe(8 * FLUID_LEVELS);
   });
 });

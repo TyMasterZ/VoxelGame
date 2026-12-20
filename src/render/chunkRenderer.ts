@@ -39,7 +39,7 @@ interface Entry {
   /** Hauteur de chaque coin de surface au dernier maillage (clé du mesher → y local), pour animer le changement. */
   tops?: Map<number, FluidTop>;
   /** Cellules de fluide affichées pleines et alimentées (voir meshChunk). */
-  latched?: Set<number>;
+  latched?: Map<number, number>;
   /** Placement actuel dans le repère du joueur (tore : change quand le joueur s'approche d'un bord). */
   place: Placement;
 }

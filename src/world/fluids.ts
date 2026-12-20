@@ -239,27 +239,39 @@ export class FluidSim {
       const here = this.read(x, y, z);
       if (here.kind !== "fluid") continue;
       const def = this.world.registry.fluidDef(here.fluid)!;
-      if (this.accepts(this.read(x, y - 1, z), here.fluid)) continue; // il va tomber : pas d'étalement
+      const hereBelow = this.read(x, y - 1, z);
+      if (this.accepts(hereBelow, here.fluid)) continue; // il va tomber : pas d'étalement
+      // Posé sur du solide, le fluide peut couler par-dessus un bord ; posé sur du fluide (une colonne qui se remplit), il ne
+      // s'écarte que vers des cases elles-mêmes soutenues : la couche du dessous se remplit d'abord, sans éclaboussures.
+      const onSolid = hereBelow.kind === "blocked";
       const options: { tx: number; tz: number; diff: number }[] = [];
       const drops: { tx: number; tz: number; diff: number }[] = [];
+      let waiting = false;
+      // Cellule pleine sous du fluide : la pression de la colonne pousse l'eau vers un voisin pas encore plein, même pour un écart de 1.
+      const pressure = here.amount === FLUID_LEVELS && this.read(x, y + 1, z).kind === "fluid";
       for (const [dx, dz] of HORIZONTAL) {
         const side = this.read(x + dx, y, z + dz);
         if (!this.accepts(side, here.fluid)) continue;
         const diff = here.amount - side.amount;
+        if (!onSolid && this.accepts(this.read(x + dx, y - 1, z + dz), here.fluid)) {
+          waiting = true; // case voisine pas encore soutenue : on attend (et on revient voir au pas suivant)
+          continue;
+        }
         // Un vide au bord d'un trou : tout ce qui arrive là tombe aussitôt, donc le fluide s'y déverse même sans écart de niveau.
         if (side.kind === "empty" && this.accepts(this.read(x + dx, y - 1, z + dz), here.fluid)) {
           const c = this.world.canon(x + dx, z + dz)!;
           drops.push({ tx: c.x, tz: c.z, diff });
           continue;
         }
-        if (diff >= 2) {
+        if (diff >= 2 || (pressure && diff >= 1)) {
           const c = this.world.canon(x + dx, z + dz)!;
           options.push({ tx: c.x, tz: c.z, diff });
         }
       }
+      if (waiting) this.active.add(key);
       if (options.length === 0 && drops.length === 0) {
         // Pente bloquée (film de 1/16 qui n'avance plus) : s'il existe un trou à proximité, la cellule s'y dirige.
-        const dir = here.source ? null : this.towardDrop(x, y, z, here.fluid);
+        const dir = here.source || !onSolid ? null : this.towardDrop(x, y, z, here.fluid);
         if (dir) drops.push(dir);
         else continue;
       }
@@ -278,7 +290,7 @@ export class FluidSim {
       }
       // Diffusion stable : coefficient 1/5 (4 voisins + soi), sans plancher à 1, sinon l'eau oscille d'une case à l'autre sans jamais
       // se poser. Quand tous les écarts sont trop petits pour ce coefficient, une unité passe vers l'unique voisin le plus bas.
-      let flows = options.map((o) => Math.floor(o.diff / 5));
+      let flows = options.map((o) => (pressure ? 1 : Math.floor(o.diff / 5)));
       if (flows.every((f) => f === 0)) {
         const low = Math.max(...options.map((o) => o.diff));
         const lowest = options.filter((o) => o.diff === low);
