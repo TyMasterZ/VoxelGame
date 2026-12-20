@@ -33,18 +33,18 @@ export class Game {
 
   /** Hauteur des pieds posés sur le dessus de la colonne (x,z). */
   static surfaceY(world: World, x: number, z: number): number {
-    const top = Math.min(world.yMax, FLAT_HEIGHT); // monde plat : la dalle de 64 blocs
+    const top = Math.min(world.yMax, FLAT_HEIGHT); // le relief généré ne dépasse pas FLAT_HEIGHT
     for (let y = top - 1; y >= world.yMin; y--) {
       if (world.registry.get(world.getBlock(Math.floor(x), y, Math.floor(z))).solid) return y + 1;
     }
-    return 0;
+    return world.yMin;
   }
 
   update(dt: number, input: MoveInput): void {
     this.player.update(dt, input);
     this.recenter();
     const p = this.player;
-    if (p.y < -2 || this.rescue?.(p.x, p.y, p.z)) this.toSpawn();
+    if (p.y < this.world.yMin - 2 || this.rescue?.(p.x, p.y, p.z)) this.toSpawn();
     this.updateTarget();
   }
 

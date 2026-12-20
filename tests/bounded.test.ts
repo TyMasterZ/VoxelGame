@@ -1,3 +1,4 @@
+import { WORLD_MAX_Y, WORLD_MIN_Y } from "../src/world/chunk";
 import { describe, expect, it } from "vitest";
 import { handleBuiltinCommand } from "../src/commands";
 import { Game } from "../src/game";
@@ -45,9 +46,10 @@ describe("monde plat borné", () => {
     const { w, registry } = make();
     const bedrock = registry.require("base:bedrock");
     for (const [x, z] of [[0, 0], [100, 37], [S - 1, S - 1]] as const) {
-      expect(w.getBlock(x, 0, z)).toBe(bedrock);
-      expect(w.setBlock(x, 0, z, 0)).toBe(false);
-      expect(w.getBlock(x, 1, z)).not.toBe(bedrock);
+      expect(w.getBlock(x, WORLD_MIN_Y, z)).toBe(bedrock);
+      expect(w.setBlock(x, WORLD_MIN_Y, z, 0)).toBe(false);
+      expect(w.getBlock(x, WORLD_MIN_Y + 1, z)).not.toBe(bedrock);
+      expect(w.getBlock(x, 0, z)).not.toBe(bedrock);
     }
   });
 
@@ -90,5 +92,16 @@ describe("téléportation aux bords et aux coins", () => {
     expect(said.at(-1)).toMatch(/Usage/);
     expect(handleBuiltinCommand({ id: session.localId, name: "X" }, "/tpbord nord", session, (_f, t) => said.push(t), { profile: null, teleport: () => {} })).toBe(true);
     expect(said.at(-1)).toMatch(/indisponible/);
+  });
+});
+
+describe("hauteur du monde", () => {
+  it("plafond invisible à y = 256 : infranchissable, rien ne s'y pose", () => {
+    const { w, registry } = make();
+    const barrier = registry.require("base:barrier");
+    expect(w.getBlock(10, WORLD_MAX_Y, 10)).toBe(barrier);
+    expect(w.getBlock(10, WORLD_MAX_Y - 1, 10)).toBe(0);
+    expect(w.setBlock(10, WORLD_MAX_Y - 1, 10, registry.require("base:stone"))).toBe(true);
+    expect(w.setBlock(10, WORLD_MAX_Y, 10, registry.require("base:stone"))).toBe(false);
   });
 });

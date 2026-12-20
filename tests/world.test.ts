@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { AIR, BlockRegistry, createDefaultRegistry } from "../src/world/blocks";
-import { CHUNK_SIZE, Chunk, FLAT_HEIGHT } from "../src/world/chunk";
+import { CHUNK_SIZE, Chunk, FLAT_HEIGHT, WORLD_MAX_Y, WORLD_MIN_Y } from "../src/world/chunk";
 import { meshChunk } from "../src/world/mesher";
 import { fbm2 } from "../src/world/noise";
 import { World } from "../src/world/world";
@@ -58,8 +58,8 @@ describe("monde", () => {
     expect(w.setBlock(-1, 5, -1, stone)).toBe(true);
     expect(w.getBlock(-1, 5, -1)).toBe(stone);
     expect(w.getChunk(-1, 0, -1).get(CHUNK_SIZE - 1, 5, CHUNK_SIZE - 1)).toBe(stone);
-    expect(w.setBlock(0, -1, 0, stone)).toBe(false);
-    expect(w.setBlock(0, FLAT_HEIGHT, 0, stone)).toBe(false);
+    expect(w.setBlock(0, WORLD_MIN_Y - 1, 0, stone)).toBe(false);
+    expect(w.setBlock(0, WORLD_MAX_Y, 0, stone)).toBe(false);
     expect(w.getBlock(0, 999, 0)).toBe(AIR);
   });
 
@@ -110,8 +110,8 @@ describe("mesher", () => {
 
   test("le dessous du monde n'est jamais maillé", () => {
     const w = emptyWorld();
-    w.setBlock(2, 0, 2, w.registry.require("base:stone"));
-    expect(meshChunk(w, w.getChunk(0, 0, 0)).faceCount).toBe(5);
+    w.setBlock(2, WORLD_MIN_Y, 2, w.registry.require("base:stone"));
+    expect(meshChunk(w, w.getChunk(0, WORLD_MIN_Y / CHUNK_SIZE, 0)).faceCount).toBe(5);
   });
 
   test("normales unitaires et orientées vers l'extérieur", () => {

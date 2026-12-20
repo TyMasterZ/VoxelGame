@@ -1,5 +1,5 @@
 import { AIR, type BlockRegistry } from "./blocks";
-import { blockIndex, CHUNK_SIZE, Chunk, chunkKey, FLAT_HEIGHT } from "./chunk";
+import { blockIndex, CHUNK_SIZE, Chunk, chunkKey, WORLD_MAX_Y, WORLD_MIN_Y } from "./chunk";
 import { EditLog } from "./editLog";
 import { UP_Y, type UpIndex } from "./frames";
 import type { Topology } from "./topology";
@@ -33,9 +33,9 @@ export class World {
   constructor(
     readonly registry: BlockRegistry,
     private generate: ChunkGenerator,
-    /** Bornes verticales en blocs : [yMin, yMax[. Le monde plat est une dalle de 64 blocs ; une planète n'a pas de bornes. */
-    readonly yMin: number = 0,
-    readonly yMax: number = FLAT_HEIGHT,
+    /** Bornes verticales en blocs : [yMin, yMax[ = [-256, 256[ (bedrock au fond, plafond invisible en haut). */
+    readonly yMin: number = WORLD_MIN_Y,
+    readonly yMax: number = WORLD_MAX_Y,
   ) {}
 
   /**
@@ -95,7 +95,11 @@ export class World {
   }
 
   getBlock(x: number, y: number, z: number): number {
-    if (!this.contains(y)) return AIR;
+    if (!this.contains(y)) {
+      // Plafond du monde : une barrière invisible infranchissable (comme le mur latéral du monde borné).
+      if (y >= this.yMax && this.topology) return this.cornerBlock || (this.cornerBlock = this.registry.require("base:barrier"));
+      return AIR;
+    }
     if (this.topology) {
       if (!this.resolve(x, z)) return this.cornerBlock || (this.cornerBlock = this.registry.require("base:barrier"));
       x = this.scratch.x;

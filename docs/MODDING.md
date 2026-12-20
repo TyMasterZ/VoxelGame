@@ -68,7 +68,7 @@ Seuls ces fichiers sont lus (le reste du dossier est ignoré) ; les fichiers tex
 { "ores": [ { "block": "rubis", "minY": 2, "maxY": 22, "chance": 0.006 } ] }
 ```
 
-Remplace de la pierre dans `[minY, maxY]` (0 à 63) avec la probabilité `chance` (]0 ; 0,5]) par bloc. `block` est un bloc du mod (nom court) ou d'une dépendance (`autre:bloc`). Le résultat est déterministe : mêmes mods + même seed = même monde chez tous les joueurs.
+Remplace de la pierre dans `[minY, maxY]` (−256 à 255) avec la probabilité `chance` (]0 ; 0,5]) par bloc. `block` est un bloc du mod (nom court) ou d'une dépendance (`autre:bloc`). Le résultat est déterministe : mêmes mods + même seed = même monde chez tous les joueurs.
 
 ## main.js (script)
 

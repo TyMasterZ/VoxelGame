@@ -1,5 +1,5 @@
 import type { BlockRegistry } from "./blocks";
-import { CHUNK_SIZE, FLAT_HEIGHT, type Chunk } from "./chunk";
+import { CHUNK_SIZE, FLAT_HEIGHT, WORLD_MIN_Y, type Chunk } from "./chunk";
 import { fbm4, valueNoise4 } from "./noise";
 import type { Torus } from "./torus";
 import { type OreRule, pickOre, SEA_LEVEL } from "./worldgen";
@@ -18,7 +18,7 @@ export function torusSafeCube(torus: Torus): { x0: number; z0: number } {
  * Générateur déterministe du tore. Le relief est un bruit 4D échantillonné sur le tore plat
  * (cos θx, sin θx, cos θz, sin θz) : périodique de période `size` sur x et z, donc sans couture aux bords,
  * avec des distances respectées (échelle size/2π). Biomes en bandes : neige autour de la jonction nord-sud
- * (z = 0), sable à z = size/4 et 3·size/4, herbe ailleurs ; sable au bas du relief. Fond (y = 0) en bedrock.
+ * (z = 0), sable à z = size/4 et 3·size/4, herbe ailleurs ; sable au bas du relief. Fond (y = -256) en bedrock.
  */
 export function createTorusGenerator(seed: number, registry: BlockRegistry, torus: Torus, ores: readonly OreRule[] = []): (chunk: Chunk) => void {
   const grass = registry.require("base:grass");
@@ -82,7 +82,7 @@ export function createTorusGenerator(seed: number, registry: BlockRegistry, toru
 
   return (chunk) => {
     const baseY = chunk.cy * CHUNK_SIZE;
-    if (baseY < 0 || baseY >= FLAT_HEIGHT) return;
+    if (baseY + CHUNK_SIZE <= WORLD_MIN_Y || baseY >= FLAT_HEIGHT) return;
     const x0 = chunk.cx * CHUNK_SIZE;
     const z0 = chunk.cz * CHUNK_SIZE;
     if (x0 < 0 || z0 < 0 || x0 >= S || z0 >= S) return; // hors du monde canonique : du vide
@@ -95,9 +95,9 @@ export function createTorusGenerator(seed: number, registry: BlockRegistry, toru
         const z = z0 + lz;
         const inCube = x >= cube.x0 && x < cube.x0 + SAFE_SIZE && z >= cube.z0 && z < cube.z0 + SAFE_SIZE;
         const top = Math.min(Math.max(h, inCube ? SAFE_FLOOR + SAFE_SIZE - 1 : 0), baseY + CHUNK_SIZE - 1);
-        for (let y = baseY; y <= top; y++) {
+        for (let y = Math.max(baseY, WORLD_MIN_Y); y <= top; y++) {
           let id: number;
-          if (y === 0) id = bedrock;
+          if (y === WORLD_MIN_Y) id = bedrock;
           else if (inCube && y >= SAFE_FLOOR && y < SAFE_FLOOR + SAFE_SIZE) {
             const edge = x === cube.x0 || x === cube.x0 + SAFE_SIZE - 1 || z === cube.z0 || z === cube.z0 + SAFE_SIZE - 1 || y === SAFE_FLOOR || y === SAFE_FLOOR + SAFE_SIZE - 1;
             if (!edge) continue;
