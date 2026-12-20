@@ -2,7 +2,7 @@ import { EYE_HEIGHT } from "../player/controller";
 import { Game, REACH } from "../game";
 import type { ModRef } from "../modding/api";
 import { RateLimit } from "../modding/scripted";
-import { CHUNK_HEIGHT, CHUNK_SIZE } from "../world/chunk";
+import { CHUNK_SIZE } from "../world/chunk";
 import {
   MAX_EDITS,
   MAX_NAME_LENGTH,
@@ -279,7 +279,7 @@ export class HostSession implements Session {
       this.correct(entry, x, y, z); // journal plein : le `welcome` ne pourrait plus le contenir
       return;
     }
-    if (dist > REACH + REACH_SLACK || blockId === undefined || y < 0 || y >= CHUNK_HEIGHT) {
+    if (dist > REACH + REACH_SLACK || blockId === undefined || !world.contains(y)) {
       this.correct(entry, x, y, z);
       return;
     }
@@ -290,9 +290,9 @@ export class HostSession implements Session {
   /** Renvoie l'état réel du bloc pour annuler une modification optimiste refusée. */
   private correct(entry: ClientEntry, x: number, y: number, z: number): void {
     const world = this.game.world;
-    if (y < 0 || y >= CHUNK_HEIGHT) return;
+    if (!world.contains(y)) return;
     // Ne jamais générer de chunk lointain à la demande d'un client.
-    if (!world.hasChunk(Math.floor(x / CHUNK_SIZE), Math.floor(z / CHUNK_SIZE))) return;
+    if (!world.hasChunk(Math.floor(x / CHUNK_SIZE), Math.floor(y / CHUNK_SIZE), Math.floor(z / CHUNK_SIZE))) return;
     entry.conn.send({ t: "setBlock", x, y, z, b: world.registry.get(world.getBlock(x, y, z)).name } satisfies HostMsg);
   }
 

@@ -337,11 +337,12 @@ describe("mod exemple de bout en bout", () => {
   test("services : accès limités aux chunks chargés, blocs inconnus refusés", async () => {
     const { world, game, session } = await boot();
     const s = createModServices({ game, session, say: () => {}, setHud: () => {} });
+    world.getChunk(0, 0, 0); // le rendu charge les chunks proches ; ici on le fait à la main
     expect(s.getBlock(0, 0, 0)).toBe("base:stone");
     expect(s.getBlock(100_000, 5, 100_000)).toBeNull(); // chunk non chargé
     expect(s.getBlock(0, 999, 0)).toBeNull();
     expect(s.setBlock(100_000, 5, 100_000, "base:stone")).toBe(false);
-    expect(world.hasChunk(Math.floor(100_000 / 16), Math.floor(100_000 / 16))).toBe(false); // rien n'a été généré
+    expect(world.hasChunk(Math.floor(100_000 / 16), 0, Math.floor(100_000 / 16))).toBe(false); // rien n'a été généré
     expect(s.setBlock(0, 30, 0, "mod:inconnu")).toBe(false);
     expect(s.setBlock(0, 30, 0, "base:stone")).toBe(true);
     expect(s.isHost).toBe(true);

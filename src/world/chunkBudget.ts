@@ -9,9 +9,9 @@ export class ChunkBudget {
 
   constructor(private max = MAX_EDIT_CHUNKS) {}
 
-  /** Vrai si une modification en (x, z) reste dans le budget (et l'y inscrit). */
-  allows(x: number, z: number): boolean {
-    const key = `${Math.floor(x / CHUNK_SIZE)},${Math.floor(z / CHUNK_SIZE)}`;
+  /** Vrai si une modification en (x, y, z) reste dans le budget (et l'y inscrit). */
+  allows(x: number, y: number, z: number): boolean {
+    const key = `${Math.floor(x / CHUNK_SIZE)},${Math.floor(y / CHUNK_SIZE)},${Math.floor(z / CHUNK_SIZE)}`;
     if (this.seen.has(key)) return true;
     if (this.seen.size >= this.max) return false;
     this.seen.add(key);

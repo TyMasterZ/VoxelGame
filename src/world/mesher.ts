@@ -1,6 +1,7 @@
 import { AIR, type BlockRegistry } from "./blocks";
 import { atlasRows, tileUv } from "./atlasLayout";
-import { CHUNK_HEIGHT, CHUNK_SIZE, type Chunk } from "./chunk";
+import { CHUNK_SIZE, type Chunk } from "./chunk";
+import { axisOf, frameOf, signOf } from "./frames";
 import type { World } from "./world";
 
 export interface MeshData {
@@ -44,43 +45,62 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
   const rows = atlasRows(registry.textureCount);
   const indices: number[] = [];
   const baseX = chunk.cx * CHUNK_SIZE;
+  const baseY = chunk.cy * CHUNK_SIZE;
   const baseZ = chunk.cz * CHUNK_SIZE;
   let faceCount = 0;
 
   const blockAt = (x: number, y: number, z: number): number => {
-    if (y < 0 || y >= CHUNK_HEIGHT) return AIR;
-    if (x >= 0 && x < CHUNK_SIZE && z >= 0 && z < CHUNK_SIZE) return chunk.get(x, y, z);
-    return world.getBlock(baseX + x, y, baseZ + z);
+    if (x >= 0 && x < CHUNK_SIZE && y >= 0 && y < CHUNK_SIZE && z >= 0 && z < CHUNK_SIZE) return chunk.get(x, y, z);
+    return world.getBlock(baseX + x, baseY + y, baseZ + z);
   };
 
-  for (let y = 0; y < CHUNK_HEIGHT; y++) {
+  for (let y = 0; y < CHUNK_SIZE; y++) {
     for (let z = 0; z < CHUNK_SIZE; z++) {
       for (let x = 0; x < CHUNK_SIZE; x++) {
         const id = chunk.get(x, y, z);
         if (id === AIR) continue;
         const def = registry.get(id);
+        // Planète : « dessus » est la face tournée vers l'extérieur de la planète, d'après le haut local du bloc.
+        const localUp = world.blockUp ? world.blockUp(baseX + x, baseY + y, baseZ + z) : -1;
+        const upVec = localUp >= 0 ? frameOf(localUp).up : null;
         for (const face of FACES) {
           const [dx, dy, dz] = face.dir;
+          let part = face.part;
+          if (upVec) {
+            const d = dx * upVec[0] + dy * upVec[1] + dz * upVec[2];
+            part = d > 0 ? "top" : d < 0 ? "bottom" : "side";
+          }
           const ny = y + dy;
           // Sous le monde : jamais visible.
-          if (ny < 0) continue;
+          if (baseY + ny < world.yMin) continue;
           const neighbor = blockAt(x + dx, ny, z + dz);
           if (neighbor === id || !registry.get(neighbor).transparent) continue;
 
           // Face texturée : la teinte est neutre (la texture porte la couleur) ; sinon couleur unie sur la tuile blanche.
-          const tile = registry.tilesOf(id)[face.part];
-          const color = tile === 0 ? def[face.part] : 0xffffff;
-          const r = srgbToLinear((color >> 16) & 255) * face.shade;
-          const g = srgbToLinear((color >> 8) & 255) * face.shade;
-          const b = srgbToLinear(color & 255) * face.shade;
+          const tile = registry.tilesOf(id)[part];
+          const color = tile === 0 ? def[part] : 0xffffff;
+          const shade = upVec ? (part === "top" ? 1 : part === "bottom" ? 0.5 : face.shade) : face.shade;
+          const r = srgbToLinear((color >> 16) & 255) * shade;
+          const g = srgbToLinear((color >> 8) & 255) * shade;
+          const b = srgbToLinear(color & 255) * shade;
           const first = positions.length / 3;
           for (let c = 0; c < 4; c++) {
             const [cx, cy, cz] = face.corners[c]!;
-            positions.push(x + cx, y + cy, z + cz);
+            positions.push(x + cx, y + cy, z + cz); // local au chunk : le maillage est placé à son origine
             normals.push(dx, dy, dz);
             colors.push(r, g, b);
             // Coins dans l'ordre bas-gauche, bas-droite, haut-droite, haut-gauche.
-            uvs.push(...tileUv(tile, rows, c === 1 || c === 2 ? 1 : 0, c >= 2 ? 1 : 0));
+            let u = c === 1 || c === 2 ? 1 : 0;
+            let v = c >= 2 ? 1 : 0;
+            if (upVec && part === "side") {
+              // Le haut de la texture suit le haut local : v mesure la position le long de l'axe du haut.
+              const a = axisOf(localUp);
+              const t = a === 0 ? (dy !== 0 ? 2 : 1) : a === 1 ? (dx !== 0 ? 2 : 0) : dx !== 0 ? 1 : 0;
+              const cp = [cx, cy, cz];
+              v = signOf(localUp) > 0 ? cp[a]! : 1 - cp[a]!;
+              u = cp[t]!;
+            }
+            uvs.push(...tileUv(tile, rows, u, v));
           }
           indices.push(first, first + 1, first + 2, first, first + 2, first + 3);
           faceCount++;

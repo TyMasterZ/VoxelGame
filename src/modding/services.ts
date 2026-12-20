@@ -1,7 +1,7 @@
 import type { Game } from "../game";
 import type { Session } from "../net/session";
 import { AIR } from "../world/blocks";
-import { CHUNK_HEIGHT, CHUNK_SIZE } from "../world/chunk";
+import { CHUNK_SIZE } from "../world/chunk";
 import type { ModRuntime } from "./runtime";
 import type { ModServices } from "./scripted";
 
@@ -21,7 +21,7 @@ export function createModServices({ game, session, say, setHud }: ServiceDeps): 
   const world = game.world;
   const registry = world.registry;
   const inScope = (x: number, y: number, z: number) =>
-    y >= 0 && y < CHUNK_HEIGHT && world.hasChunk(Math.floor(x / CHUNK_SIZE), Math.floor(z / CHUNK_SIZE));
+    world.contains(y) && world.hasChunk(Math.floor(x / CHUNK_SIZE), Math.floor(y / CHUNK_SIZE), Math.floor(z / CHUNK_SIZE));
 
   return {
     isHost: session.mode !== "client",

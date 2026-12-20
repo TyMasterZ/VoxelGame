@@ -64,7 +64,7 @@ describe("position : pas de téléportation", () => {
     a.conn.send(state(5000, 20, 5000));
     a.conn.send({ t: "setBlock", x: 5000, y: 20, z: 5000, b: "base:stone" });
     // (ne pas appeler getBlock ici : il génère le chunk)
-    expect(host.world.hasChunk(Math.floor(5000 / 16), Math.floor(5000 / 16))).toBe(false);
+    expect(host.world.hasChunk(Math.floor(5000 / 16), 1, Math.floor(5000 / 16))).toBe(false);
     expect(host.world.editCount).toBe(0);
   });
 

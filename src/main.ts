@@ -14,6 +14,9 @@ import { showModsScreen } from "./ui/modsScreen";
 import { createDefaultRegistry } from "./world/blocks";
 import { World } from "./world/world";
 import { createGenerator } from "./world/worldgen";
+import { createPlanetGenerator } from "./world/planetgen";
+import { Planet } from "./world/planet";
+import { FLAT_PROFILE, type WorldProfile } from "./world/profile";
 
 const MSG_KEY = "agaf.msg";
 const params = new URLSearchParams(location.search);
@@ -21,14 +24,28 @@ const randomSeed = () => (Math.random() * 2 ** 31) | 0;
 const chosenSeed = () => (params.has("seed") ? Number(params.get("seed")) | 0 : randomSeed());
 
 /** Crée le monde : même registre (blocs des mods) et mêmes règles de génération chez tous les joueurs. */
-async function createWorld(seed: number, active: ActiveMods) {
+async function createWorld(seed: number, active: ActiveMods, profile: WorldProfile = FLAT_PROFILE) {
   const registry = createDefaultRegistry();
   active.registerBlocks(registry);
-  const world = new World(registry, createGenerator(seed, registry, active.oreRules(registry)));
+  const ores = active.oreRules(registry);
+  let world: World;
+  let game: Game;
+  if (profile.kind === "planet") {
+    const planet = new Planet(profile.faceChunks);
+    world = new World(registry, createPlanetGenerator(seed, registry, planet, ores), -Infinity, Infinity);
+    world.profile = profile;
+    world.upAt = planet.upAt;
+    world.blockUp = (x, y, z) => planet.blockUp(x, y, z);
+    world.classifyChunk = (cx, cy, cz) => planet.classify(cx, cy, cz);
+    game = new Game(world, 0.5, 0.5, planet.spawn(seed));
+  } else {
+    world = new World(registry, createGenerator(seed, registry, ores));
+    game = new Game(world);
+  }
   const atlas = createAtlas(registry, active.textureData());
   const missing = await atlas.ready;
   if (missing.length > 0) console.warn("[textures] images illisibles :", missing.join(", "));
-  return { world, game: new Game(world), atlas };
+  return { world, game, atlas };
 }
 
 const noticesOf = (active: ActiveMods) => active.failures.map((f) => `Mod « ${f.id} » ignoré : ${f.error}`);
@@ -74,7 +91,7 @@ async function restore(storage: SaveStorage) {
   const save = await storage.load(); // lève si la sauvegarde est illisible, avec la raison
   if (!save) throw new Error("Aucune sauvegarde à reprendre");
   const active = await manager.prepare();
-  const { world, game, atlas } = await createWorld(save.seed, active);
+  const { world, game, atlas } = await createWorld(save.seed, active, save.world);
   const { skipped } = applySave(world, game, save);
   const notices = noticesOf(active);
   if (!sameMods(save.mods, active.refs)) notices.push("Les mods actifs ne sont pas ceux de la sauvegarde : certains blocs peuvent manquer.");
@@ -86,10 +103,11 @@ async function restore(storage: SaveStorage) {
 async function start(choice: MenuChoice): Promise<string | null> {
   const name = choice.name || "Joueur";
 
-  if (choice.kind === "solo") {
+  if (choice.kind === "solo" || choice.kind === "planet") {
     const active = await manager.prepare();
     const seed = chosenSeed();
-    const { world, game, atlas } = await createWorld(seed, active);
+    const profile: WorldProfile = choice.kind === "planet" ? { kind: "planet", faceChunks: choice.faceChunks } : FLAT_PROFILE;
+    const { world, game, atlas } = await createWorld(seed, active, profile);
     await soloSaves.clear().catch((e) => console.warn("[save] ancienne sauvegarde non effacée", e));
     const session = new SoloSession(name);
     const saver = new AutoSaver(world, game, seed, active.refs, soloSaves, 10, saveError, saveOk, session.clock);

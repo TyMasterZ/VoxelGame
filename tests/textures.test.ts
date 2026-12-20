@@ -77,7 +77,7 @@ describe("mesher : UV et teintes", () => {
     const registry = createDefaultRegistry();
     const world = new World(registry, () => {});
     world.setBlock(4, 10, 4, registry.require(name));
-    return { registry, mesh: meshChunk(world, world.getChunk(0, 0)) };
+    return { registry, mesh: meshChunk(world, world.getChunk(0, 0, 0)) };
   }
 
   test("4 UV par face, toutes dans [0,1]", () => {
@@ -114,7 +114,7 @@ describe("mesher : UV et teintes", () => {
     const id = registry.register({ name: "t:rouge", solid: true, transparent: false, top: 0xff0000, side: 0xff0000, bottom: 0xff0000 });
     const world = new World(registry, () => {});
     world.setBlock(4, 10, 4, id);
-    const mesh = meshChunk(world, world.getChunk(0, 0));
+    const mesh = meshChunk(world, world.getChunk(0, 0, 0));
     expect(mesh.colors[0]).toBeGreaterThan(0.3);
     expect(mesh.colors[1]).toBe(0);
     expect(mesh.uvs[0]! < 1 / ATLAS_COLS).toBe(true); // tuile 0 : première case, en haut à gauche

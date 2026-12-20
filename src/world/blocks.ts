@@ -115,5 +115,9 @@ export function createDefaultRegistry(): BlockRegistry {
   solid("base:stone", 0x7d7d80, 0x7d7d80, 0x7d7d80, tx("stone"));
   solid("base:sand", 0xdcc98a, 0xdcc98a, 0xdcc98a, tx("sand"));
   solid("base:wood", 0x8a6a3d, 0x6e5230, 0x8a6a3d, tx("wood_top", "wood_side", "wood_top"));
+  // Blocs sans texture : couleur unie.
+  const plain = (name: string, color: number) => r.register({ name, solid: true, transparent: false, top: color, side: color, bottom: color });
+  plain("base:snow", 0xf2f6fa);
+  plain("base:bedrock", 0x2b2b2e);
   return r;
 }

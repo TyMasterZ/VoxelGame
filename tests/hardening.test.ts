@@ -73,12 +73,12 @@ describe("sauvegarde : bornes", () => {
 describe("ChunkBudget", () => {
   test("laisse passer les chunks déjà vus, refuse les nouveaux au-delà de la limite", () => {
     const b = new ChunkBudget(2);
-    expect(b.allows(0, 0)).toBe(true);
-    expect(b.allows(5, 5)).toBe(true); // même chunk
-    expect(b.allows(16, 0)).toBe(true);
-    expect(b.allows(32, 0)).toBe(false);
-    expect(b.allows(-1, 0)).toBe(false);
-    expect(b.allows(0, 0)).toBe(true);
+    expect(b.allows(0, 0, 0)).toBe(true);
+    expect(b.allows(5, 5, 5)).toBe(true); // même chunk
+    expect(b.allows(16, 0, 0)).toBe(true);
+    expect(b.allows(32, 0, 0)).toBe(false);
+    expect(b.allows(-1, 0, 0)).toBe(false);
+    expect(b.allows(0, 0, 0)).toBe(true);
   });
 });
 

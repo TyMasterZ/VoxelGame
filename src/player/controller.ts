@@ -1,3 +1,4 @@
+import { axisOf, frameOf, lookVector, signOf, turnVector, UP_Y, type UpIndex, yawPitchOf } from "../world/frames";
 import type { World } from "../world/world";
 
 export interface MoveInput {
@@ -22,8 +23,14 @@ const SPRINT_SPEED = 7;
 const TERMINAL_VELOCITY = 50;
 const MAX_STEP = 0.25; // déplacement max par sous-pas (évite de traverser les blocs)
 const EPS = 1e-4;
+/** Hauteur du centre du corps au-dessus des pieds : sert à choisir l'orientation du haut. */
+const BODY_CENTER = PLAYER_HEIGHT / 2;
 
-/** Joueur physique : boîte englobante (x,z centrés, y = pieds) contre les voxels. Aucune dépendance au DOM. */
+/**
+ * Joueur physique : boîte englobante alignée sur les axes contre les voxels. Les pieds sont en (x, y, z) ;
+ * la boîte s'étend de `PLAYER_HEIGHT` vers le haut local (`upIndex`, +Y dans un monde plat) et de
+ * `PLAYER_HALF_WIDTH` de chaque côté sur les deux autres axes. Aucune dépendance au DOM.
+ */
 export class Player {
   x = 0;
   y = 0;
@@ -31,9 +38,15 @@ export class Player {
   vx = 0;
   vy = 0;
   vz = 0;
+  /** Lacet et tangage mesurés dans le repère de `upIndex` (yaw 0 regarde vers -Z quand le haut est +Y). */
   yaw = 0;
   pitch = 0;
   onGround = false;
+  /** Orientation du haut (voir `world/frames.ts`). */
+  upIndex: UpIndex = UP_Y;
+
+  /** Appelé quand la gravité bascule (le rendu y accroche une animation de caméra). */
+  onGravityTurn?: (from: UpIndex, to: UpIndex) => void;
 
   constructor(private world: World) {}
 
@@ -42,16 +55,22 @@ export class Player {
     this.y = y;
     this.z = z;
     this.vx = this.vy = this.vz = 0;
+    this.syncUp();
+  }
+
+  /** Vecteur unitaire du haut local. */
+  up(): [number, number, number] {
+    return frameOf(this.upIndex).up;
   }
 
   eye(): [number, number, number] {
-    return [this.x, this.y + EYE_HEIGHT, this.z];
+    const u = this.up();
+    return [this.x + u[0] * EYE_HEIGHT, this.y + u[1] * EYE_HEIGHT, this.z + u[2] * EYE_HEIGHT];
   }
 
-  /** Direction du regard (yaw autour de Y, pitch vers le haut ; yaw 0 regarde vers -Z). */
+  /** Direction du regard (yaw autour du haut, pitch vers le haut ; yaw 0 regarde vers -Z quand le haut est +Y). */
   lookDir(): [number, number, number] {
-    const cp = Math.cos(this.pitch);
-    return [-Math.sin(this.yaw) * cp, Math.sin(this.pitch), -Math.cos(this.yaw) * cp];
+    return lookVector(this.upIndex, this.yaw, this.pitch);
   }
 
   look(dyaw: number, dpitch: number): void {
@@ -61,18 +80,50 @@ export class Player {
 
   /** Vrai si la boîte du joueur chevauche le cube [bx,bx+1]×[by,by+1]×[bz,bz+1]. */
   intersectsBlock(bx: number, by: number, bz: number): boolean {
-    return (
-      this.x + PLAYER_HALF_WIDTH > bx &&
-      this.x - PLAYER_HALF_WIDTH < bx + 1 &&
-      this.y + PLAYER_HEIGHT > by &&
-      this.y < by + 1 &&
-      this.z + PLAYER_HALF_WIDTH > bz &&
-      this.z - PLAYER_HALF_WIDTH < bz + 1
-    );
+    const p = [this.x, this.y, this.z];
+    const b = [bx, by, bz];
+    for (let i = 0; i < 3; i++) {
+      const [lo, hi] = this.extent(i);
+      if (!(p[i]! + hi > b[i]! && p[i]! + lo < b[i]! + 1)) return false;
+    }
+    return true;
+  }
+
+  /**
+   * Change l'orientation du haut : le monde tourne autour du joueur (par-dessus une arête, le sol suivant devient
+   * le sol), donc le regard et la vitesse subissent la même rotation et le tangage par rapport au sol est conservé.
+   */
+  setUp(next: UpIndex): void {
+    if (next === this.upIndex) return;
+    const from = this.upIndex;
+    const dir = turnVector(from, next, this.lookDir());
+    const v = turnVector(from, next, [this.vx, this.vy, this.vz]);
+    this.upIndex = next;
+    const { yaw, pitch } = yawPitchOf(next, dir, this.yaw);
+    this.yaw = yaw;
+    this.pitch = Math.max(-Math.PI / 2 + 0.01, Math.min(Math.PI / 2 - 0.01, pitch));
+    [this.vx, this.vy, this.vz] = v;
+    // Pas de poussée vers le haut au changement de sol.
+    const a = axisOf(next);
+    if (this.getV(a) * signOf(next) > 0) this.setV(a, 0);
+    this.onGround = false;
+    this.onGravityTurn?.(from, next);
+  }
+
+  /** Demande au monde l'orientation du haut à notre position (inchangée dans un monde plat). */
+  private syncUp(): void {
+    const u = this.up();
+    const next = this.world.upAt(this.x + u[0] * BODY_CENTER, this.y + u[1] * BODY_CENTER, this.z + u[2] * BODY_CENTER, this.upIndex);
+    if (next !== this.upIndex) this.setUp(next);
   }
 
   update(dt: number, input: MoveInput): void {
     dt = Math.min(dt, 0.05);
+    this.syncUp();
+
+    const a = axisOf(this.upIndex);
+    const s = signOf(this.upIndex);
+    const { forward: f, right: r } = frameOf(this.upIndex);
 
     let ix = input.strafe;
     let iz = input.forward;
@@ -82,40 +133,69 @@ export class Player {
       iz /= len;
     }
     const speed = input.sprint ? SPRINT_SPEED : WALK_SPEED;
-    const sin = Math.sin(this.yaw);
-    const cos = Math.cos(this.yaw);
-    this.vx = (ix * cos - iz * sin) * speed;
-    this.vz = (-ix * sin - iz * cos) * speed;
+    const cy = Math.cos(this.yaw);
+    const sy = Math.sin(this.yaw);
+    for (let i = 0; i < 3; i++) {
+      if (i === a) continue;
+      this.setV(i, (ix * (r[i]! * cy + f[i]! * sy) + iz * (f[i]! * cy - r[i]! * sy)) * speed);
+    }
 
+    let vUp = this.getV(a) * s;
     if (input.jump && this.onGround) {
-      this.vy = JUMP_SPEED;
+      vUp = JUMP_SPEED;
       this.onGround = false;
     }
-    this.vy = Math.max(this.vy - GRAVITY * dt, -TERMINAL_VELOCITY);
+    vUp = Math.max(vUp - GRAVITY * dt, -TERMINAL_VELOCITY);
+    this.setV(a, vUp * s);
 
-    const dx = this.vx * dt;
-    const dy = this.vy * dt;
-    const dz = this.vz * dt;
-    const steps = Math.max(1, Math.ceil(Math.max(Math.abs(dx), Math.abs(dy), Math.abs(dz)) / MAX_STEP));
+    const d = [this.vx * dt, this.vy * dt, this.vz * dt];
+    const steps = Math.max(1, Math.ceil(Math.max(Math.abs(d[0]!), Math.abs(d[1]!), Math.abs(d[2]!)) / MAX_STEP));
     this.onGround = false;
-    for (let i = 0; i < steps; i++) {
-      this.moveX(dx / steps);
-      this.moveZ(dz / steps);
-      this.moveY(dy / steps);
+    const order = [0, 1, 2].filter((i) => i !== a).concat(a); // le haut en dernier, comme avant (x, z puis y)
+    for (let n = 0; n < steps; n++) {
+      for (const i of order) this.moveAxis(i, d[i]! / steps);
     }
   }
 
+  private getP(i: number): number {
+    return i === 0 ? this.x : i === 1 ? this.y : this.z;
+  }
+
+  private setP(i: number, v: number): void {
+    if (i === 0) this.x = v;
+    else if (i === 1) this.y = v;
+    else this.z = v;
+  }
+
+  private getV(i: number): number {
+    return i === 0 ? this.vx : i === 1 ? this.vy : this.vz;
+  }
+
+  private setV(i: number, v: number): void {
+    if (i === 0) this.vx = v;
+    else if (i === 1) this.vy = v;
+    else this.vz = v;
+  }
+
+  /** Étendue de la boîte autour de la position sur un axe : [bas, haut] relatifs. */
+  private extent(i: number): [number, number] {
+    if (i !== axisOf(this.upIndex)) return [-PLAYER_HALF_WIDTH, PLAYER_HALF_WIDTH];
+    return signOf(this.upIndex) > 0 ? [0, PLAYER_HEIGHT] : [-PLAYER_HEIGHT, 0];
+  }
+
   private collides(x: number, y: number, z: number): boolean {
-    const x0 = Math.floor(x - PLAYER_HALF_WIDTH);
-    const x1 = Math.floor(x + PLAYER_HALF_WIDTH - 1e-9);
-    const y0 = Math.floor(y);
-    const y1 = Math.floor(y + PLAYER_HEIGHT - 1e-9);
-    const z0 = Math.floor(z - PLAYER_HALF_WIDTH);
-    const z1 = Math.floor(z + PLAYER_HALF_WIDTH - 1e-9);
+    const p = [x, y, z];
+    const min: number[] = [];
+    const max: number[] = [];
+    for (let i = 0; i < 3; i++) {
+      const [lo, hi] = this.extent(i);
+      min.push(Math.floor(p[i]! + lo));
+      max.push(Math.floor(p[i]! + hi - 1e-9));
+    }
     const registry = this.world.registry;
-    for (let by = y0; by <= y1; by++) {
-      for (let bz = z0; bz <= z1; bz++) {
-        for (let bx = x0; bx <= x1; bx++) {
+    for (let by = min[1]!; by <= max[1]!; by++) {
+      for (let bz = min[2]!; bz <= max[2]!; bz++) {
+        for (let bx = min[0]!; bx <= max[0]!; bx++) {
           if (registry.get(this.world.getBlock(bx, by, bz)).solid) return true;
         }
       }
@@ -123,41 +203,21 @@ export class Player {
     return false;
   }
 
-  private moveX(d: number): void {
+  private moveAxis(i: number, d: number): void {
     if (d === 0) return;
-    const nx = this.x + d;
-    if (!this.collides(nx, this.y, this.z)) {
-      this.x = nx;
+    const np = this.getP(i) + d;
+    const p = [this.x, this.y, this.z];
+    p[i] = np;
+    if (!this.collides(p[0]!, p[1]!, p[2]!)) {
+      this.setP(i, np);
       return;
     }
-    this.x = d > 0 ? Math.floor(nx + PLAYER_HALF_WIDTH) - PLAYER_HALF_WIDTH - EPS : Math.floor(nx - PLAYER_HALF_WIDTH) + 1 + PLAYER_HALF_WIDTH + EPS;
-    this.vx = 0;
-  }
-
-  private moveZ(d: number): void {
-    if (d === 0) return;
-    const nz = this.z + d;
-    if (!this.collides(this.x, this.y, nz)) {
-      this.z = nz;
-      return;
-    }
-    this.z = d > 0 ? Math.floor(nz + PLAYER_HALF_WIDTH) - PLAYER_HALF_WIDTH - EPS : Math.floor(nz - PLAYER_HALF_WIDTH) + 1 + PLAYER_HALF_WIDTH + EPS;
-    this.vz = 0;
-  }
-
-  private moveY(d: number): void {
-    if (d === 0) return;
-    const ny = this.y + d;
-    if (!this.collides(this.x, ny, this.z)) {
-      this.y = ny;
-      return;
-    }
-    if (d < 0) {
-      this.y = Math.floor(ny) + 1;
-      this.onGround = true;
-    } else {
-      this.y = Math.floor(ny + PLAYER_HEIGHT) - PLAYER_HEIGHT - EPS;
-    }
-    this.vy = 0;
+    const [lo, hi] = this.extent(i);
+    // Vers les pieds (la gravité) on se pose exactement sur le bloc ; ailleurs on garde une marge.
+    const down = i === axisOf(this.upIndex) && d * signOf(this.upIndex) < 0;
+    const eps = down ? 0 : EPS;
+    this.setP(i, d > 0 ? Math.floor(np + hi) - hi - eps : Math.floor(np + lo) + 1 - lo + eps);
+    this.setV(i, 0);
+    if (down) this.onGround = true;
   }
 }

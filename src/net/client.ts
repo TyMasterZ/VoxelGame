@@ -165,7 +165,7 @@ export class ClientSession implements Session {
 
   private applyBlock(x: number, y: number, z: number, name: string): boolean {
     const id = this.game.world.registry.idOf(name);
-    if (id === undefined || !this.budget.allows(x, z)) return false;
+    if (id === undefined || !this.budget.allows(x, y, z)) return false;
     this.game.world.setBlock(x, y, z, id);
     return true;
   }
