@@ -327,7 +327,7 @@ describe("joueurs distants", () => {
 });
 
 describe("discussion et annonce des mods", () => {
-  const ref = { id: "demo", version: "1.0.0", hash: "0123456789abcdef0123456789abcdef" };
+  const ref = { id: "demo", version: "1.0.0", hash: "0123456789abcdef".repeat(4) };
 
   test("le welcome transporte la liste des mods ; une liste mal formée est refusée", () => {
     const ok = { t: "welcome", v: 2, id: 1, seed: 1, players: [], edits: [], mods: [ref] };

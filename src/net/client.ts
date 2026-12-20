@@ -7,6 +7,7 @@ import {
   type WelcomeMsg,
   parseHostMsg,
 } from "./protocol";
+import { ChunkBudget } from "../world/chunkBudget";
 import { RemotePlayer } from "./remotePlayers";
 import type { Session } from "./session";
 import type { Connection } from "./transport";
@@ -78,6 +79,9 @@ export class ClientSession implements Session {
   private lastSeen = Date.now();
   private closeListeners: ((reason: string) => void)[] = [];
   private closed = false;
+  readonly localName: string;
+  /** Limite les chunks que l'hôte peut nous faire créer par ses modifications. */
+  private budget = new ChunkBudget();
   private closeReason = "La partie a été fermée par l'hôte";
   /** Modifications du journal de l'hôte dont le bloc est inconnu localement (ne devrait pas arriver : mods vérifiés). */
   skippedEdits = 0;
@@ -89,11 +93,12 @@ export class ClientSession implements Session {
     private conn: Connection,
     private game: Game,
     welcome: WelcomeMsg,
-    readonly localName: string,
+    requestedName: string,
     queued: HostMsg[],
     alreadyClosed: boolean,
   ) {
     this.localId = welcome.id;
+    this.localName = welcome.name ?? requestedName;
     for (const [x, y, z, name] of welcome.edits) if (!this.applyBlock(x, y, z, name)) this.skippedEdits++;
     for (const p of welcome.players) {
       if (p.id !== this.localId) this.remotes.set(p.id, new RemotePlayer(p.id, p.name, p.state));
@@ -158,7 +163,7 @@ export class ClientSession implements Session {
 
   private applyBlock(x: number, y: number, z: number, name: string): boolean {
     const id = this.game.world.registry.idOf(name);
-    if (id === undefined) return false;
+    if (id === undefined || !this.budget.allows(x, z)) return false;
     this.game.world.setBlock(x, y, z, id);
     return true;
   }

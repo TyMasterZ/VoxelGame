@@ -2,6 +2,7 @@ import type { Game } from "../game";
 import { INVENTORY_SIZE, MAX_STACK, type SavedSlot } from "../inventory";
 import type { ModRef } from "../modding/api";
 import type { World } from "../world/world";
+import { ChunkBudget } from "../world/chunkBudget";
 
 export const SAVE_VERSION = 1;
 /** Garde-fou à la lecture : une sauvegarde bien plus grande n'a pas pu être produite par le jeu. */
@@ -28,14 +29,17 @@ export function createSave(world: World, game: Game, seed: number, mods: ModRef[
 
 const isInt = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && Math.abs(v) < 2 ** 30;
 const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+const isPos = (v: unknown): v is number => isNum(v) && Math.abs(v) <= 1_000_000;
+const isAngle = (v: unknown): v is number => isNum(v) && Math.abs(v) <= 1e4;
+const MAX_SAVED_MODS = 32;
 const isRec = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 /** Valide une sauvegarde lue du disque / importée (donnée non fiable). */
 export function parseSave(raw: unknown): SaveData | null {
   if (!isRec(raw) || raw.version !== SAVE_VERSION || !isInt(raw.seed) || !isNum(raw.savedAt)) return null;
   const p = raw.player;
-  if (!isRec(p) || !isNum(p.x) || !isNum(p.y) || !isNum(p.z) || !isNum(p.yaw) || !isNum(p.pitch)) return null;
-  if (!Array.isArray(raw.edits) || raw.edits.length > MAX_EDITS || !Array.isArray(raw.mods)) return null;
+  if (!isRec(p) || !isPos(p.x) || !isPos(p.y) || !isPos(p.z) || !isAngle(p.yaw) || !isAngle(p.pitch)) return null;
+  if (!Array.isArray(raw.edits) || raw.edits.length > MAX_EDITS || !Array.isArray(raw.mods) || raw.mods.length > MAX_SAVED_MODS) return null;
   const edits: SaveData["edits"] = [];
   for (const e of raw.edits) {
     if (!Array.isArray(e) || e.length !== 4 || !isInt(e[0]) || !isInt(e[1]) || !isInt(e[2]) || typeof e[3] !== "string" || e[3].length > 100) return null;
@@ -43,7 +47,7 @@ export function parseSave(raw: unknown): SaveData | null {
   }
   const mods: ModRef[] = [];
   for (const m of raw.mods) {
-    if (!isRec(m) || typeof m.id !== "string" || typeof m.version !== "string" || typeof m.hash !== "string") return null;
+    if (!isRec(m) || typeof m.id !== "string" || m.id.length > 64 || typeof m.version !== "string" || m.version.length > 32 || typeof m.hash !== "string" || m.hash.length > 128) return null;
     mods.push({ id: m.id, version: m.version, hash: m.hash });
   }
   let inventory: SavedSlot[] | undefined;
@@ -62,9 +66,10 @@ export function parseSave(raw: unknown): SaveData | null {
 /** Rejoue la sauvegarde ; renvoie le nombre de modifications ignorées (bloc d'un mod absent, hors limites). */
 export function applySave(world: World, game: Game, save: SaveData): { skipped: number } {
   let skipped = 0;
+  const budget = new ChunkBudget();
   for (const [x, y, z, name] of save.edits) {
     const id = world.registry.idOf(name);
-    if (id === undefined || y < 0 || y >= 64) skipped++;
+    if (id === undefined || y < 0 || y >= 64 || !budget.allows(x, z)) skipped++;
     else world.setBlock(x, y, z, id);
   }
   const p = save.player;

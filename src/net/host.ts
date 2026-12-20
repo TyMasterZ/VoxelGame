@@ -234,7 +234,7 @@ export class HostSession implements Session {
     for (const e of this.ready()) if (e.id !== id) players.push({ id: e.id, name: e.name, state: e.state });
     const edits = [...world.allEdits()].map((e): [number, number, number, string] => [e.x, e.y, e.z, world.registry.get(e.id).name]);
 
-    entry.conn.send({ t: "welcome", v: PROTOCOL_VERSION, id, seed: this.seed, players, edits, mods: this.mods } satisfies HostMsg);
+    entry.conn.send({ t: "welcome", v: PROTOCOL_VERSION, id, seed: this.seed, name, players, edits, mods: this.mods } satisfies HostMsg);
     this.broadcast({ t: "join", p: { id, name, state: spawn } }, id);
     this.remotes.set(id, new RemotePlayer(id, name, spawn));
     this.onPlayersChanged?.();
