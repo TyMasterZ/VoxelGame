@@ -20,6 +20,7 @@ export class World {
   private dirty = new Set<string>();
   /** Incrémenté à chaque modification : sert à savoir si une sauvegarde est à jour. */
   revision = 0;
+  private editTotal = 0;
   /** Appelé après chaque modification effective d'un bloc (toutes origines : local, réseau, mod). */
   onChange?: (x: number, y: number, z: number, previous: number, next: number) => void;
 
@@ -71,7 +72,9 @@ export class World {
     const key = chunkKey(cx, cz);
     let log = this.edits.get(key);
     if (!log) this.edits.set(key, (log = new Map()));
-    log.set(blockIndex(lx, y, lz), id);
+    const index = blockIndex(lx, y, lz);
+    if (!log.has(index)) this.editTotal++;
+    log.set(index, id);
     this.revision++;
 
     this.dirty.add(key);
@@ -81,6 +84,11 @@ export class World {
     if (lz === CHUNK_SIZE - 1) this.dirty.add(chunkKey(cx, cz + 1));
     this.onChange?.(x, y, z, previous, id);
     return true;
+  }
+
+  /** Nombre de blocs modifiés dans le journal (borne de ce que le `welcome` peut transporter). */
+  get editCount(): number {
+    return this.editTotal;
   }
 
   /** Récupère et vide la liste des chunks à remailler. */
