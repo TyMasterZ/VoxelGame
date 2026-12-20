@@ -17,6 +17,8 @@ interface Cell {
   kind: "empty" | "fluid" | "blocked";
   fluid: string;
   amount: number;
+  /** Source naturelle : inépuisable, jamais écrasée. */
+  source: boolean;
 }
 
 /** Position d'un joueur (x, y, z) : la simulation n'avance qu'autour d'eux. */
@@ -165,14 +167,14 @@ export class FluidSim {
 
   private read(x: number, y: number, z: number): Cell {
     const world = this.world;
-    if (!world.contains(y)) return { kind: "blocked", fluid: "", amount: 0 };
+    if (!world.contains(y)) return { kind: "blocked", fluid: "", amount: 0, source: false };
     const c = world.canon(x, z);
-    if (!c) return { kind: "blocked", fluid: "", amount: 0 };
+    if (!c) return { kind: "blocked", fluid: "", amount: 0, source: false };
     const id = world.getBlock(c.x, y, c.z);
-    if (id === 0) return { kind: "empty", fluid: "", amount: 0 };
+    if (id === 0) return { kind: "empty", fluid: "", amount: 0, source: false };
     const fluid = world.registry.get(id).fluid;
-    if (fluid) return { kind: "fluid", fluid: fluid.fluid, amount: fluid.level };
-    return { kind: "blocked", fluid: "", amount: 0 };
+    if (fluid) return { kind: "fluid", fluid: fluid.fluid, amount: fluid.level, source: fluid.source === true };
+    return { kind: "blocked", fluid: "", amount: 0, source: false };
   }
 
   private write(x: number, y: number, z: number, fluid: string, amount: number): void {
@@ -200,12 +202,14 @@ export class FluidSim {
     }
     if (this.react(x, y, z, here, def.hot)) return;
 
+    // Une source n'est jamais décrémentée : ce qui en sort est créé.
+    const infinite = here.source;
     let amount = here.amount;
     const below = this.read(x, y - 1, z);
     if (this.accepts(below, fluid)) {
       const moved = Math.min(amount, FLUID_LEVELS - below.amount);
       this.write(x, y - 1, z, fluid, below.amount + moved);
-      amount -= moved;
+      if (!infinite) amount -= moved;
     }
     if (amount > 0) {
       for (const [dx, dz] of HORIZONTAL) {
@@ -215,10 +219,10 @@ export class FluidSim {
         const moved = Math.floor((amount - side.amount) / 2);
         if (moved < 1) continue;
         this.write(x + dx, y, z + dz, fluid, side.amount + moved);
-        amount -= moved;
+        if (!infinite) amount -= moved;
       }
     }
-    if (amount !== here.amount) this.write(x, y, z, fluid, amount);
+    if (!infinite && amount !== here.amount) this.write(x, y, z, fluid, amount);
   }
 
   /** Lave au contact de l'eau : la cellule de lave devient de l'obsidienne, l'eau voisine perd un niveau. */
@@ -238,7 +242,7 @@ export class FluidSim {
         this.changes.set(keyOf(c.x, lavaCell[1]!, c.z), obsidian);
         this.activateAround(c.x, lavaCell[1]!, c.z);
       }
-      this.write(waterCell[0]!, waterCell[1]!, waterCell[2]!, water.fluid, water.amount - 1);
+      if (!water.source) this.write(waterCell[0]!, waterCell[1]!, waterCell[2]!, water.fluid, water.amount - 1);
       return true;
     }
     return false;

@@ -1,4 +1,4 @@
-import { FLUID_LEVELS, type BlockRegistry } from "./blocks";
+import type { BlockRegistry } from "./blocks";
 import { CHUNK_SIZE, FLAT_HEIGHT, WORLD_MIN_Y, type Chunk } from "./chunk";
 import { fbm2, hash3 } from "./noise";
 
@@ -23,7 +23,7 @@ export interface OreRule {
  * compte (la première qui touche un bloc l'emporte) : il doit être identique chez tous les joueurs.
  */
 export function createGenerator(seed: number, registry: BlockRegistry, ores: readonly OreRule[] = [], fillSea = true): (chunk: Chunk) => void {
-  const water = registry.fluidBlock("base:water", FLUID_LEVELS);
+  const water = registry.fluidBlock("base:water", "source");
   const grass = registry.require("base:grass");
   const dirt = registry.require("base:dirt");
   const stone = registry.require("base:stone");

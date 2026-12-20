@@ -243,7 +243,7 @@ describe("fluides de mods et mers", () => {
 
   it("monde borné et tore : l'eau comble les creux jusqu'au niveau de la mer", () => {
     const registry = createDefaultRegistry();
-    const water = registry.fluidBlock("base:water", FLUID_LEVELS);
+    const water = registry.fluidBlock("base:water", "source");
     const gen = createGenerator(3, registry);
     const world = new World(registry, gen);
     let found = 0;
@@ -265,5 +265,51 @@ describe("fluides de mods et mers", () => {
     let wet = 0;
     for (let x = 0; x < torus.size && wet === 0; x += 5) for (let z = 0; z < torus.size; z += 5) if (tw.getBlock(x, SEA_LEVEL, z) === water) wet++;
     expect(wet).toBeGreaterThan(0);
+  });
+});
+
+describe("sources naturelles", () => {
+  /** Mer de sources de 10 × 10 × 3 à x ∈ [0, 9] fermée à l'est par un mur de pierre (x = 10, y 0..3). */
+  function sea(kind: "source" | "fini") {
+    const t = make();
+    const id = kind === "source" ? t.registry.fluidBlock("base:water", "source") : t.registry.fluidBlock("base:water", FLUID_LEVELS);
+    for (let y = 0; y <= 2; y++) for (let z = 0; z < 10; z++) for (let x = 0; x < 10; x++) t.world.setBlock(x, y, z, id);
+    for (let y = 0; y <= 3; y++) for (let z = -1; z <= 10; z++) t.world.setBlock(10, y, z, t.stone);
+    for (let y = 0; y <= 3; y++) for (let x = -1; x <= 10; x++) { t.world.setBlock(x, y, -1, t.stone); t.world.setBlock(x, y, 10, t.stone); }
+    for (let y = 0; y <= 3; y++) for (let z = 0; z < 10; z++) t.world.setBlock(-1, y, z, t.stone);
+    t.run();
+    return t;
+  }
+  const seaVolume = (t: ReturnType<typeof make>) => t.volume(0, 9, 0, 2, 0, 9);
+
+  it("casser un bord de mer : la mer reste à niveau (les sources ne diminuent jamais)", () => {
+    const t = sea("source");
+    const before = seaVolume(t);
+    t.world.setBlock(10, 0, 5, 0); // brèche au fond du mur
+    t.world.setBlock(11, 0, 5, 0);
+    t.run();
+    expect(seaVolume(t)).toBe(before); // tout le volume de la mer est intact
+    expect(t.volume(10, 40, 0, 3, 0, 10)).toBeGreaterThan(0); // et l'eau est passée dans la brèche
+    for (let z = 0; z < 10; z++) for (let x = 0; x < 10; x++) for (let y = 0; y <= 2; y++) {
+      expect(t.registry.get(t.world.getBlock(x, y, z)).fluid?.source).toBe(true);
+    }
+  });
+
+  it("à l'inverse, un fluide posé par le joueur est fini : la brèche le vide", () => {
+    const t = sea("fini");
+    const before = seaVolume(t);
+    t.world.setBlock(10, 0, 5, 0);
+    t.run();
+    expect(seaVolume(t)).toBeLessThan(before);
+    expect(t.volume(-5, 40, 0, 3, -5, 15)).toBe(before); // mais rien n'est créé ni perdu
+  });
+
+  it("une source de lave touchée par l'eau devient de l'obsidienne ; une source d'eau ne perd rien", () => {
+    const t = make();
+    t.world.setBlock(0, 0, 0, t.registry.fluidBlock("base:lava", "source"));
+    t.world.setBlock(1, 0, 0, t.registry.fluidBlock("base:water", "source"));
+    t.run();
+    expect(t.registry.get(t.world.getBlock(0, 0, 0)).name).toBe("base:obsidian");
+    expect(t.registry.get(t.world.getBlock(1, 0, 0)).fluid?.source).toBe(true);
   });
 });

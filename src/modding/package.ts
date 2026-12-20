@@ -191,7 +191,7 @@ function parseFluids(raw: unknown, blocks: readonly BlockSpec[]): FluidSpec[] {
     // Les blocs niveau <nom>_1..8 ne doivent pas entrer en collision avec un bloc du mod.
     const prefix = `${f.name}_`;
     for (const b of blocks) {
-      if (b.name.startsWith(prefix) && /^[1-8]$/.test(b.name.slice(prefix.length))) throw new Error(`fluids.json : le bloc "${b.name}" est réservé au fluide "${f.name}"`);
+      if (b.name.startsWith(prefix) && (b.name === `${f.name}_source` || /^[1-9][0-9]*$/.test(b.name.slice(prefix.length)))) throw new Error(`fluids.json : le bloc "${b.name}" est réservé au fluide "${f.name}"`);
     }
     const color = parseColor(f.color);
     if (color === null) throw new Error(`${where} : "color" doit être une couleur #rrggbb`);

@@ -1,4 +1,4 @@
-import { FLUID_LEVELS, type BlockRegistry } from "./blocks";
+import type { BlockRegistry } from "./blocks";
 import { CHUNK_SIZE, FLAT_HEIGHT, WORLD_MIN_Y, type Chunk } from "./chunk";
 import { fbm4, valueNoise4 } from "./noise";
 import type { Torus } from "./torus";
@@ -21,7 +21,7 @@ export function torusSafeCube(torus: Torus): { x0: number; z0: number } {
  * (z = 0), sable à z = size/4 et 3·size/4, herbe ailleurs ; sable au bas du relief. Fond (y = -256) en bedrock.
  */
 export function createTorusGenerator(seed: number, registry: BlockRegistry, torus: Torus, ores: readonly OreRule[] = [], fillSea = true): (chunk: Chunk) => void {
-  const water = registry.fluidBlock("base:water", FLUID_LEVELS);
+  const water = registry.fluidBlock("base:water", "source");
   const grass = registry.require("base:grass");
   const dirt = registry.require("base:dirt");
   const stone = registry.require("base:stone");
