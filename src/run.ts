@@ -10,7 +10,7 @@ import type { Session } from "./net/session";
 import type { Atlas } from "./render/atlas";
 import { Avatars } from "./render/avatars";
 import { ChunkRenderer } from "./render/chunkRenderer";
-import { handleBuiltinCommand } from "./commands";
+import { BUILTIN_COMMANDS, type CommandSpec, handleBuiltinCommand } from "./commands";
 import { createRenderer } from "./render/renderer";
 import { ChatUi } from "./ui/chat";
 import { Hud } from "./ui/hud";
@@ -87,6 +87,13 @@ export function runGame({ world, game, session, seed, active, notices = [], room
   input.onLockChange((locked) => hud.setLocked(locked));
   view.camera.rotation.order = "YXZ";
 
+  // Commandes proposées par Tab dans le chat : celles du jeu, puis celles des mods (sans doublon).
+  const availableCommands = (): CommandSpec[] => {
+    const own = new Set(BUILTIN_COMMANDS.map((c) => c.name.toLowerCase()));
+    const mods = runtime.commandList().filter((c) => !own.has(c.name.toLowerCase())).map((c) => ({ name: c.name, help: c.help }));
+    return [...BUILTIN_COMMANDS, ...mods];
+  };
+
   // Discussion : l'hôte (et le solo) traite les lignes, les clients les lui transmettent.
   const chat = new ChatUi(document.body, {
     onSubmit: (text) => session.sendChat(text),
@@ -94,7 +101,7 @@ export function runGame({ world, game, session, seed, active, notices = [], room
       hud.setOverlayOpen(false);
       input.relock();
     },
-  });
+  }, availableCommands);
   input.onChatKey((prefill) => {
     hud.setOverlayOpen(true);
     chat.open(prefill);

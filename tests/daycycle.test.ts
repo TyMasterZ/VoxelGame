@@ -40,24 +40,44 @@ describe("DayClock", () => {
 });
 
 describe("skyAt", () => {
-  test("midi est lumineux, minuit sombre mais jamais noir", () => {
-    const noon = skyAt(0.5);
-    const night = skyAt(0);
-    expect(noon.ambient).toBeGreaterThan(night.ambient);
-    expect(noon.sun).toBeGreaterThan(night.sun);
-    expect(night.ambient).toBeGreaterThan(0.3);
-    expect(noon.color).toBe(0x87ceeb);
-    expect(night.color).toBe(0x0a1030);
-    expect(noon.height).toBeCloseTo(1, 6);
-    expect(night.height).toBeCloseTo(-1, 6);
+  const at = (h: number) => skyAt(h / 24);
+
+  test("plein jour de 7 h à 20 h, nuit noire de 21 h à 6 h", () => {
+    for (const h of [7, 10, 13.5, 19.9]) {
+      expect(at(h).color).toBe(0x87ceeb);
+      expect(at(h).ambient).toBeCloseTo(1.6, 6);
+    }
+    for (const h of [21, 23, 0, 3, 5.9]) {
+      expect(at(h).color).toBe(0x0a1030);
+      expect(at(h).ambient).toBeCloseTo(0.35, 6);
+    }
+  });
+
+  test("le soleil culmine à 13 h 30, la lune à 1 h 30", () => {
+    expect(at(13.5).height).toBeCloseTo(1, 6);
+    expect(at(1.5).height).toBeCloseTo(-1, 6);
+    expect(at(10).height).toBeGreaterThan(0);
+    expect(at(23).height).toBeLessThan(0);
+  });
+
+  test("transitions d'une heure : 6-7 h (aube) et 20-21 h (crépuscule), teinte chaude au milieu", () => {
+    expect(at(6.5).ambient).toBeGreaterThan(at(6).ambient);
+    expect(at(6.5).ambient).toBeLessThan(at(7).ambient);
+    expect(at(20.5).ambient).toBeLessThan(at(20).ambient);
+    expect(at(20.5).ambient).toBeGreaterThan(at(21).ambient);
+    expect(at(20.5).color).not.toBe(at(20).color);
+    expect(at(20.5).color).not.toBe(at(21).color);
   });
 
   test("continu : aucune valeur ne saute entre deux phases voisines", () => {
     let prev = skyAt(0);
-    for (let i = 1; i <= 1000; i++) {
-      const s = skyAt(i / 1000);
-      expect(Math.abs(s.ambient - prev.ambient)).toBeLessThan(0.05);
-      expect(Math.abs(s.sun - prev.sun)).toBeLessThan(0.05);
+    for (let i = 1; i <= 2000; i++) {
+      const s = skyAt(i / 2000);
+      expect(Math.abs(s.ambient - prev.ambient)).toBeLessThan(0.06);
+      expect(Math.abs(s.sun - prev.sun)).toBeLessThan(0.06);
+      // L'angle boucle de 2π à 0 à l'aube : seule sa position (cosinus) doit rester continue.
+      expect(Math.abs(Math.cos(s.angle) - Math.cos(prev.angle))).toBeLessThan(0.05);
+      expect(Math.abs(s.height - prev.height)).toBeLessThan(0.05);
       prev = s;
     }
   });

@@ -1,17 +1,21 @@
-/** Durée d'un jour complet, en secondes réelles. */
+/** Durée d'un jour complet (24 h de jeu), en secondes réelles. */
 export const DAY_LENGTH_S = 600;
-/** Phase au démarrage : matin (0 = minuit, 0,25 = lever, 0,5 = midi, 0,75 = coucher). */
-export const START_PHASE = 0.3;
+/** La journée commence à 7 h (plein jour) et la nuit à 21 h (nuit noire) ; une heure de transition de chaque côté. */
+export const DAY_START_HOUR = 7;
+export const NIGHT_START_HOUR = 21;
+const TRANSITION_H = 1;
+/** Phase au démarrage d'une nouvelle partie : début de la journée. */
+export const START_PHASE = DAY_START_HOUR / 24;
 
 export interface SavedTime {
   phase: number;
   frozen: boolean;
 }
 
-/** Horloge du jour, phase dans [0, 1). L'hôte (ou le solo) fait foi ; les clients se recalent sur lui. */
+/** Horloge du jour, phase dans [0, 1) (0 = minuit, 0,5 = midi). L'hôte (ou le solo) fait foi ; les clients se recalent sur lui. */
 export class DayClock {
   phase = START_PHASE;
-  /** Horloge arrêtée (commande « /cycle off ») : le ciel reste à la même heure. */
+  /** Horloge arrêtée (commande « /setDayNightCycle off ») : le ciel reste à la même heure. */
   frozen = false;
 
   advance(dt: number): void {
@@ -43,9 +47,9 @@ export interface Sky {
   ambient: number;
   /** Intensité du soleil (ou de la lune, plus faible). */
   sun: number;
-  /** Hauteur du soleil dans [-1, 1] (négatif : sous l'horizon). */
+  /** Hauteur de l'astre dans [-1, 1] (négatif : nuit). */
   height: number;
-  /** Azimut du soleil, en radians. */
+  /** Position de l'astre sur son arc, en radians (0 = est, π = ouest ; la nuit, de π à 2π). */
   angle: number;
 }
 
@@ -60,67 +64,61 @@ const smooth = (a: number, b: number, v: number) => {
 };
 const mix = (a: readonly number[], b: readonly number[], t: number) => a.map((v, i) => v + (b[i]! - v) * t) as [number, number, number];
 
+const DAWN_START = DAY_START_HOUR - TRANSITION_H;
+const DUSK_START = NIGHT_START_HOUR - TRANSITION_H;
+
+/** Quantité de lumière (0 nuit noire, 1 plein jour) et force de la teinte de lever/coucher, pour une heure. */
+function lightAt(hour: number): { light: number; tint: number } {
+  if (hour >= DAY_START_HOUR && hour < DUSK_START) return { light: 1, tint: 0 };
+  if (hour >= DAWN_START && hour < DAY_START_HOUR) return { light: smooth(DAWN_START, DAY_START_HOUR, hour), tint: Math.sin(Math.PI * (hour - DAWN_START) / TRANSITION_H) };
+  if (hour >= DUSK_START && hour < NIGHT_START_HOUR) return { light: 1 - smooth(DUSK_START, NIGHT_START_HOUR, hour), tint: Math.sin(Math.PI * (hour - DUSK_START) / TRANSITION_H) };
+  return { light: 0, tint: 0 };
+}
+
 /** Ciel et lumières pour une phase donnée. Pure : testable sans WebGL. */
 export function skyAt(phase: number): Sky {
-  const height = Math.sin(2 * Math.PI * (phase - 0.25));
-  const day = smooth(-0.12, 0.3, height);
-  // Teinte chaude près de l'horizon (lever et coucher).
-  const dusk = 1 - smooth(0, 0.35, Math.abs(height));
-  let rgb = mix(NIGHT, DAY, day);
-  rgb = mix(rgb, DUSK, dusk * 0.55 * (day > 0.02 ? 1 : 0.4));
+  const hour = (((phase % 1) + 1) % 1) * 24;
+  const { light, tint } = lightAt(hour);
+  const rgb = mix(mix(NIGHT, DAY, light), DUSK, tint * 0.55);
   const color = (Math.round(rgb[0]) << 16) | (Math.round(rgb[1]) << 8) | Math.round(rgb[2]);
+  // Le soleil monte de 6 h à 21 h ; la lune occupe les 9 h restantes.
+  const sunUp = hour >= DAWN_START && hour < NIGHT_START_HOUR;
+  const sunSpan = NIGHT_START_HOUR - DAWN_START;
+  const moonSpan = 24 - sunSpan;
+  const t = sunUp ? (hour - DAWN_START) / sunSpan : ((hour - NIGHT_START_HOUR + 24) % 24) / moonSpan;
   return {
     color,
-    ambient: 0.35 + 1.25 * day,
-    sun: 0.15 + 1.05 * day,
-    height,
-    angle: 2 * Math.PI * phase,
+    ambient: 0.35 + 1.25 * light,
+    sun: 0.15 + 1.05 * light,
+    height: (sunUp ? 1 : -1) * Math.sin(Math.PI * t),
+    angle: Math.PI * t + (sunUp ? 0 : Math.PI),
   };
 }
 
-/** Heure affichée « HH:MM » : la phase 0,5 est midi, 0,25 le lever (6 h), 0,75 le coucher (18 h). */
+/** Heure affichée « HH:MM » : la phase 0,5 est midi. */
 export function formatTime(phase: number): string {
   const minutes = Math.floor(phase * 24 * 60) % (24 * 60);
   return `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
 }
 
-/** Moments nommés, en heures. */
-const NAMED_HOURS: Record<string, number> = {
-  minuit: 0,
-  aube: 6,
-  lever: 6,
-  matin: 8,
-  jour: 9,
-  midi: 12,
-  "après-midi": 15,
-  apresmidi: 15,
-  crepuscule: 18,
-  "crépuscule": 18,
-  coucher: 18,
-  soir: 19,
-  nuit: 22,
-};
+/** Valeurs nommées de `/setDayTime`. */
+export const TIME_NAMES = ["day", "night"];
 
-/** Noms acceptés par `parseTime`, pour l'aide. */
-export const TIME_NAMES = ["aube", "matin", "midi", "crépuscule", "nuit", "minuit"];
-
-/** Phase du jour pour « midi », « 18:30 », « 7h » ou « 7h30 » ; null si non reconnu. */
+/** Phase du jour pour « day » (7 h), « night » (21 h) ou une heure entière de 0 à 23 ; null si non reconnu. */
 export function parseTime(text: string): number | null {
   const t = text.trim().toLowerCase();
-  const named = NAMED_HOURS[t];
-  if (named !== undefined) return named / 24;
-  const m = /^(\d{1,2})(?:[:h](\d{1,2})?)?$/.exec(t);
-  if (!m) return null;
-  const h = Number(m[1]);
-  const min = m[2] === undefined ? 0 : Number(m[2]);
-  if (h > 23 || min > 59) return null;
-  return (h * 60 + min) / (24 * 60);
+  if (t === "day") return DAY_START_HOUR / 24;
+  if (t === "night") return NIGHT_START_HOUR / 24;
+  if (!/^\d{1,2}$/.test(t)) return null;
+  const h = Number(t);
+  return h <= 23 ? h / 24 : null;
 }
 
 /** Libellé du moment (« jour », « nuit »…) pour une phase. */
 export function describePhase(phase: number): string {
-  const height = skyAt(phase).height;
-  if (height > 0.3) return "jour";
-  if (height > -0.2) return phase < 0.5 ? "aube" : "crépuscule";
+  const hour = (((phase % 1) + 1) % 1) * 24;
+  if (hour >= DAY_START_HOUR && hour < DUSK_START) return "jour";
+  if (hour >= DAWN_START && hour < DAY_START_HOUR) return "aube";
+  if (hour >= DUSK_START && hour < NIGHT_START_HOUR) return "crépuscule";
   return "nuit";
 }

@@ -1,12 +1,28 @@
-import { TIME_NAMES, describePhase, formatTime, parseTime } from "./world/daycycle";
 import type { Session } from "./net/session";
+import { describePhase, formatTime, parseTime } from "./world/daycycle";
 
 type Say = (from: string, text: string) => void;
 
+/** Description d'une commande pour l'aide et la complétion du chat. */
+export interface CommandSpec {
+  name: string;
+  help: string;
+  /** Valeurs textuelles proposées par Tab (les valeurs numériques ne sont pas listées). */
+  args?: string[];
+  /** Forme d'usage affichée comme indice. */
+  usage?: string;
+}
+
+export const BUILTIN_COMMANDS: CommandSpec[] = [
+  { name: "help", help: "liste les commandes" },
+  { name: "setDayNightCycle", help: "active ou arrête le cycle jour/nuit (hôte)", args: ["on", "off"], usage: "/setDayNightCycle <on|off>" },
+  { name: "setDayTime", help: "règle l'heure : day = 7 h, night = 21 h (hôte)", args: ["day", "night"], usage: "/setDayTime <day|night|0-23>" },
+];
+
 /**
  * Commandes intégrées au jeu (hors mods), traitées sur l'hôte / en solo. Renvoie `true` si la ligne est
- * consommée ; `false` la laisse aux mods (c'est le cas de `/aide`, qui complète la liste des mods).
- * Seul l'hôte (ou le joueur solo) peut modifier l'heure ; tout le monde peut la consulter.
+ * consommée ; `false` la laisse aux mods (c'est le cas de `/help`, qui complète la liste des mods).
+ * Seul l'hôte (ou le joueur solo) peut modifier l'heure.
  */
 export function handleBuiltinCommand(player: { id: number; name: string }, line: string, session: Session, say: Say): boolean {
   const text = line.trim();
@@ -20,40 +36,30 @@ export function handleBuiltinCommand(player: { id: number; name: string }, line:
   switch (name) {
     case "help":
     case "aide":
-      reply("Commandes du jeu : /heure [moment|HH:MM] (hôte), /cycle [on|off] (hôte)");
+      reply("Commandes du jeu : " + BUILTIN_COMMANDS.filter((c) => c.usage).map((c) => c.usage).join(", "));
       return false;
-    case "heure":
-    case "time": {
-      const arg = args.join(" ");
-      if (arg === "") {
-        reply(`Il est ${formatTime(clock.phase)} (${describePhase(clock.phase)})${clock.frozen ? ", cycle arrêté" : ""}`);
-        return true;
-      }
+    case "setdaytime": {
       if (!isHost) {
         reply("Seul l'hôte peut changer l'heure.");
         return true;
       }
-      const phase = parseTime(arg.slice(0, 24));
+      const phase = args.length === 1 ? parseTime(args[0]!.slice(0, 24)) : null;
       if (phase === null) {
-        reply(`Heure inconnue : essayez ${TIME_NAMES.join(", ")} ou HH:MM (ex. 18:30)`);
+        reply(`Usage : /setDayTime <day|night|0-23> (il est ${formatTime(clock.phase)})`);
         return true;
       }
       clock.set(phase);
       reply(`Il est maintenant ${formatTime(clock.phase)} (${describePhase(clock.phase)})`);
       return true;
     }
-    case "cycle": {
-      const arg = (args[0] ?? "").toLowerCase();
-      if (arg === "") {
-        reply(`Le cycle jour/nuit est ${clock.frozen ? "arrêté" : "actif"}`);
-        return true;
-      }
+    case "setdaynightcycle": {
       if (!isHost) {
         reply("Seul l'hôte peut arrêter ou relancer le cycle.");
         return true;
       }
-      if (arg !== "on" && arg !== "off") {
-        reply("Usage : /cycle on (relancer) ou /cycle off (arrêter à l'heure actuelle)");
+      const arg = (args[0] ?? "").toLowerCase();
+      if (args.length !== 1 || (arg !== "on" && arg !== "off")) {
+        reply(`Usage : /setDayNightCycle <on|off> (le cycle est ${clock.frozen ? "arrêté" : "actif"})`);
         return true;
       }
       clock.frozen = arg === "off";

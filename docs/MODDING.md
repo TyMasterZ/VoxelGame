@@ -93,7 +93,7 @@ export default function init(api) {
 | `api.isHost` | `true` sur l'hôte et en solo. |
 | `api.log(...)` | Console du navigateur. |
 
-Commandes intégrées au jeu, prioritaires sur celles des mods (un mod ne peut pas les remplacer) : `/heure [aube|matin|midi|crépuscule|nuit|minuit|HH:MM]` règle l'heure du jour, `/cycle on|off` relance ou arrête le cycle jour/nuit. Seul l'hôte (ou le joueur solo) peut les modifier ; sans argument, elles affichent l'état. L'heure est enregistrée dans la sauvegarde.
+Commandes intégrées au jeu, prioritaires sur celles des mods (un mod ne peut pas les remplacer) : `/setDayTime <day|night|0-23>` règle l'heure (`day` = 7 h, début de la journée ; `night` = 21 h, début de la nuit ; ou une heure entière, `12` et non `12h`), `/setDayNightCycle <on|off>` relance ou arrête le cycle jour/nuit. Seul l'hôte (ou le joueur solo) peut les utiliser ; l'heure est enregistrée dans la sauvegarde. Dans le chat, un `/` en tête affiche les commandes (jeu et mods) : Tab les parcourt (Maj+Tab à l'envers), Espace valide la commande surlignée, puis Tab parcourt ses arguments textuels (`day`, `night`, `on`, `off`) et Entrée envoie la ligne.
 
 Limites appliquées par le jeu : 2 000 `setBlock`/s, 4 000 messages/s au total (au-delà, le mod est coupé), 20 `say`/s, 8 lignes de HUD de 200 caractères, `init` en 5 s, commande en 5 s. Un script qui lève 20 erreurs est désactivé ; une erreur dans un script n'arrête jamais le jeu. Un script qui ne répond plus pendant 5 s (boucle infinie) est arrêté. Une archive zip est limitée à 4 Mio, 2 Mio une fois décompressée, et ses fichiers ne peuvent pas se chevaucher.
 
