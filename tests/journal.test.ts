@@ -157,3 +157,34 @@ describe("sauvegarde incrémentale", () => {
     expect((await storage.load())!.edits).toBeUndefined();
   });
 });
+
+describe("blocs inconnus du client", () => {
+  test("modifications ignorées comptées et signalées (synchronisation et direct)", async () => {
+    const h = make();
+    const stone = h.registry.require("base:stone");
+    const mod = h.registry.register({ name: "zzmod:rubis", solid: true, transparent: false, top: 0xff0000, side: 0xff0000, bottom: 0xff0000 });
+    h.world.restoreChunkEdits(2, 0, 2, [[3, stone], [4, mod], [5, mod]]);
+    const session = new HostSession(h.game, 5, "Hôte");
+    const [c, hostEnd] = memoryPair();
+    session.addConnection(hostEnd);
+    const req = new JoinRequest(c, "Zoé");
+    const welcome = await req.ready;
+    const cl = make();
+    const client = req.attach(cl.game, welcome);
+    let doneSkipped = -1;
+    const live: string[] = [];
+    client.onSyncDone = (n) => (doneSkipped = n);
+    client.onEditSkipped = (name) => live.push(name);
+    for (let i = 0; i < 1000 && !client.synced; i++) session.tick(0.02);
+    expect(client.synced).toBe(true);
+    expect(doneSkipped).toBe(2);
+    expect(cl.world.getBlock(2 * 16 + 3, 0, 2 * 16)).toBe(stone);
+    for (const x of [40, 41]) {
+      h.world.setBlock(x, 70, 40, mod);
+      session.onLocalEdit(x, 70, 40, mod);
+    }
+    for (let i = 0; i < 20; i++) session.tick(0.02);
+    expect(live).toEqual(["zzmod:rubis"]); // une seule fois par nom
+    expect(client.skippedEdits).toBe(4);
+  });
+});
