@@ -8,6 +8,8 @@ const exampleSources = import.meta.glob("../../mods/example/*", { query: "?raw",
 // Textures PNG du mod exemple, en URL de données (« data:image/png;base64,… »).
 const exampleTextures = import.meta.glob("../../mods/example/textures/*.png", { query: "?inline", import: "default", eager: true }) as Record<string, string>;
 
+const errorText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
 async function readFolder(files: FileList): Promise<Map<string, string>> {
   const out = new Map<string, string>();
   for (const f of Array.from(files)) {
@@ -100,8 +102,13 @@ export function showModsScreen(manager: ModManager, onClose: () => void): void {
           check.checked = false;
           return;
         }
-        await manager.setEnabled(m.id, check.checked);
-        setStatus(`${m.name} ${check.checked ? "activé" : "désactivé"}.`);
+        try {
+          await manager.setEnabled(m.id, check.checked);
+          setStatus(`${m.name} ${check.checked ? "activé" : "désactivé"}.`);
+        } catch (e) {
+          check.checked = !check.checked; // l'enregistrement a échoué : la case reflète l'état réel
+          setStatus(`Enregistrement impossible : ${errorText(e)}`, true);
+        }
       });
       const info = document.createElement("div");
       info.className = "info";
@@ -124,9 +131,13 @@ export function showModsScreen(manager: ModManager, onClose: () => void): void {
       del.className = "danger";
       del.textContent = "Supprimer";
       del.addEventListener("click", async () => {
-        await manager.remove(m.id);
-        render();
-        setStatus(`${m.name} supprimé.`);
+        try {
+          await manager.remove(m.id);
+          render();
+          setStatus(`${m.name} supprimé.`);
+        } catch (e) {
+          setStatus(`Suppression impossible : ${errorText(e)}`, true);
+        }
       });
       row.append(check, info, del);
       box.appendChild(row);
@@ -146,7 +157,11 @@ export function showModsScreen(manager: ModManager, onClose: () => void): void {
     exampleBtn.addEventListener("click", async () => {
       const files = new Map(Object.entries(exampleSources).map(([p, text]) => [`example/${p.split("/").pop()}`, text]));
       for (const [p, url] of Object.entries(exampleTextures)) files.set(`example/textures/${p.split("/").pop()}`, url.slice(url.indexOf(",") + 1));
-      await install(files);
+      try {
+        await install(files);
+      } catch (e) {
+        setStatus(`Installation impossible : ${errorText(e)}`, true);
+      }
     });
     const close = document.createElement("button");
     close.className = "sec";

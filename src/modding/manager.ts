@@ -130,23 +130,24 @@ export class ModManager {
     const id = r.pkg.manifest.id;
     // Un mod à script exécute du code tiers : il n'est jamais activé sans geste explicite.
     const enabled = this.installed.get(id)?.enabled ?? r.pkg.mainSource === null;
+    // Écrire d'abord : si le stockage échoue, l'état en mémoire reste celui qui est réellement enregistré.
+    await this.storage.put({ id, enabled, files: r.pkg.files });
     this.installed.set(id, { pkg: r.pkg, enabled });
     this.broken = this.broken.filter((b) => b.id !== id);
-    await this.storage.put({ id, enabled, files: r.pkg.files });
     return { ok: true, id };
   }
 
   async setEnabled(id: string, enabled: boolean): Promise<void> {
     const m = this.installed.get(id);
     if (!m) return;
-    m.enabled = enabled;
     await this.storage.put({ id, enabled, files: m.pkg.files });
+    m.enabled = enabled;
   }
 
   async remove(id: string): Promise<void> {
+    await this.storage.remove(id);
     this.installed.delete(id);
     this.broken = this.broken.filter((b) => b.id !== id);
-    await this.storage.remove(id);
   }
 
   /**

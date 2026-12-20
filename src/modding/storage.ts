@@ -43,6 +43,11 @@ export class IdbModStorage implements ModStorage {
       req.onupgradeneeded = () => req.result.createObjectStore(STORE, { keyPath: "id" });
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => reject(req.error ?? new Error("IndexedDB indisponible"));
+      req.onblocked = () => reject(new Error("IndexedDB bloquée par un autre onglet"));
+    });
+    // Un échec d'ouverture ne doit pas être gardé : la prochaine opération réessaie.
+    this.db.catch(() => {
+      this.db = null;
     });
     return this.db;
   }

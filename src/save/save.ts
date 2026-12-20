@@ -86,7 +86,37 @@ export function sameMods(a: ModRef[], b: ModRef[]): boolean {
   return sa.length === sb.length && sa.every((k, i) => k === sb[i]);
 }
 
+/** Une sauvegarde existe mais n'est pas lisible (corrompue, ou écrite par une autre version du jeu). */
+export class InvalidSaveError extends Error {
+  constructor() {
+    super("sauvegarde invalide ou écrite par une autre version du jeu");
+    this.name = "InvalidSaveError";
+  }
+}
+
+/** Annonce un échec de sauvegarde une seule fois par série d'échecs, puis le rétablissement. */
+export class SaveErrorReporter {
+  private failing = false;
+
+  constructor(private notify: (text: string) => void) {}
+
+  failed(e: unknown): void {
+    console.warn("[save] échec de la sauvegarde", e);
+    if (this.failing) return;
+    this.failing = true;
+    const why = e instanceof Error ? e.message : String(e);
+    this.notify(`La sauvegarde automatique échoue (${why}). Votre progression n'est pas enregistrée ; nouvelle tentative toutes les 10 s.`);
+  }
+
+  saved(): void {
+    if (!this.failing) return;
+    this.failing = false;
+    this.notify("Sauvegarde rétablie.");
+  }
+}
+
 export interface SaveStorage {
+  /** `null` : aucune sauvegarde. Lève `InvalidSaveError` si elle existe mais est illisible, ou l'erreur du stockage. */
   load(): Promise<SaveData | null>;
   save(data: SaveData): Promise<void>;
   clear(): Promise<void>;
@@ -95,7 +125,10 @@ export interface SaveStorage {
 export class MemorySaveStorage implements SaveStorage {
   private data: SaveData | null = null;
   async load() {
-    return this.data ? parseSave(structuredClone(this.data)) : null;
+    if (!this.data) return null;
+    const save = parseSave(structuredClone(this.data));
+    if (!save) throw new InvalidSaveError();
+    return save;
   }
   async save(data: SaveData) {
     this.data = structuredClone(data);
@@ -128,12 +161,21 @@ export class IdbSaveStorage implements SaveStorage {
       req.onupgradeneeded = () => req.result.createObjectStore(STORE);
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => reject(req.error ?? new Error("IndexedDB indisponible"));
+      req.onblocked = () => reject(new Error("IndexedDB bloquée par un autre onglet"));
+    });
+    // Un échec d'ouverture ne doit pas être gardé : la prochaine opération réessaie.
+    this.db.catch(() => {
+      this.db = null;
     });
     return this.db.then((db) => db.transaction(STORE, mode).objectStore(STORE));
   }
 
   async load() {
-    return parseSave(await wrap((await this.store("readonly")).get(this.slot)));
+    const raw = await wrap((await this.store("readonly")).get(this.slot));
+    if (raw === undefined) return null;
+    const save = parseSave(raw);
+    if (!save) throw new InvalidSaveError();
+    return save;
   }
   async save(data: SaveData) {
     await wrap((await this.store("readwrite")).put(data, this.slot));
@@ -157,6 +199,7 @@ export class AutoSaver {
     private storage: SaveStorage,
     private intervalSec = 10,
     private onError: (e: unknown) => void = () => {},
+    private onSaved: () => void = () => {},
   ) {
     this.savedRevision = world.revision;
   }
@@ -176,6 +219,7 @@ export class AutoSaver {
     try {
       await this.storage.save(createSave(this.world, this.game, this.seed, this.mods));
       this.savedRevision = revision;
+      this.onSaved();
     } catch (e) {
       this.onError(e);
     } finally {

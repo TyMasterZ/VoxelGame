@@ -7,8 +7,8 @@ import { HostSession } from "./net/host";
 import { hostRoom, joinRoom } from "./net/peer";
 import { createAtlas } from "./render/atlas";
 import { SoloSession } from "./net/session";
-import { AutoSaver, IdbSaveStorage, MemorySaveStorage, type SaveSlot, type SaveStorage, applySave, describeSave, sameMods } from "./save/save";
-import { modLog, runGame } from "./run";
+import { AutoSaver, IdbSaveStorage, MemorySaveStorage, SaveErrorReporter, type SaveSlot, type SaveStorage, applySave, describeSave, sameMods } from "./save/save";
+import { gameNotice, modLog, runGame } from "./run";
 import { type MenuChoice, savedViewDistance, showMenu } from "./ui/menu";
 import { showModsScreen } from "./ui/modsScreen";
 import { createDefaultRegistry } from "./world/blocks";
@@ -42,32 +42,37 @@ async function openStorage(): Promise<{ storage: ModStorage; warning?: string }>
   }
 }
 
-function openSaves(slot: SaveSlot): SaveStorage {
+function openSaves(slot: SaveSlot): { storage: SaveStorage; warning?: string } {
   try {
     if (typeof indexedDB === "undefined") throw new Error("IndexedDB indisponible");
-    return new IdbSaveStorage(slot);
+    return { storage: new IdbSaveStorage(slot) };
   } catch {
-    return new MemorySaveStorage();
+    return { storage: new MemorySaveStorage(), warning: "Sauvegarde indisponible (IndexedDB) : la partie sera perdue à la fermeture de l'onglet." };
   }
 }
 
-const soloSaves = openSaves("solo");
-const hostSaves = openSaves("host");
+const solo = openSaves("solo");
+const host = openSaves("host");
+const soloSaves = solo.storage;
+const hostSaves = host.storage;
 const { storage, warning } = await openStorage();
 const manager = new ModManager(storage, { createWorker: createSandboxWorker, log: (m, l, t) => modLog.sink(m, l, t) });
-let loadWarning = warning;
+let loadWarning = [warning, solo.warning].filter(Boolean).join(" ") || undefined;
 try {
   await manager.load();
 } catch (e) {
   loadWarning = `Lecture des mods impossible : ${e instanceof Error ? e.message : String(e)}`;
 }
 
-const saveError = (e: unknown) => console.warn("[save] échec de la sauvegarde", e);
+// Un échec d'écriture est annoncé au joueur une fois par série (le chat existe une fois la partie lancée).
+const saveReporter = new SaveErrorReporter((text) => gameNotice.sink(text));
+const saveError = (e: unknown) => saveReporter.failed(e);
+const saveOk = () => saveReporter.saved();
 
 /** Recharge une sauvegarde : monde, mods actifs et avertissements (mods différents, blocs inconnus). */
 async function restore(storage: SaveStorage) {
-  const save = await storage.load().catch(() => null);
-  if (!save) throw new Error("Sauvegarde introuvable ou illisible");
+  const save = await storage.load(); // lève si la sauvegarde est illisible, avec la raison
+  if (!save) throw new Error("Aucune sauvegarde à reprendre");
   const active = await manager.prepare();
   const { world, game, atlas } = await createWorld(save.seed, active);
   const { skipped } = applySave(world, game, save);
@@ -85,8 +90,8 @@ async function start(choice: MenuChoice): Promise<string | null> {
     const active = await manager.prepare();
     const seed = chosenSeed();
     const { world, game, atlas } = await createWorld(seed, active);
-    await soloSaves.clear().catch(() => {});
-    const saver = new AutoSaver(world, game, seed, active.refs, soloSaves, 10, saveError);
+    await soloSaves.clear().catch((e) => console.warn("[save] ancienne sauvegarde non effacée", e));
+    const saver = new AutoSaver(world, game, seed, active.refs, soloSaves, 10, saveError, saveOk);
     runGame({ atlas, world, game, session: new SoloSession(name), seed, active, notices: noticesOf(active), viewDistance: savedViewDistance(), saver });
     void saver.flush();
     return null;
@@ -94,7 +99,7 @@ async function start(choice: MenuChoice): Promise<string | null> {
 
   if (choice.kind === "continue") {
     const r = await restore(soloSaves);
-    const saver = new AutoSaver(r.world, r.game, r.save.seed, r.active.refs, soloSaves, 10, saveError);
+    const saver = new AutoSaver(r.world, r.game, r.save.seed, r.active.refs, soloSaves, 10, saveError, saveOk);
     runGame({ atlas: r.atlas, world: r.world, game: r.game, session: new SoloSession(name), seed: r.save.seed, active: r.active, notices: r.notices, viewDistance: savedViewDistance(), saver });
     return null;
   }
@@ -112,8 +117,8 @@ async function start(choice: MenuChoice): Promise<string | null> {
     }
     const seed = r?.save.seed ?? chosenSeed();
     const { world, game, atlas } = r ?? (await createWorld(seed, active));
-    if (!r) await hostSaves.clear().catch(() => {});
-    const saver = new AutoSaver(world, game, seed, active.refs, hostSaves, 10, saveError);
+    if (!r) await hostSaves.clear().catch((e) => console.warn("[save] ancienne sauvegarde non effacée", e));
+    const saver = new AutoSaver(world, game, seed, active.refs, hostSaves, 10, saveError, saveOk);
     const session = new HostSession(game, seed, name, active.refs);
     room.onConnection((conn) => session.addConnection(conn));
     const hosted = room;
@@ -165,11 +170,21 @@ async function autostart(): Promise<boolean> {
 }
 
 if (notice || !(await autostart())) {
-  const [solo, host] = await Promise.all([soloSaves.load().catch(() => null), hostSaves.load().catch(() => null)]);
-  void showMenu(start, notice ?? undefined, {
+  // Une sauvegarde illisible n'est plus confondue avec l'absence de sauvegarde : on le dit au joueur.
+  const read = async (s: SaveStorage, label: string) => {
+    try {
+      return { save: await s.load() };
+    } catch (e) {
+      console.warn(`[save] lecture de la sauvegarde ${label} impossible`, e);
+      return { save: null, problem: `Sauvegarde ${label} inutilisable (${e instanceof Error ? e.message : String(e)}) : une nouvelle partie la remplacera.` };
+    }
+  };
+  const [soloRead, hostRead] = await Promise.all([read(soloSaves, "solo"), read(hostSaves, "hébergée")]);
+  const menuNotice = [notice, soloRead.problem, hostRead.problem].filter(Boolean).join(" ") || undefined;
+  void showMenu(start, menuNotice, {
     onMods: () => showModsScreen(manager, () => {}),
-    save: solo ? describeSave(solo) : undefined,
-    hostSave: host ? describeSave(host) : undefined,
+    save: soloRead.save ? describeSave(soloRead.save) : undefined,
+    hostSave: hostRead.save ? describeSave(hostRead.save) : undefined,
   });
 } else if ((window as unknown as { __agafError?: string }).__agafError) {
   void showMenu(start, (window as unknown as { __agafError?: string }).__agafError);
