@@ -38,8 +38,8 @@ export interface FluidChange {
 
 /** Distance maximale (en cases) à laquelle une cellule bloquée cherche un trou. */
 const DROP_RADIUS = 8;
-/** Quantité (sur 16) qu'une cellule déverse au plus vers le bas à chaque pas : un huitième par pas : une cellule se remplit en 8 pas (0,4 s). */
-const FALL_RATE = 2;
+/** Quantité (sur 16) qu'une cellule déverse au plus vers le bas à chaque pas : un huitième toutes les 2 pas (0,1 s), une cellule se remplit en 16 pas (0,8 s). */
+const FALL_RATE = 1;
 const HORIZONTAL: readonly (readonly [number, number])[] = [
   [0, -1],
   [1, 0],
@@ -282,7 +282,9 @@ export class FluidSim {
       if (flows.every((f) => f === 0)) {
         const low = Math.max(...options.map((o) => o.diff));
         const lowest = options.filter((o) => o.diff === low);
-        flows = options.map((o) => (lowest.length === 1 && o === lowest[0] ? 1 : 0));
+        // Plusieurs voisins à égalité : une unité à chacun, seulement si le donneur reste au-dessus d'eux après le don.
+        const give = low - lowest.length >= 1 ? 1 : 0;
+        flows = options.map((o) => (lowest.includes(o) ? give : 0));
       }
       const total = flows.reduce((a, b) => a + b, 0);
       const alloc = flows.slice();

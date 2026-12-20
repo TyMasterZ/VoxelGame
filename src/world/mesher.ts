@@ -31,6 +31,9 @@ const FACES: Face[] = [
   { dir: [0, 0, -1], shade: 0.7, part: "side", corners: [[1, 0, 0], [0, 0, 0], [0, 1, 0], [1, 1, 0]] },
 ];
 
+/** Les clés de sommets du dessous d'une cellule suspendue sont décalées de cette valeur (au-delà de toute clé de dessus). */
+export const HANG_KEY = 8192;
+
 const srgbToLinear = (c: number) => Math.pow(c / 255, 2.2);
 
 /**
@@ -95,6 +98,11 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
         if (def.fluid) {
           const fdef = registry.fluidDef(def.fluid.fluid)!;
           const aboveSame = registry.get(blockAt(x, y + 1, z)).fluid?.fluid === def.fluid.fluid;
+          // Cellule en train de se remplir sous du fluide : l'eau est accrochée au plafond de la cellule et s'allonge vers le bas
+          // (un seizième à la fois), jusqu'à la remplir ; ensuite seulement la cellule du dessous commence.
+          const belowSame = registry.get(blockAt(x, y - 1, z)).fluid?.fluid === def.fluid.fluid;
+          const hanging = aboveSame && !belowSame && def.fluid.level < FLUID_LEVELS && !def.fluid.source;
+          const hangBottom = 1 - def.fluid.level / FLUID_LEVELS;
           for (const face of FACES) {
             const [dx, dy, dz] = face.dir;
             const nd = registry.get(blockAt(x + dx, y + dy, z + dz));
@@ -105,8 +113,14 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
             const g = srgbToLinear((fdef.color >> 8) & 255) * shade;
             const b = srgbToLinear(fdef.color & 255) * shade;
             for (const [cx, cy, cz] of face.corners) {
-              fPositions.push(x + cx, y + (cy ? cornerHeight(x + cx, y, z + cz, def.fluid.fluid) : 0), z + cz);
-              fTops.push(cy && !aboveSame ? (y * 17 + z + cz) * 17 + x + cx : -1);
+              const corner = (y * 17 + z + cz) * 17 + x + cx;
+              if (hanging) {
+                fPositions.push(x + cx, y + (cy ? 1 : hangBottom), z + cz);
+                fTops.push(cy ? -1 : HANG_KEY + corner); // seule la face du bas, qui descend, est animée
+              } else {
+                fPositions.push(x + cx, y + (cy ? cornerHeight(x + cx, y, z + cz, def.fluid.fluid) : 0), z + cz);
+                fTops.push(cy && !aboveSame ? corner : -1);
+              }
               fNormals.push(dx, dy, dz);
               fColors.push(r, g, b, fdef.alpha);
             }

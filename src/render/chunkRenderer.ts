@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { CHUNK_SIZE, chunkKey } from "../world/chunk";
 import { IDENTITY, type Placement } from "../world/topology";
-import { meshChunk } from "../world/mesher";
+import { HANG_KEY, meshChunk } from "../world/mesher";
 import type { World } from "../world/world";
 
 export interface ChunkRendererOptions {
@@ -77,7 +77,7 @@ export class ChunkRenderer {
             float k = clamp((uTime - aBirth) / ${MORPH_SECONDS.toFixed(2)}, 0.0, 1.0);
             transformed.y = mix(aPrev, transformed.y, k * k * (3.0 - 2.0 * k));
             vec4 wp = modelMatrix * vec4(transformed, 1.0);
-            transformed.y += 0.02 * (sin(wp.x * 1.7 + uTime * 1.3) + sin(wp.z * 2.1 - uTime * 1.7 + wp.x * 0.6));
+            if (aTop < 1.5) transformed.y += 0.02 * (sin(wp.x * 1.7 + uTime * 1.3) + sin(wp.z * 2.1 - uTime * 1.7 + wp.x * 0.6));
           }`,
         );
     };
@@ -202,12 +202,13 @@ export class ChunkRenderer {
           aPrev[i] = y;
           continue;
         }
-        aTop[i] = 1;
+        const hung = k >= HANG_KEY;
+        aTop[i] = hung ? 2 : 1;
         let top = tops.get(k);
         if (!top) {
           const old = previous?.get(k);
           if (!previous) top = { prev: y, cur: y, birth: 0 }; // premier maillage du chunk : pas d'animation
-          else if (!old) top = { prev: Math.floor(k / (17 * 17)), cur: y, birth: now }; // coin nouveau : monte depuis le fond de sa couche
+          else if (!old) top = { prev: Math.floor((hung ? k - HANG_KEY : k) / (17 * 17)) + (hung ? 1 : 0), cur: y, birth: now }; // coin nouveau : monte depuis le fond de sa couche (dessous d'une cellule suspendue : part du plafond)
           else if (old.cur === y) top = old; // inchangé : l'animation en cours continue
           else top = { prev: morphed(old, now), cur: y, birth: now }; // repart de la hauteur réellement affichée
           tops.set(k, top);

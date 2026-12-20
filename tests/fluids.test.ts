@@ -1,7 +1,7 @@
 import { createGenerator, SEA_LEVEL, terrainHeight } from "../src/world/worldgen";
 import { createTorusGenerator } from "../src/world/torusGen";
 import { Game } from "../src/game";
-import { meshChunk } from "../src/world/mesher";
+import { HANG_KEY, meshChunk } from "../src/world/mesher";
 import { describe, expect, it } from "vitest";
 import { Bounded } from "../src/world/bounded";
 import { createDefaultRegistry, FLUID_LEVELS } from "../src/world/blocks";
@@ -333,15 +333,15 @@ describe("écoulement symétrique et surface lisse", () => {
     expect(t.volume(-12, 12, 0, 6, -12, 12, "base:water")).toBe(3 * FLUID_LEVELS);
   });
 
-  it("l'écoulement se stabilise avec des pentes douces (écart d'au plus 1 niveau entre voisins)", () => {
+  it("l'écoulement se stabilise avec des pentes douces (écart d'au plus 2 niveaux sur 16 entre voisins)", () => {
     const t = make();
     for (let y = 1; y <= 3; y++) t.put("base:water", 0, y, 0, FLUID_LEVELS);
-    for (let i = 0; i < 400; i++) t.sim.step();
+    for (let i = 0; i < 2000; i++) t.sim.step();
     for (let x = -10; x <= 10; x++) {
       for (let z = -10; z <= 10; z++) {
         const a = t.level(x, 0, z);
         const b = t.level(x + 1, 0, z);
-        if (a > 0 && b > 0) expect(Math.abs(a - b)).toBeLessThanOrEqual(1);
+        if (a > 0 && b > 0) expect(Math.abs(a - b)).toBeLessThanOrEqual(2);
       }
     }
   });
@@ -392,7 +392,7 @@ describe("canal vers un trou", () => {
     const t = canal(true);
     for (let i = 0; i < 80; i++) t.sim.step();
     expect(t.level(7, -2, 0)).toBeGreaterThan(0); // le fond reçoit de l'eau
-    for (let i = 0; i < 400; i++) t.sim.step();
+    for (let i = 0; i < 2000; i++) t.sim.step();
     expect(t.level(7, -2, 0)).toBe(FLUID_LEVELS);
     expect(t.level(7, -1, 0)).toBe(FLUID_LEVELS);
   });
@@ -413,16 +413,30 @@ describe("remplissage d'une colonne", () => {
     t.world.setBlock(0, 2, 0, t.registry.fluidBlock("base:water", "source"));
     const top: number[] = [];
     const bottom: number[] = [];
-    for (let i = 0; i < 20; i++) {
+    for (let i = 0; i < 60; i++) {
       t.sim.step();
       top.push(t.level(0, 1, 0));
       bottom.push(t.level(0, 0, 0));
     }
     expect(top[0]).toBeGreaterThan(0);
-    expect(top[0]).toBeLessThanOrEqual(2); // un huitième (2/16) par pas : un palier à la fois
+    expect(top[0]).toBeLessThanOrEqual(1); // un seizième par pas : un palier à la fois
     const full = top.indexOf(FLUID_LEVELS);
     expect(full).toBeGreaterThan(2); // la cellule du haut met plusieurs pas à se remplir
     for (let i = 0; i <= full; i++) expect(bottom[i]).toBe(0); // celle du dessous attend qu'elle soit pleine
-    expect(bottom[19]).toBe(FLUID_LEVELS);
+    expect(bottom[59]).toBe(FLUID_LEVELS);
+  });
+});
+
+describe("cellule suspendue", () => {
+  it("une cellule qui se remplit sous du fluide est accrochée à son plafond et descend", () => {
+    const t = make();
+    t.put("base:water", 2, 3, 2); // plein, au-dessus
+    t.put("base:water", 2, 2, 2, 4); // dessous : 4/16, rien en dessous d'elle
+    const f = meshChunk(t.world, t.world.getChunk(0, 0, 0)).fluid!;
+    const cell = [] as number[];
+    for (let i = 0; i < f.positions.length; i += 3) if (f.positions[i + 1]! >= 2 && f.positions[i + 1]! <= 3 && f.positions[i]! >= 2 && f.positions[i]! <= 3) cell.push(f.positions[i + 1]!);
+    expect(Math.max(...cell)).toBeCloseTo(3); // collée au plafond de la cellule (y = 2 à 3)
+    expect(Math.min(...f.positions.filter((_, i) => i % 3 === 1 && f.positions[i - 1]! >= 2 && f.positions[i - 1]! <= 3 && f.positions[i + 1]! >= 2 && f.positions[i + 1]! <= 3 && true))).toBeLessThan(3);
+    expect(f.tops.some((k) => k >= HANG_KEY)).toBe(true); // le dessous est animé
   });
 });
