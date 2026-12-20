@@ -10,6 +10,7 @@ import type { Session } from "./net/session";
 import type { Atlas } from "./render/atlas";
 import { Avatars } from "./render/avatars";
 import { ChunkRenderer } from "./render/chunkRenderer";
+import { handleBuiltinCommand } from "./commands";
 import { createRenderer } from "./render/renderer";
 import { ChatUi } from "./ui/chat";
 import { Hud } from "./ui/hud";
@@ -122,7 +123,12 @@ export function runGame({ world, game, session, seed, active, notices = [], room
 
   const runtime = active.runtime ?? new ModRuntime([], modLog.sink);
   const say = session.say?.bind(session);
-  if (say) session.onChatRequest = (player, text) => void runtime.handleChat(player, text, say);
+  if (say) {
+    session.onChatRequest = (player, text) => {
+      if (handleBuiltinCommand(player, text, session, say)) return;
+      void runtime.handleChat(player, text, say);
+    };
+  }
   if (active.runtime) {
     runtime.attach(
       createModServices({

@@ -136,7 +136,6 @@ export class ClientSession implements Session {
       this.closeReason = "L'hôte ne répond plus (connexion perdue)";
       this.conn.close();
     }
-    this.clock.advance(dt); // entre deux recalages de l'hôte
     for (const r of this.remotes.values()) r.smooth(dt);
     this.sinceSend += dt;
     if (this.sinceSend >= SEND_INTERVAL) {
