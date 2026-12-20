@@ -76,7 +76,7 @@ export class World {
     this.chunks.delete(chunkKey(cx, cy, cz));
   }
 
-  /** Résout (x, z) vers la cellule canonique (globe) ; faux dans un coin du cube, où le monde est un mur plein. */
+  /** Résout (x, z) vers la cellule canonique (globe) ; faux dans un coin du cube, où le monde est une barrière invisible. */
   private resolve(x: number, z: number): boolean {
     if (!this.globe) {
       this.scratch.x = x;
@@ -94,7 +94,7 @@ export class World {
   getBlock(x: number, y: number, z: number): number {
     if (!this.contains(y)) return AIR;
     if (this.globe) {
-      if (!this.resolve(x, z)) return this.cornerBlock || (this.cornerBlock = this.registry.idOf("base:bedrock") ?? this.registry.require("base:stone"));
+      if (!this.resolve(x, z)) return this.cornerBlock || (this.cornerBlock = this.registry.require("base:barrier"));
       x = this.scratch.x;
       z = this.scratch.z;
     }

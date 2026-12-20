@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+﻿import { describe, expect, it } from "vitest";
 import { FACES, FACE_COUNT, Globe, type Side } from "../src/world/globe";
 
 const globe = new Globe(32); // plaques de 512 blocs
@@ -218,7 +218,7 @@ describe("monde globe", () => {
     }
   });
 
-  it("une cellule au-delà du bord est le même bloc que dans la plaque voisine ; un coin est un mur plein", () => {
+  it("une cellule au-delà du bord est le même bloc que dans la plaque voisine ; un coin est une barrière invisible", () => {
     const w = makeWorld();
     const out = { x: 0, z: 0 };
     const x = globe.originX(0) + S;
