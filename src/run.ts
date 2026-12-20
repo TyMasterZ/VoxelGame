@@ -20,6 +20,9 @@ import type { World } from "./world/world";
 
 const MOUSE_SENSITIVITY = 0.0022;
 
+/** Messages système destinés au joueur hors du chat (sauvegarde…) : console d'abord, puis le chat une fois la partie lancée. */
+export const gameNotice = { sink: (text: string): void => console.warn(text) };
+
 /** Destination des journaux de mods : console, puis aussi le chat une fois la partie lancée. */
 export const modLog = {
   sink: (modId: string, level: "info" | "error", text: string): void => {
@@ -115,6 +118,7 @@ export function runGame({ world, game, session, seed, active, notices = [], room
     if (level === "error") chat.add(`Mod ${modId}`, text, "system");
   };
   for (const n of notices) chat.add("Mods", n, "system");
+  gameNotice.sink = (text) => chat.add("Jeu", text, "system");
 
   const runtime = active.runtime ?? new ModRuntime([], modLog.sink);
   const say = session.say?.bind(session);
@@ -207,6 +211,9 @@ export function runGame({ world, game, session, seed, active, notices = [], room
     lastPhases = { upd: r1(tSvc - frameStart), svc: r1(t0 - tSvc), chunks: r1(t1 - t0), hud: r1(tHud - t1), render: r1(t2 - tHud), clicks: clicksThisFrame };
     const info = view.renderer.info.render;
     perf.frame({ frameMs, chunksMs: t1 - t0, renderMs: t2 - t1, calls: info.calls, triangles: info.triangles, meshes: chunks.loadedMeshes });
+  }, (e) => {
+    console.error("[boucle de jeu]", e);
+    chat.add("Jeu", `Erreur dans la boucle de jeu : ${e instanceof Error ? e.message : String(e)}`, "system");
   });
 
   // Dernier enregistrement quand l'onglet est masqué ou fermé (au mieux : l'écriture est asynchrone).
