@@ -4,6 +4,8 @@ import type { ModRef } from "../modding/api";
 import { RateLimit } from "../modding/scripted";
 import { CHUNK_HEIGHT, CHUNK_SIZE } from "../world/chunk";
 import {
+  MAX_EDITS,
+  MAX_NAME_LENGTH,
   MAX_PLAYERS,
   PROTOCOL_VERSION,
   type HostMsg,
@@ -23,6 +25,33 @@ const SEND_INTERVAL = 0.05;
 /** Silence (ms) au bout duquel un client est considéré perdu : une coupure réseau ne ferme pas toujours la liaison WebRTC. */
 export const SILENCE_TIMEOUT_MS = 20_000;
 const MAX_INVALID_MESSAGES = 50;
+/** Vitesse maximale crédible d'un joueur (m/s) : chute terminale 50 m/s, plus de la marge. */
+export const MAX_PLAYER_SPEED = 60;
+/** Marge fixe (m) sur les déplacements : gigue réseau et sous-pas de la physique. */
+export const POSITION_SLACK = 8;
+/** Modifications de blocs par seconde au-delà desquelles les demandes d'un client sont écartées. */
+const EDITS_PER_SECOND = 40;
+/** Messages par seconde (tous types) au-delà desquels un client est écarté. */
+const MESSAGES_PER_SECOND = 200;
+/** Connexions qui n'ont pas encore envoyé `hello` : nombre maximal et délai pour le faire. */
+const MAX_PENDING = MAX_PLAYERS * 2;
+export const HELLO_TIMEOUT_MS = 5_000;
+/** Marge sous la limite du journal : au-delà, le `welcome` serait refusé par les nouveaux arrivants. */
+const EDIT_HEADROOM = 1_000;
+/** Noms que personne ne peut prendre : ils sont ceux des messages système. */
+const RESERVED_NAMES = new Set(["serveur", "server", "système", "systeme", "jeu", "mod", "mods"]);
+
+/** Nom d'affichage sans doublon ni nom réservé : un homonyme reçoit un suffixe « (2) », « (3)… ». */
+export function uniqueName(wanted: string, taken: Iterable<string>): string {
+  const used = new Set([...taken].map((n) => n.toLowerCase()));
+  const free = (n: string) => !used.has(n.toLowerCase()) && !RESERVED_NAMES.has(n.toLowerCase());
+  if (free(wanted)) return wanted;
+  for (let i = 2; ; i++) {
+    const suffix = ` (${i})`;
+    const candidate = wanted.slice(0, MAX_NAME_LENGTH - suffix.length) + suffix;
+    if (free(candidate)) return candidate;
+  }
+}
 
 interface ClientEntry {
   conn: Connection;
@@ -30,8 +59,13 @@ interface ClientEntry {
   id: number | null;
   name: string;
   state: PlayerState | null;
+  /** Date de la dernière position acceptée (ms) : sert à borner la vitesse. */
+  stateAt: number;
+  connectedAt: number;
   invalid: number;
   chatLimit: RateLimit;
+  editLimit: RateLimit;
+  messageLimit: RateLimit;
   /** Date du dernier message reçu. */
   lastSeen: number;
 }
@@ -63,6 +97,8 @@ export class HostSession implements Session {
     readonly localName: string,
     /** Mods actifs, annoncés aux clients qui doivent avoir les mêmes. */
     private mods: ModRef[] = [],
+    /** Horloge (ms), remplaçable pour les tests. */
+    private now: () => number = () => Date.now(),
   ) {}
 
   get playerCount(): number {
@@ -71,7 +107,24 @@ export class HostSession implements Session {
 
   /** Branche un nouveau pair (le premier message devra être `hello`). */
   addConnection(conn: Connection): void {
-    const entry: ClientEntry = { conn, id: null, name: "", state: null, invalid: 0, chatLimit: new RateLimit(5, 3000), lastSeen: Date.now() };
+    if ([...this.entries].filter((e) => e.id === null).length >= MAX_PENDING) {
+      conn.close(); // trop de connexions qui n'ont pas dit bonjour
+      return;
+    }
+    const now = this.now();
+    const entry: ClientEntry = {
+      conn,
+      id: null,
+      name: "",
+      state: null,
+      stateAt: now,
+      connectedAt: now,
+      invalid: 0,
+      chatLimit: new RateLimit(5, 3000, this.now),
+      editLimit: new RateLimit(EDITS_PER_SECOND, 1000, this.now),
+      messageLimit: new RateLimit(MESSAGES_PER_SECOND, 1000, this.now),
+      lastSeen: now,
+    };
     this.entries.add(entry);
     conn.onMessage((raw) => this.handle(entry, raw));
     conn.onClose(() => this.drop(entry));
@@ -92,8 +145,10 @@ export class HostSession implements Session {
   }
 
   tick(dt: number): void {
-    const now = Date.now();
-    for (const e of [...this.entries]) if (now - e.lastSeen > SILENCE_TIMEOUT_MS) e.conn.close();
+    const now = this.now();
+    for (const e of [...this.entries]) {
+      if (now - e.lastSeen > SILENCE_TIMEOUT_MS || (e.id === null && now - e.connectedAt > HELLO_TIMEOUT_MS)) e.conn.close();
+    }
     for (const r of this.remotes.values()) r.smooth(dt);
     this.sinceSend += dt;
     if (this.sinceSend < SEND_INTERVAL) return;
@@ -134,7 +189,11 @@ export class HostSession implements Session {
   }
 
   private handle(entry: ClientEntry, raw: unknown): void {
-    entry.lastSeen = Date.now();
+    entry.lastSeen = this.now();
+    if (!entry.messageLimit.take()) {
+      if (++entry.invalid > MAX_INVALID_MESSAGES) entry.conn.close();
+      return;
+    }
     const msg = parseClientMsg(raw);
     if (!msg) {
       if (++entry.invalid > MAX_INVALID_MESSAGES) entry.conn.close();
@@ -149,8 +208,7 @@ export class HostSession implements Session {
     else if (msg.t === "chat") {
       if (entry.chatLimit.take()) this.onChatRequest?.({ id: entry.id, name: entry.name }, msg.text);
     } else if (msg.t === "state") {
-      entry.state = msg.s;
-      this.remotes.get(entry.id)?.setTarget(msg.s);
+      this.updateState(entry as ClientEntry & { id: number; state: PlayerState }, msg.s);
     }
   }
 
@@ -165,23 +223,41 @@ export class HostSession implements Session {
     const world = this.game.world;
     const id = this.nextId++;
     const spawn = this.spawnState();
+    // Pas de doublon ni de nom réservé : sinon un joueur peut se faire passer pour l'hôte ou pour un message système.
+    const name = uniqueName(msg.name, [this.localName, ...this.ready().map((e) => e.name)]);
     entry.id = id;
-    entry.name = msg.name;
+    entry.name = name;
     entry.state = spawn;
+    entry.stateAt = this.now();
 
     const players: PlayerInfo[] = [{ id: this.localId, name: this.localName, state: this.localState() }];
     for (const e of this.ready()) if (e.id !== id) players.push({ id: e.id, name: e.name, state: e.state });
     const edits = [...world.allEdits()].map((e): [number, number, number, string] => [e.x, e.y, e.z, world.registry.get(e.id).name]);
 
     entry.conn.send({ t: "welcome", v: PROTOCOL_VERSION, id, seed: this.seed, players, edits, mods: this.mods } satisfies HostMsg);
-    this.broadcast({ t: "join", p: { id, name: msg.name, state: spawn } }, id);
-    this.remotes.set(id, new RemotePlayer(id, msg.name, spawn));
+    this.broadcast({ t: "join", p: { id, name, state: spawn } }, id);
+    this.remotes.set(id, new RemotePlayer(id, name, spawn));
     this.onPlayersChanged?.();
-    this.onPlayerJoin?.(id, msg.name);
+    this.onPlayerJoin?.(id, name);
   }
 
   private spawnState(): PlayerState {
     return { x: 0.5, y: Game.surfaceY(this.game.world, 0.5, 0.5), z: 0.5, yaw: 0, pitch: 0 };
+  }
+
+  /** Accepte une position seulement si elle est atteignable à vitesse humaine depuis la précédente. */
+  private updateState(entry: ClientEntry & { id: number; state: PlayerState }, s: PlayerState): void {
+    const now = this.now();
+    const elapsed = Math.max(0, now - entry.stateAt) / 1000;
+    const moved = Math.hypot(s.x - entry.state.x, s.y - entry.state.y, s.z - entry.state.z);
+    if (moved > MAX_PLAYER_SPEED * elapsed + POSITION_SLACK) {
+      // Téléportation : la position est ignorée (et la date conservée, la tolérance grandit avec le temps).
+      if (++entry.invalid > MAX_INVALID_MESSAGES) entry.conn.close();
+      return;
+    }
+    entry.state = s;
+    entry.stateAt = now;
+    this.remotes.get(entry.id)?.setTarget(s);
   }
 
   private setBlock(entry: ClientEntry & { id: number; state: PlayerState }, msg: Extract<ClientMsg, { t: "setBlock" }>): void {
@@ -191,6 +267,15 @@ export class HostSession implements Session {
     const dist = Math.hypot(x + 0.5 - s.x, y + 0.5 - (s.y + EYE_HEIGHT), z + 0.5 - s.z);
     const blockId = world.registry.idOf(msg.b);
 
+    if (!entry.editLimit.take()) {
+      // Écarté sans réponse (une correction par demande amplifierait l'abus) ; la persistance de l'abus déconnecte.
+      if (++entry.invalid > MAX_INVALID_MESSAGES) entry.conn.close();
+      return;
+    }
+    if (world.editCount >= MAX_EDITS - EDIT_HEADROOM) {
+      this.correct(entry, x, y, z); // journal plein : le `welcome` ne pourrait plus le contenir
+      return;
+    }
     if (dist > REACH + REACH_SLACK || blockId === undefined || y < 0 || y >= CHUNK_HEIGHT) {
       this.correct(entry, x, y, z);
       return;

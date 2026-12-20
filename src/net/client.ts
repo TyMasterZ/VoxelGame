@@ -1,5 +1,6 @@
 import type { Game } from "../game";
 import {
+  MAX_PLAYERS,
   type HostMsg,
   PROTOCOL_VERSION,
   type ClientMsg,
@@ -167,7 +168,8 @@ export class ClientSession implements Session {
         }
         break;
       case "join":
-        if (msg.p.id !== this.localId) {
+        // Un hôte hostile ne peut pas faire grossir la liste sans limite.
+        if (msg.p.id !== this.localId && (this.remotes.has(msg.p.id) || this.remotes.size < MAX_PLAYERS)) {
           this.remotes.set(msg.p.id, new RemotePlayer(msg.p.id, msg.p.name, msg.p.state));
           this.onPlayerJoin?.(msg.p.id, msg.p.name);
         }
