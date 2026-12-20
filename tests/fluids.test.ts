@@ -1,0 +1,151 @@
+import { describe, expect, it } from "vitest";
+import { Bounded } from "../src/world/bounded";
+import { createDefaultRegistry, FLUID_LEVELS } from "../src/world/blocks";
+import { CHUNK_SIZE } from "../src/world/chunk";
+import { FluidSim } from "../src/world/fluids";
+import { Torus } from "../src/world/torus";
+import { World } from "../src/world/world";
+
+/** Monde de test : un sol de pierre à y = -1 (la couche de chunks cy = -1, ligne locale 15), le reste est de l'air. */
+function make(topology?: Bounded | Torus) {
+  const registry = createDefaultRegistry();
+  const stone = registry.require("base:stone");
+  const world = new World(registry, (chunk) => {
+    if (chunk.cy !== -1) return;
+    for (let z = 0; z < CHUNK_SIZE; z++) for (let x = 0; x < CHUNK_SIZE; x++) chunk.set(x, CHUNK_SIZE - 1, z, stone);
+  });
+  if (topology) world.topology = topology;
+  const sim = new FluidSim(world);
+  const level = (x: number, y: number, z: number) => world.registry.get(world.getBlock(x, y, z)).fluid?.level ?? 0;
+  const put = (name: string, x: number, y: number, z: number, amount = FLUID_LEVELS) => {
+    world.setBlock(x, y, z, registry.fluidBlock(name, amount));
+  };
+  const run = (maxSteps = 500) => {
+    let n = 0;
+    while (sim.activeCount > 0 && n++ < maxSteps) sim.step();
+    return n;
+  };
+  const volume = (x0: number, x1: number, y0: number, y1: number, z0: number, z1: number, fluid = "") => {
+    let v = 0;
+    for (let y = y0; y <= y1; y++) for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) {
+      const f = registry.get(world.getBlock(x, y, z)).fluid;
+      if (f && (fluid === "" || f.fluid === fluid)) v += f.level;
+    }
+    return v;
+  };
+  return { registry, world, sim, level, put, run, volume, stone };
+}
+
+describe("registre des fluides", () => {
+  it("8 blocs niveau par fluide, non solides, identifiés par leur nom", () => {
+    const r = createDefaultRegistry();
+    for (let l = 1; l <= FLUID_LEVELS; l++) {
+      const id = r.fluidBlock("base:water", l);
+      expect(r.get(id).name).toBe(`base:water_${l}`);
+      expect(r.get(id).solid).toBe(false);
+      expect(r.get(id).fluid).toEqual({ fluid: "base:water", level: l });
+    }
+    expect(r.fluidNames).toEqual(["base:water", "base:lava"]);
+    expect(() => r.fluidBlock("base:water", 9)).toThrow();
+    expect(() => r.registerFluid({ name: "base:water", color: 0, alpha: 1, viscosity: 1, hot: false })).toThrow();
+  });
+});
+
+describe("simulation de fluides", () => {
+  it("l'eau tombe, s'étale sur le sol et le volume est conservé", () => {
+    const t = make();
+    t.put("base:water", 0, 5, 0);
+    t.run();
+    expect(t.volume(-30, 30, 0, 10, -30, 30)).toBe(FLUID_LEVELS);
+    expect(t.level(0, 5, 0)).toBe(0);
+    for (let y = 1; y <= 10; y++) expect(t.volume(-30, 30, y, y, -30, 30)).toBe(0); // tout est au sol (y = 0)
+    // Stabilisé : deux cellules voisines contenant de l'eau diffèrent d'au plus 1.
+    for (let z = -10; z <= 10; z++) for (let x = -10; x <= 10; x++) {
+      const a = t.level(x, 0, z);
+      const b = t.level(x + 1, 0, z);
+      if (a > 0 && b > 0) expect(Math.abs(a - b)).toBeLessThanOrEqual(1);
+    }
+  });
+
+  it("remplit un bassin entouré de murs sans déborder", () => {
+    const t = make();
+    for (let i = -2; i <= 2; i++) for (const [x, z] of [[i, -2], [i, 2], [-2, i], [2, i]] as const) for (let y = 0; y <= 3; y++) t.world.setBlock(x, y, z, t.stone);
+    for (let k = 0; k < 6; k++) t.put("base:water", 0, 3 + k, 0);
+    t.run();
+    expect(t.volume(-2, 2, 0, 20, -2, 2)).toBe(6 * FLUID_LEVELS);
+    expect(t.volume(-40, 40, 0, 20, -40, 40) - t.volume(-1, 1, 0, 20, -1, 1)).toBe(0); // rien dehors
+  });
+
+  it("déterminisme : mêmes actions, même état", () => {
+    const run = () => {
+      const t = make();
+      t.put("base:water", 3, 6, 4);
+      t.put("base:water", -2, 9, 1);
+      t.run();
+      const cells: number[] = [];
+      for (let z = -20; z <= 20; z++) for (let x = -20; x <= 20; x++) cells.push(t.level(x, 0, z));
+      return cells;
+    };
+    expect(run()).toEqual(run());
+  });
+
+  it("monde borné : le mur invisible retient l'eau", () => {
+    const t = make(new Bounded(2)); // 32 × 32
+    t.put("base:water", 0, 4, 0);
+    t.run();
+    expect(t.volume(0, 31, 0, 10, 0, 31)).toBe(FLUID_LEVELS);
+    expect(t.level(0, 0, 0)).toBeGreaterThan(0);
+  });
+
+  it("tore : l'eau passe de l'autre côté", () => {
+    const t = make(new Torus(2));
+    t.put("base:water", 0, 4, 0);
+    t.run();
+    expect(t.volume(0, 31, 0, 10, 0, 31)).toBe(FLUID_LEVELS);
+    expect(t.level(31, 0, 0) + t.level(31, 0, 1) + t.level(31, 0, 31)).toBeGreaterThan(0);
+  });
+
+  it("lave + eau : obsidienne, l'eau perd un niveau", () => {
+    const t = make();
+    t.put("base:lava", 0, 0, 0);
+    t.put("base:water", 1, 0, 0);
+    t.sim.activateAround(0, 0, 0);
+    t.sim.activateAround(1, 0, 0);
+    for (let i = 0; i < 8; i++) t.sim.step();
+    expect(t.registry.get(t.world.getBlock(0, 0, 0)).name).toBe("base:obsidian");
+    expect(t.volume(-5, 5, 0, 3, -5, 5, "base:water")).toBeLessThan(FLUID_LEVELS);
+  });
+
+  it("la lave visqueuse s'écoule plus lentement que l'eau", () => {
+    const t = make();
+    t.put("base:water", 0, 1, 0);
+    t.put("base:lava", 20, 1, 0);
+    t.sim.step();
+    t.sim.step();
+    expect(t.level(0, 0, 0)).toBeGreaterThan(0);
+    expect(t.level(20, 0, 0)).toBe(0);
+    for (let i = 0; i < 6; i++) t.sim.step();
+    expect(t.level(20, 0, 0)).toBeGreaterThan(0);
+  });
+
+  it("budget : au plus maxCells cellules par pas, le reste attend", () => {
+    const t = make();
+    t.put("base:water", 0, 6, 0);
+    const before = t.sim.activeCount;
+    expect(before).toBeGreaterThan(2);
+    expect(t.sim.step(2)).toBe(2);
+    expect(t.sim.activeCount).toBeGreaterThan(0);
+    t.run();
+    expect(t.volume(-30, 30, 0, 10, -30, 30)).toBe(FLUID_LEVELS);
+  });
+
+  it("les modifications sont rapportées (dernier état de chaque cellule)", () => {
+    const t = make();
+    t.put("base:water", 0, 2, 0);
+    t.run();
+    const changes = t.sim.drainChanges();
+    expect(changes.length).toBeGreaterThan(0);
+    for (const c of changes) expect(t.world.getBlock(c.x, c.y, c.z)).toBe(c.id);
+    expect(t.sim.drainChanges()).toEqual([]);
+  });
+});

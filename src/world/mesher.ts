@@ -60,6 +60,7 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
         const id = chunk.get(x, y, z);
         if (id === AIR) continue;
         const def = registry.get(id);
+        if (def.fluid) continue; // les fluides ont leur propre rendu (étape suivante)
         for (const face of FACES) {
           const [dx, dy, dz] = face.dir;
           const ny = y + dy;

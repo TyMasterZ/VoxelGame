@@ -29,6 +29,12 @@ export class World {
   private editTotal = 0;
   /** Appelé après chaque modification effective d'un bloc (toutes origines : local, réseau, mod). */
   onChange?: (x: number, y: number, z: number, previous: number, next: number) => void;
+  private changeListeners: ((x: number, y: number, z: number, previous: number, next: number) => void)[] = [];
+
+  /** Écouteur supplémentaire des modifications (simulation de fluides) : n'écrase pas `onChange`. */
+  addChangeListener(fn: (x: number, y: number, z: number, previous: number, next: number) => void): void {
+    this.changeListeners.push(fn);
+  }
 
   constructor(
     readonly registry: BlockRegistry,
@@ -143,6 +149,7 @@ export class World {
     if (lz === 0) this.markLateral(x, cy, z - 1);
     if (lz === CHUNK_SIZE - 1) this.markLateral(x, cy, z + 1);
     this.onChange?.(x, y, z, previous, id);
+    for (const fn of this.changeListeners) fn(x, y, z, previous, id);
     return true;
   }
 
