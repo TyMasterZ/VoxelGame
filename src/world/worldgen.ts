@@ -67,10 +67,11 @@ export function createGenerator(seed: number, registry: BlockRegistry, ores: rea
   };
 }
 
-function pickOre(seed: number, ores: readonly OreRule[], x: number, y: number, z: number, fallback: number): number {
+/** `depth` : hauteur utilisée pour les plages des règles (par défaut y ; une planète la dérive de la profondeur). */
+export function pickOre(seed: number, ores: readonly OreRule[], x: number, y: number, z: number, fallback: number, depth = y): number {
   for (let i = 0; i < ores.length; i++) {
     const o = ores[i]!;
-    if (y >= o.minY && y <= o.maxY && hash3(seed + i * 7919, x, y, z) < o.chance) return o.block;
+    if (depth >= o.minY && depth <= o.maxY && hash3(seed + i * 7919, x, y, z) < o.chance) return o.block;
   }
   return fallback;
 }

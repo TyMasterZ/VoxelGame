@@ -1,6 +1,7 @@
 import { AIR, type BlockRegistry } from "./blocks";
 import { blockIndex, CHUNK_SIZE, Chunk, chunkKey, FLAT_HEIGHT } from "./chunk";
 import { UP_Y, type UpIndex } from "./frames";
+import { FLAT_PROFILE, type WorldProfile } from "./profile";
 
 export type ChunkGenerator = (chunk: Chunk) => void;
 
@@ -37,7 +38,33 @@ export class World {
    * Orientation du haut (gravité) au point donné, `current` étant l'orientation actuelle (pour l'hystérésis).
    * Monde plat : toujours +Y ; une planète cubique remplace cette fonction.
    */
+  /** Nature du monde (enregistrée dans la sauvegarde et annoncée aux joueurs qui rejoignent). */
+  profile: WorldProfile = FLAT_PROFILE;
+
   upAt: (x: number, y: number, z: number, current: UpIndex) => UpIndex = () => UP_Y;
+
+  /**
+   * Classe un chunk sans le générer (0 vide, 1 roche pleine, 2 à générer) : le rendu ignore les deux
+   * premiers cas tant qu'aucune modification ne les touche. Absent : tout chunk est à générer.
+   */
+  classifyChunk: ((cx: number, cy: number, cz: number) => number) | null = null;
+
+  /** Haut local d'un bloc (pour orienter dessus/côté/dessous) ; absent : +Y. */
+  blockUp: ((x: number, y: number, z: number) => UpIndex) | null = null;
+
+  /** Vrai si le chunk ou l'un de ses six voisins a été modifié (il ne peut plus passer pour uniforme). */
+  editedNear(cx: number, cy: number, cz: number): boolean {
+    if (this.edits.size === 0) return false;
+    return (
+      this.edits.has(chunkKey(cx, cy, cz)) ||
+      this.edits.has(chunkKey(cx + 1, cy, cz)) ||
+      this.edits.has(chunkKey(cx - 1, cy, cz)) ||
+      this.edits.has(chunkKey(cx, cy + 1, cz)) ||
+      this.edits.has(chunkKey(cx, cy - 1, cz)) ||
+      this.edits.has(chunkKey(cx, cy, cz + 1)) ||
+      this.edits.has(chunkKey(cx, cy, cz - 1))
+    );
+  }
 
   /** Vrai si la hauteur y est dans le monde (au-delà, les blocs sont de l'air et rien ne s'écrit). */
   contains(y: number): boolean {

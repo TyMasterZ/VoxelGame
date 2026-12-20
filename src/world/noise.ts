@@ -42,3 +42,35 @@ export function fbm2(seed: number, x: number, y: number, octaves = 4): number {
   }
   return sum / norm;
 }
+
+/** Bruit de valeur 3D déterministe, résultat dans [0,1). */
+export function valueNoise3(seed: number, x: number, y: number, z: number): number {
+  const x0 = Math.floor(x);
+  const y0 = Math.floor(y);
+  const z0 = Math.floor(z);
+  const fx = smooth(x - x0);
+  const fy = smooth(y - y0);
+  const fz = smooth(z - z0);
+  const h = (dx: number, dy: number, dz: number) => hash3(seed, x0 + dx, y0 + dy, z0 + dz);
+  const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+  const x00 = lerp(h(0, 0, 0), h(1, 0, 0), fx);
+  const x10 = lerp(h(0, 1, 0), h(1, 1, 0), fx);
+  const x01 = lerp(h(0, 0, 1), h(1, 0, 1), fx);
+  const x11 = lerp(h(0, 1, 1), h(1, 1, 1), fx);
+  return lerp(lerp(x00, x10, fy), lerp(x01, x11, fy), fz);
+}
+
+/** Somme d'octaves 3D normalisée, résultat dans [0,1). */
+export function fbm3(seed: number, x: number, y: number, z: number, octaves = 3): number {
+  let sum = 0;
+  let amp = 1;
+  let norm = 0;
+  let freq = 1;
+  for (let o = 0; o < octaves; o++) {
+    sum += valueNoise3(seed + o * 1013, x * freq, y * freq, z * freq) * amp;
+    norm += amp;
+    amp *= 0.5;
+    freq *= 2;
+  }
+  return sum / norm;
+}

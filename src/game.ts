@@ -4,6 +4,7 @@ import type { World } from "./world/world";
 import { type MoveInput, Player } from "./player/controller";
 import { raycast, type RayHit } from "./player/raycast";
 import { HOTBAR_SIZE, Inventory } from "./inventory";
+import type { UpIndex } from "./world/frames";
 
 export const REACH = 6;
 
@@ -21,9 +22,14 @@ export class Game {
     readonly world: World,
     spawnX = 0.5,
     spawnZ = 0.5,
+    /** Planète : position et haut d'apparition (pas de colonne verticale à chercher). */
+    spawn?: { x: number; y: number; z: number; up: UpIndex },
   ) {
     this.player = new Player(world);
-    this.player.setPosition(spawnX, Game.surfaceY(world, spawnX, spawnZ) + 0.01, spawnZ);
+    if (spawn) {
+      this.player.setUp(spawn.up);
+      this.player.setPosition(spawn.x, spawn.y, spawn.z);
+    } else this.player.setPosition(spawnX, Game.surfaceY(world, spawnX, spawnZ) + 0.01, spawnZ);
   }
 
   /** Hauteur des pieds posés sur le dessus de la colonne (x,z). */

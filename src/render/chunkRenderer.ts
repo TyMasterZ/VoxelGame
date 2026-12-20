@@ -103,6 +103,14 @@ export class ChunkRenderer {
   }
 
   private build(cx: number, cy: number, cz: number, key: string): void {
+    // Chunk vide ou enfoui dans la roche, que rien n'a touché : aucune face visible, inutile de le générer.
+    const kind = this.world.classifyChunk?.(cx, cy, cz) ?? 2;
+    if (kind !== 2 && !this.world.editedNear(cx, cy, cz)) {
+      const old = this.entries.get(key);
+      if (old) this.dispose(key, old);
+      this.entries.set(key, { cx, cy, cz, mesh: null });
+      return;
+    }
     const data = meshChunk(this.world, this.world.getChunk(cx, cy, cz));
     const old = this.entries.get(key);
     if (old) this.dispose(key, old);
