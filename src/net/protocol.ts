@@ -55,7 +55,7 @@ export type HostMsg =
   | WelcomeMsg
   | { t: "reject"; reason: string }
   | { t: "setBlock"; x: number; y: number; z: number; b: string }
-  | { t: "states"; s: StateTuple[] }
+  | { t: "states"; s: StateTuple[]; time?: number }
   | { t: "join"; p: PlayerInfo }
   | { t: "leave"; id: number }
   | { t: "chat"; from: string; text: string };
@@ -162,7 +162,9 @@ export function parseHostMsg(raw: unknown): HostMsg | null {
         if (!Array.isArray(t) || t.length !== 6 || !isId(t[0]) || !isPos(t[1]) || !isPos(t[2]) || !isPos(t[3]) || !isAngle(t[4]) || !isAngle(t[5])) return null;
         s.push([t[0], t[1], t[2], t[3], t[4], t[5]]);
       }
-      return { t: "states", s };
+      // Phase du jour de l'hôte (optionnelle : un hôte plus ancien n'en envoie pas).
+      const time = isNum(raw.time) && raw.time >= 0 && raw.time <= 1 ? raw.time : undefined;
+      return { t: "states", s, ...(time !== undefined ? { time } : {}) };
     }
     case "join": {
       const p = parseInfo(raw.p);

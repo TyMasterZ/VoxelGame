@@ -15,6 +15,7 @@ import {
   type ClientMsg,
   type StateTuple,
 } from "./protocol";
+import { DayClock } from "../world/daycycle";
 import { RemotePlayer } from "./remotePlayers";
 import type { Session } from "./session";
 import type { Connection } from "./transport";
@@ -79,6 +80,7 @@ export class HostSession implements Session {
   readonly mode = "host" as const;
   readonly localId = 0;
   readonly remotes = new Map<number, RemotePlayer>();
+  readonly clock = new DayClock();
   /** Appelé quand un joueur arrive ou part. */
   onPlayersChanged?: () => void;
   onPlayerJoin?: (id: number, name: string) => void;
@@ -145,6 +147,7 @@ export class HostSession implements Session {
   }
 
   tick(dt: number): void {
+    this.clock.advance(dt);
     const now = this.now();
     for (const e of [...this.entries]) {
       if (now - e.lastSeen > SILENCE_TIMEOUT_MS || (e.id === null && now - e.connectedAt > HELLO_TIMEOUT_MS)) e.conn.close();
@@ -159,7 +162,7 @@ export class HostSession implements Session {
     for (const e of this.ready()) {
       const others = all.filter((t) => t[0] !== e.id);
       // Envoyé même vide : sert de signe de vie pour le client.
-      e.conn.send({ t: "states", s: others } satisfies HostMsg);
+      e.conn.send({ t: "states", s: others, time: this.clock.phase } satisfies HostMsg);
     }
   }
 

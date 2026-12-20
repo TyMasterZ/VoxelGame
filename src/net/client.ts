@@ -8,6 +8,7 @@ import {
   parseHostMsg,
 } from "./protocol";
 import { ChunkBudget } from "../world/chunkBudget";
+import { DayClock } from "../world/daycycle";
 import { RemotePlayer } from "./remotePlayers";
 import type { Session } from "./session";
 import type { Connection } from "./transport";
@@ -80,6 +81,7 @@ export class ClientSession implements Session {
   private closeListeners: ((reason: string) => void)[] = [];
   private closed = false;
   readonly localName: string;
+  readonly clock = new DayClock();
   /** Limite les chunks que l'hôte peut nous faire créer par ses modifications. */
   private budget = new ChunkBudget();
   private closeReason = "La partie a été fermée par l'hôte";
@@ -134,6 +136,7 @@ export class ClientSession implements Session {
       this.closeReason = "L'hôte ne répond plus (connexion perdue)";
       this.conn.close();
     }
+    this.clock.advance(dt); // entre deux recalages de l'hôte
     for (const r of this.remotes.values()) r.smooth(dt);
     this.sinceSend += dt;
     if (this.sinceSend >= SEND_INTERVAL) {
@@ -174,6 +177,7 @@ export class ClientSession implements Session {
         this.applyBlock(msg.x, msg.y, msg.z, msg.b);
         break;
       case "states":
+        if (msg.time !== undefined) this.clock.set(msg.time);
         for (const [id, x, y, z, yaw, pitch] of msg.s) {
           if (id !== this.localId) this.remotes.get(id)?.setTarget({ x, y, z, yaw, pitch });
         }

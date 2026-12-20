@@ -185,6 +185,7 @@ export function runGame({ world, game, session, seed, active, notices = [], room
 
     const tSvc = performance.now();
     session.tick(dt);
+    view.setTimeOfDay(session.clock.phase);
     saver?.tick(dt);
     runtime.tick(dt);
     avatars.update(session.remotes);
