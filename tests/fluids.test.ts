@@ -440,3 +440,19 @@ describe("cellule suspendue", () => {
     expect(f.tops.some((k) => k >= HANG_KEY)).toBe(true); // le dessous est animé
   });
 });
+
+describe("cellule pleine alimentée : pas de clignotement", () => {
+  it("une cellule pleine sous du fluide reste dessinée pleine quand son niveau oscille à 15", () => {
+    const t = make();
+    t.put("base:water", 2, 1, 2); // au-dessus, plein
+    t.put("base:water", 2, 0, 2); // plein, sur le sol de pierre
+    const full = meshChunk(t.world, t.world.getChunk(0, 0, 0));
+    expect(full.latched?.has((0 * 16 + 2) * 16 + 2)).toBe(true);
+    t.put("base:water", 2, 0, 2, 15); // le niveau réel oscille
+    const next = meshChunk(t.world, t.world.getChunk(0, 0, 0), undefined, full.latched);
+    const again = meshChunk(t.world, t.world.getChunk(0, 0, 0), undefined, next.latched);
+    expect(Array.from(again.fluid!.positions)).toEqual(Array.from(full.fluid!.positions)); // même affichage qu'à 16
+    const fresh = meshChunk(t.world, t.world.getChunk(0, 0, 0)); // sans mémoire : la cellule serait suspendue
+    expect(Array.from(fresh.fluid!.positions)).not.toEqual(Array.from(full.fluid!.positions));
+  });
+});

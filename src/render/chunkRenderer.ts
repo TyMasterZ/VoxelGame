@@ -38,6 +38,8 @@ interface Entry {
   fluid?: THREE.Mesh;
   /** Hauteur de chaque coin de surface au dernier maillage (clé du mesher → y local), pour animer le changement. */
   tops?: Map<number, FluidTop>;
+  /** Cellules de fluide affichées pleines et alimentées (voir meshChunk). */
+  latched?: Set<number>;
   /** Placement actuel dans le repère du joueur (tore : change quand le joueur s'approche d'un bord). */
   place: Placement;
 }
@@ -182,8 +184,8 @@ export class ChunkRenderer {
   }
 
   private build({ cx, cy, cz, key, place }: Wanted): void {
-    const data = meshChunk(this.world, this.world.getChunk(cx, cy, cz));
     const old = this.entries.get(key);
+    const data = meshChunk(this.world, this.world.getChunk(cx, cy, cz), undefined, old?.latched);
     const previous = old?.tops;
     if (old) this.dispose(key, old);
     let fluid: THREE.Mesh | undefined;
@@ -232,7 +234,7 @@ export class ChunkRenderer {
       this.scene.add(fluid);
     }
     if (data.faceCount === 0) {
-      this.entries.set(key, { cx, cy, cz, mesh: null, ...(fluid ? { fluid } : {}), ...(tops ? { tops } : {}), place });
+      this.entries.set(key, { cx, cy, cz, mesh: null, ...(fluid ? { fluid } : {}), ...(tops ? { tops } : {}), ...(data.latched && data.latched.size > 0 ? { latched: data.latched } : {}), place });
       return;
     }
 
@@ -248,7 +250,7 @@ export class ChunkRenderer {
     mesh.matrixAutoUpdate = false;
     this.place(mesh, cx, cy, cz, place);
     this.scene.add(mesh);
-    this.entries.set(key, { cx, cy, cz, mesh, ...(fluid ? { fluid } : {}), ...(tops ? { tops } : {}), place });
+    this.entries.set(key, { cx, cy, cz, mesh, ...(fluid ? { fluid } : {}), ...(tops ? { tops } : {}), ...(data.latched && data.latched.size > 0 ? { latched: data.latched } : {}), place });
   }
 
   private dispose(key: string, e: Entry): void {
