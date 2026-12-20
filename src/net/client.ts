@@ -87,7 +87,11 @@ export class ClientSession implements Session {
   syncDoneChunks = 0;
   synced = false;
   onSyncProgress?: (done: number, total: number) => void;
-  onSyncDone?: () => void;
+  /** Fin de la synchronisation ; `skipped` = modifications ignorées car leur bloc est inconnu de ce client. */
+  onSyncDone?: (skipped: number) => void;
+  /** Modification en direct ignorée (bloc inconnu) : une fois par nom de bloc. */
+  onEditSkipped?: (name: string) => void;
+  private skippedNames = new Set<string>();
   private closeReason = "La partie a été fermée par l'hôte";
   /** Modifications du journal de l'hôte dont le bloc est inconnu localement (ne devrait pas arriver : mods vérifiés). */
   skippedEdits = 0;
@@ -170,7 +174,14 @@ export class ClientSession implements Session {
 
   private applyBlock(x: number, y: number, z: number, name: string): boolean {
     const id = this.game.world.registry.idOf(name);
-    if (id === undefined) return false;
+    if (id === undefined) {
+      this.skippedEdits++;
+      if (!this.skippedNames.has(name)) {
+        this.skippedNames.add(name);
+        this.onEditSkipped?.(name);
+      }
+      return false;
+    }
     this.game.world.applyRemoteBlock(x, y, z, id);
     return true;
   }
@@ -207,7 +218,7 @@ export class ClientSession implements Session {
         break;
       case "syncDone":
         this.synced = true;
-        this.onSyncDone?.();
+        this.onSyncDone?.(this.skippedEdits);
         break;
       case "tp":
         this.game.teleport(msg.x, msg.z, msg.yaw);

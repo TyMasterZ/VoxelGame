@@ -22,7 +22,8 @@ export interface Session {
   /** Client : synchronisation du journal de l'hôte (lots reçus / total, puis fin). */
   readonly synced?: boolean;
   onSyncProgress?: (done: number, total: number) => void;
-  onSyncDone?: () => void;
+  onSyncDone?: (skipped: number) => void;
+  onEditSkipped?: (name: string) => void;
   /** Hôte uniquement : téléporte un joueur distant. */
   teleportRemote?(id: number, x: number, z: number, yaw: number): void;
   /** Un joueur arrive / part (hôte et client). */

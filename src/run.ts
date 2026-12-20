@@ -154,7 +154,11 @@ export function runGame({ world, game, session, seed, active, notices = [], room
       if (q > quarter && q < 4) chat.add("Jeu", `Synchronisation du monde : ${q * 25} %`, "system");
       quarter = Math.max(quarter, q);
     };
-    session.onSyncDone = () => chat.add("Jeu", "Monde synchronisé.", "system");
+    session.onSyncDone = (skipped) => {
+      chat.add("Jeu", "Monde synchronisé.", "system");
+      if (skipped > 0) chat.add("Jeu", `${skipped} modification(s) de l'hôte ignorée(s) : blocs inconnus de votre jeu (mod manquant ou différent).`, "system");
+    };
+    session.onEditSkipped = (name) => chat.add("Jeu", `Modification ignorée : le bloc « ${name} » est inconnu de votre jeu.`, "system");
   }
 
   const runtime = active.runtime ?? new ModRuntime([], modLog.sink);
