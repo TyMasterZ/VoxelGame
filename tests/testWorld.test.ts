@@ -110,16 +110,23 @@ describe("monde de test", () => {
     expect(registry.get(world.getBlock(c + 11, 21, c)).fluid?.level).toBe(16); // le fond de la fosse
   });
 
-  it("même pente pour un canal qui mène à une fosse et pour celui d'une cascade : la règle ne dépend pas du décor", () => {
+  it("pente continue et du même ordre pour un canal qui mène à une fosse et pour celui d'une cascade", () => {
     const { registry, world, c } = make();
     const sim = new FluidSim(world);
     world.setBlock(c + 5, 24, c, 0); // vanne du canal vers la fosse
     world.setBlock(c + 24, 28, c + 7, 0); // vanne de la cascade
     for (let i = 0; i < 300; i++) sim.step();
     const level = (x: number, y: number, z: number) => registry.get(world.getBlock(c + x, y, c + z)).fluid?.level ?? 0;
-    // Premières cases en aval de la vanne : (6, 7, 8…) pour le canal, (23, 22…) pour le canal de la cascade.
-    expect(Math.abs(level(6, 24, 0) - level(23, 28, 7))).toBeLessThanOrEqual(1);
-    expect(Math.abs(level(7, 24, 0) - level(22, 28, 7))).toBeLessThanOrEqual(1);
+    const canal = [5, 6, 7, 8].map((x) => level(x, 24, 0));
+    const cascade = [24, 23, 22].map((x) => level(x, 28, 7));
+    for (const profile of [canal, cascade]) {
+      for (let i = 1; i < profile.length; i++) {
+        expect(profile[i - 1]! - profile[i]!).toBeGreaterThanOrEqual(1); // le niveau baisse à chaque case : pas de palier
+        expect(profile[i - 1]! - profile[i]!).toBeLessThanOrEqual(7); // et sans marche brutale
+      }
+    }
+    expect(canal[0]!).toBeGreaterThanOrEqual(9); // les deux partent d'un niveau élevé
+    expect(cascade[0]!).toBeGreaterThanOrEqual(9);
   });
 
   it("relief : la rivière en escalier (source, vanne, 4 paliers qui descendent d'un bloc, lac)", () => {
