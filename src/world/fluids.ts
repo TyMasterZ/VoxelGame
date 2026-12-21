@@ -98,12 +98,66 @@ export class FluidSim {
   private tickCount = 0;
 
   constructor(private world: World) {
-    world.addChangeListener((x, y, z) => {
+    world.addChangeListener((x, y, z, previous, next) => {
       if (this.applying) return;
       this.confinedCache.clear();
-      this.precise.delete(keyOf(x, y, z)); // modifié de l'extérieur (joueur, mod) : le bloc fait foi
+      const key = keyOf(x, y, z);
+      const old = this.volumeOf(key, previous);
+      this.precise.delete(key); // modifié de l'extérieur (joueur, mod) : le bloc fait foi
       this.activateAround(x, y, z);
+      if (old) this.merge(x, y, z, next, old);
     });
+  }
+
+  /** Volume (0..1) et fluide de l'eau finie que contenait la cellule avant la modification, ou null. */
+  private volumeOf(key: number, previous: number): { fluid: string; v: number } | null {
+    const precise = this.precise.get(key);
+    const f = this.world.registry.get(previous).fluid;
+    if (f && !f.source) return { fluid: f.fluid, v: precise && precise.fluid === f.fluid ? precise.v : f.level / FLUID_LEVELS };
+    if (previous === 0 && precise && precise.v > 0) return { fluid: precise.fluid, v: precise.v };
+    return null;
+  }
+
+  /**
+   * Un bloc de fluide posé sur le même fluide s'y ajoute au lieu de le remplacer : la cellule se remplit (au plus 1) et le surplus
+   * va aux cases voisines de la couche qui ont de la place (puis, à défaut, à la case du dessus).
+   */
+  private merge(x: number, y: number, z: number, next: number, old: { fluid: string; v: number }): void {
+    const f = this.world.registry.get(next).fluid;
+    if (!f || f.source || f.fluid !== old.fluid) return;
+    const total = old.v + f.level / FLUID_LEVELS;
+    this.applying = true;
+    try {
+      this.write(x, y, z, f.fluid, Math.min(1, total));
+      let rest = total - 1;
+      const seen = new Set<number>([keyOf(x, y, z)]);
+      const queue: { x: number; z: number }[] = [{ x, z }];
+      for (let i = 0; i < queue.length && rest > 1e-12 && queue.length < REGION_MAX; i++) {
+        const node = queue[i]!;
+        for (const [dx, dz] of HORIZONTAL) {
+          const c = this.world.canon(node.x + dx, node.z + dz);
+          if (!c) continue;
+          const k = keyOf(c.x, y, c.z);
+          if (seen.has(k)) continue;
+          seen.add(k);
+          const cell = this.read(c.x, y, c.z);
+          if (!(cell.kind === "empty" || (cell.kind === "fluid" && cell.fluid === f.fluid && !cell.source))) continue;
+          queue.push(c);
+          const give = Math.min(1 - cell.v, rest);
+          if (give > 1e-12) {
+            this.write(c.x, y, c.z, f.fluid, cell.v + give);
+            rest -= give;
+            if (rest <= 1e-12) break;
+          }
+        }
+      }
+      if (rest > 1e-12) {
+        const above = this.read(x, y + 1, z);
+        if (this.world.contains(y + 1) && this.accepts(above, f.fluid)) this.write(x, y + 1, z, f.fluid, above.v + Math.min(1 - above.v, rest));
+      }
+    } finally {
+      this.applying = false;
+    }
   }
 
   /** Nombre de cellules en attente d'un traitement. */

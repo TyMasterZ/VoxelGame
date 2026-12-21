@@ -97,7 +97,8 @@ describe("solveur hydraulique : volumes fractionnaires", () => {
     t.sim.step();
     t.sim.step(); // la cellule a commencé à s'étaler : son volume n'est plus un entier
     expect(t.sim.volumeAt(2, 0, 2)).toBeLessThan(5);
-    t.world.setBlock(2, 0, 2, t.water(9)); // le joueur remplace le bloc
+    t.world.setBlock(2, 0, 2, t.stone); // le joueur remplace le bloc par de la pierre…
+    t.world.setBlock(2, 0, 2, t.water(9)); // …puis pose de l'eau : seul le bloc compte
     expect(t.sim.volumeAt(2, 0, 2)).toBeCloseTo(9, 9);
   });
 
@@ -186,5 +187,21 @@ describe("surface couverte par une quantité d'eau finie", () => {
     expect(early.total).toBeLessThanOrEqual(FLUID_LEVELS + 1e-6);
     const late = spill(60, 10, 1);
     expect(late.total).toBeLessThan(0.5);
+  }, 30000);
+
+  it("poser des blocs d'eau sur une zone de 9 cases les additionne : 9 blocs la remplissent entièrement", () => {
+    const t = make();
+    t.room(0, 2, 0, 2);
+    const cells: [number, number][] = [];
+    for (let z = 0; z < 3; z++) for (let x = 0; x < 3; x++) cells.push([x, z]);
+    for (let i = 0; i < 9; i++) {
+      const [x, z] = cells[i]!;
+      t.world.setBlock(x, 0, z, t.water(FLUID_LEVELS)); // posé sur une case déjà en eau : le volume s'ajoute
+      t.run();
+      let total = 0;
+      for (const [cx, cz] of cells) total += t.sim.volumeAt(cx, 0, cz);
+      expect(total).toBeCloseTo((i + 1) * FLUID_LEVELS, 3);
+    }
+    for (const [x, z] of cells) expect(t.sim.volumeAt(x, 0, z)).toBeGreaterThan(FLUID_LEVELS - 0.01);
   }, 30000);
 });
