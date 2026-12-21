@@ -2,6 +2,7 @@ import { FLUID_LEVELS } from "./blocks";
 import { CHUNK_SIZE, WORLD_MIN_Y } from "./chunk";
 import { nearest } from "./topology";
 import type { World } from "./world";
+import { SEA_LEVEL } from "./worldgen";
 
 /** Coordonnées horizontales dans [-2^18, 2^18[ (monde ≤ 10 000 chunks de 16 blocs) : clé numérique d'une cellule. */
 const B = 1 << 19;
@@ -103,7 +104,11 @@ export class FluidSim {
   private graceUntil = new Map<number, number>();
   private tickCount = 0;
 
-  constructor(private world: World) {
+  /**
+   * `seaLevel` : hauteur (y) de la surface de la mer et des lacs. L'eau d'une case juste au-dessus (y = niveau + 1) qui repose sur de l'eau pleine
+   * (source ou case pleine) est absorbée : les rivières et cascades se jettent dans le lac ou la mer sans les faire monter ni déborder.
+   */
+  constructor(private world: World, private seaLevel: number = SEA_LEVEL) {
     world.addChangeListener((x, y, z, previous, next) => {
       if (this.applying) return;
       this.confinedCache.clear();
@@ -439,6 +444,11 @@ export class FluidSim {
       if (here.kind !== "fluid") continue;
       const def = this.world.registry.fluidDef(here.fluid)!;
       const hereBelow = this.read(x, y - 1, z);
+      // Au-dessus d'un lac ou de la mer, plein jusqu'au niveau de la mer : l'eau en trop est absorbée au lieu de déborder.
+      if (!confinedOnly && !here.source && y === this.seaLevel + 1 && hereBelow.kind === "fluid" && hereBelow.fluid === here.fluid && (hereBelow.source || hereBelow.v >= FULL)) {
+        vanish.push({ x, y, z, fluid: here.fluid });
+        continue;
+      }
       if (this.accepts(hereBelow, here.fluid)) continue; // il va tomber : pas d'étalement
       // Posé sur du solide, le fluide peut couler par-dessus un bord ; posé sur du fluide (une colonne qui se remplit), il ne
       // s'écarte que vers des cases elles-mêmes soutenues : la couche du dessous se remplit d'abord, sans éclaboussures.

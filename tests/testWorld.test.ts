@@ -114,4 +114,19 @@ describe("monde de test", () => {
       expect(nameAt(world, c, dx, top + 1, 5)).toBe("base:air");
     }
   });
+
+  it("cascade et rivière lancées ensemble : l'eau reste canalisée, le niveau de la mer évite le débordement sur la plaine", () => {
+    const { registry, world, c } = make();
+    const sim = new FluidSim(world);
+    world.setBlock(c + 24, 28, c + 7, 0);
+    world.setBlock(c + 34, 24, c + 8, 0);
+    for (let i = 0; i < 1500; i++) sim.step();
+    expect(sim.activeCount).toBeLessThan(400); // pas d'inondation de la carte
+    let plain = 0; // cases d'eau au niveau du sol de la plaine, hors canaux et bassins
+    for (let dz = -20; dz <= 30; dz++) for (let dx = 8; dx <= 60; dx++) {
+      if (testFeatureColumn(dx, dz) !== null) continue;
+      if (registry.get(world.getBlock(c + dx, TEST_GROUND + 1, c + dz)).fluid) plain++;
+    }
+    expect(plain).toBeLessThan(10);
+  }, 60000);
 });

@@ -5,14 +5,14 @@ import { FluidSim } from "../src/world/fluids";
 import { World } from "../src/world/world";
 
 /** Monde plat : un sol de pierre à y = -1, le reste est de l'air. */
-function make() {
+function make(seaLevel?: number) {
   const registry = createDefaultRegistry();
   const stone = registry.require("base:stone");
   const world = new World(registry, (chunk) => {
     if (chunk.cy !== -1) return;
     for (let z = 0; z < CHUNK_SIZE; z++) for (let x = 0; x < CHUNK_SIZE; x++) chunk.set(x, CHUNK_SIZE - 1, z, stone);
   });
-  const sim = new FluidSim(world);
+  const sim = new FluidSim(world, seaLevel);
   const water = (level: number | "source") => registry.fluidBlock("base:water", level);
   const run = (maxSteps = 4000) => {
     let n = 0;
@@ -249,5 +249,30 @@ describe("surface couverte par une quantité d'eau finie", () => {
     t.world.setBlock(2, 0, 0, 0); // la cloison est cassée : 18 cases
     t.run(1000);
     expect(t.sim.totalVolume(0, 6, 0, 1, -3, 3)).toBeGreaterThan(2 * FLUID_LEVELS * 0.99);
+  }, 30000);
+
+  it("niveau de la mer : l'eau en trop au-dessus d'une nappe pleine à ce niveau est absorbée, la nappe ne bouge pas", () => {
+    const t = make(0); // la mer affleure en y = 0
+    const sim = t.sim;
+    t.room(0, 2, 0, 2);
+    for (let z = 0; z <= 2; z++) for (let x = 0; x <= 2; x++) t.world.setBlock(x, 0, z, t.water(FLUID_LEVELS));
+    t.world.setBlock(1, 1, 1, t.water(FLUID_LEVELS / 2)); // de l'eau versée par-dessus le lac plein
+    for (let i = 0; i < 40; i++) sim.step();
+    expect(sim.totalVolume(0, 2, 1, 3, 0, 2)).toBeCloseTo(0, 6); // absorbée
+    expect(sim.totalVolume(0, 2, 0, 0, 0, 2)).toBeCloseTo(9 * FLUID_LEVELS, 6); // le lac est inchangé
+  });
+
+  it("niveau de la mer : une source qui alimente un lac déjà plein n'inonde pas le sol autour", () => {
+    const t = make(0);
+    const sim = t.sim;
+    t.room(0, 2, 0, 2);
+    for (let z = 0; z <= 2; z++) for (let x = 0; x <= 2; x++) t.world.setBlock(x, 0, z, t.water(FLUID_LEVELS));
+    t.world.setBlock(1, 4, 1, t.registry.fluidBlock("base:water", "source"));
+    sim.activateAround(1, 4, 1);
+    for (let i = 0; i < 400; i++) sim.step();
+    let outside = 0; // cases d'eau au-dessus du lac, hors de la colonne qui tombe
+    for (let y = 1; y <= 3; y++) for (let z = -8; z <= 10; z++) for (let x = -8; x <= 10; x++) if (!(x === 1 && z === 1) && sim.volumeAt(x, y, z) > 0) outside++;
+    expect(outside).toBe(0); // rien ne s'étale autour
+    expect(sim.activeCount).toBeLessThan(40);
   }, 30000);
 });
