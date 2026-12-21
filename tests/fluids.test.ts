@@ -193,7 +193,7 @@ describe("rendu, nage et lave", () => {
     expect(Math.max(...tops)).toBeCloseTo(0.25);
     t.put("base:water", 2, 1, 2, 8);
     const two = meshChunk(t.world, t.world.getChunk(0, 0, 0));
-    expect(two.fluid!.faceCount).toBe(10); // 4 côtés de chaque cellule, le dessus de celle du haut et le dessous (suspendu) de celle du bas : aucune face entre les deux
+    expect(two.fluid!.faceCount).toBe(9); // 4 côtés de chaque cellule et le dessus de celle du haut : aucune face entre les deux, le dessous touche la pierre
   });
 
   it("nage : on monte en sautant, on coule doucement sinon", () => {
@@ -491,13 +491,15 @@ describe("sortir de l'eau", () => {
 });
 
 describe("stabilité de l'affichage", () => {
-  it("la cellule du fond (pierre dessous) en train de se remplir a bien une surface dessinée", () => {
+  it("la cellule du fond (pierre dessous), sous du fluide, est une colonne posée sur le sol (elle ne pend pas du plafond)", () => {
     const t = make();
     t.put("base:water", 2, 1, 2); // plein au-dessus
     t.put("base:water", 2, 0, 2, 4); // fond : 4/16, la pierre du sol dessous
     const f = meshChunk(t.world, t.world.getChunk(0, 0, 0)).fluid!;
     const ys = Array.from(f.positions).filter((_, i) => i % 3 === 1 && f.positions[i - 1]! >= 2 && f.positions[i - 1]! <= 3 && f.positions[i + 1]! >= 2 && f.positions[i + 1]! <= 3);
-    expect(ys.some((y) => Math.abs(y - 0.75) < 1e-6)).toBe(true); // dessous de l'eau suspendue, à 1 - 4/16
+    expect(ys.some((y) => Math.abs(y - 0.75) < 1e-6)).toBe(false); // pas de dessous suspendu à 1 - 4/16
+    expect(Math.min(...ys)).toBeCloseTo(0); // l'eau repose sur le sol
+    expect(Math.max(...ys.filter((y) => y <= 1 + 1e-9))).toBeCloseTo(1); // et monte jusqu'au fluide du dessus
   });
 });
 

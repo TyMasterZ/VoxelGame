@@ -115,7 +115,10 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
           // jusqu'à la remplir ; ensuite seulement la cellule du dessous commence.
           const belowSame = fluidAt(x, y - 1, z)?.fluid === fl.fluid;
           const shown = fl.level;
-          const hanging = aboveSame && !belowSame && shown < FLUID_LEVELS && !fl.source;
+          // Sur un sol plein, l'eau s'accumule depuis le sol (colonne pleine sous le fluide du dessus) : elle ne pend pas.
+          const belowDef = registry.get(blockAt(x, y - 1, z));
+          const floored = !belowSame && (!belowDef.transparent || belowDef.barrier);
+          const hanging = aboveSame && !belowSame && !floored && shown < FLUID_LEVELS && !fl.source;
           const hangBottom = 1 - shown / FLUID_LEVELS;
           for (const face of FACES) {
             const [dx, dy, dz] = face.dir;
