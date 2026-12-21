@@ -50,9 +50,9 @@ const FILM = 1 / 8;
 /** Dans une cuvette fermée (canal, bassin : la couche de la cellule est cernée de solide sur au plus `CONFINED_MAX` cases), l'eau s'égalise presque complètement : plus de pente, et une source remplit jusqu'à sa hauteur. */
 const EPS_CONFINED = 1 / 1024;
 const CONFINED_MAX = 400;
-/** Volume minimal d'une couche d'eau (un demi-niveau : en dessous le bloc serait de l'air) : une couche plus mince qui n'avance plus s'évapore. */
+/** Volume minimal d'une couche d'eau (un demi-niveau : en dessous le bloc serait de l'air) : une couche plus mince qui n'avance plus s'évapore, quelle que soit la taille de la zone. */
 const MIN_VOLUME = 1 / (2 * FLUID_LEVELS);
-/** Nombre de pas pendant lesquels une couche trop mince doit rester immobile (dans une cuvette fermée) avant de s'évaporer : 1 s à 20 Hz. */
+/** Nombre de pas pendant lesquels une couche trop mince doit rester immobile avant de s'évaporer : 1 s à 20 Hz. */
 const EVAPORATE_AFTER = 20;
 /** Passes d'étalement par pas dans une cuvette fermée : l'égalisation sur de longues distances est sinon trop lente. */
 const CONFINED_PASSES = 3;
@@ -372,32 +372,33 @@ export class FluidSim {
           continue;
         }
         const dh = hereHead - this.head(x + dx, y, z + dz, side);
-        if (dh > eps) {
+        // L'eau n'avance que si ce qu'elle apporte forme une couche d'épaisseur minimale : sinon elle reste où elle est (pas de fond d'eau infime partout).
+        if (dh > eps && (side.kind === "fluid" ? side.v : 0) + K * dh >= MIN_VOLUME) {
           const c = this.world.canon(x + dx, z + dz)!;
           options.push({ tx: c.x, tz: c.z, dh });
         }
       }
       if (waiting) this.active.add(key);
-      if (this.thinTicks.size > 0 && (options.length > 0 || drops.length > 0)) this.thinTicks.delete(key);
       if (drops.length === 0 && (options.length === 0 || (!here.source && onSolid && here.v < FILM))) {
         // Film mince : s'il existe un trou à proximité, la cellule s'y dirige (elle ne s'étale pas en couche toujours plus fine).
         const dir = here.source || !onSolid || here.v >= FILM ? null : this.towardDrop(x, y, z, here.fluid);
         if (dir) drops.push(dir);
-        else if (options.length === 0) {
-          // Couche trop mince pour exister et qui n'avance plus : elle s'évapore (étaler trop peu d'eau sur trop de surface la fait disparaître).
-          if (!here.source && here.v < MIN_VOLUME && this.confined(x, y, z)) {
-            const n = (this.thinTicks.get(key) ?? 0) + 1;
-            if (n >= EVAPORATE_AFTER) {
-              this.thinTicks.delete(key);
-              vanish.push({ x, y, z, fluid: here.fluid });
-            } else {
-              this.thinTicks.set(key, n);
-              this.active.add(key);
-            }
-          }
-          continue;
-        }
       }
+      // Couche trop mince pour exister, qui ne va pas vers un trou : si elle le reste (même alimentée), elle s'évapore. Étaler trop peu
+      // d'eau sur trop de surface la fait donc disparaître par le bord : l'eau ne couvre que ce qu'elle peut couvrir à épaisseur minimale.
+      if (!confinedOnly) {
+        if (!here.source && here.v < MIN_VOLUME && drops.length === 0) {
+          const n = (this.thinTicks.get(key) ?? 0) + 1;
+          if (n >= EVAPORATE_AFTER) {
+            this.thinTicks.delete(key);
+            vanish.push({ x, y, z, fluid: here.fluid });
+            continue;
+          }
+          this.thinTicks.set(key, n);
+          this.active.add(key);
+        } else if (this.thinTicks.size > 0) this.thinTicks.delete(key);
+      }
+      if (options.length === 0 && drops.length === 0) continue;
       // L'étalement va deux fois moins vite que la chute (et la viscosité le ralentit encore).
       if (this.tickCount % (def.viscosity * (conf ? 1 : 2)) !== 0) {
         this.active.add(key);

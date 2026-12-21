@@ -145,30 +145,32 @@ describe("cuvettes fermées : l'eau s'aplanit", () => {
   });
 });
 
-describe("évaporation des couches trop minces", () => {
-  it("un bloc d'eau étalé sur une grande cuvette fermée finit par disparaître", () => {
+describe("surface couverte par une quantité d'eau finie", () => {
+  /** Verse `blocks` blocs d'eau au bord d'une cuvette de w × d cases, brise la cloison et laisse faire. */
+  const spill = (w: number, d: number, blocks: number) => {
     const t = make();
-    t.room(0, 14, 0, 14); // 225 cases : un bloc fait une couche de 0,07 niveau
-    t.world.setBlock(7, 0, 7, t.water(FLUID_LEVELS));
-    t.run(30000);
+    t.room(-2, w - 3, 0, d - 1);
+    for (let z = 0; z < blocks; z++) t.world.setBlock(-2, 0, z, t.water(FLUID_LEVELS));
     let total = 0;
-    for (let z = 0; z <= 14; z++) for (let x = 0; x <= 14; x++) total += t.sim.volumeAt(x, 0, z);
-    expect(total).toBeLessThan(FLUID_LEVELS / 4);
-  }, 30000);
-
-  it("la même eau dans une petite cuvette reste, à plat", () => {
-    const t = make();
-    t.room(0, 4, 0, 4); // 25 cases : 1,3 niveau par case
-    for (const [x, z] of [[2, 2], [3, 2]] as const) t.world.setBlock(x, 0, z, t.water(FLUID_LEVELS));
+    let wet = 0;
     t.run(30000);
-    let total = 0;
-    const volumes: number[] = [];
-    for (let z = 0; z <= 4; z++) for (let x = 0; x <= 4; x++) {
+    for (let z = 0; z < d; z++) for (let x = -2; x <= w - 3; x++) {
       const v = t.sim.volumeAt(x, 0, z);
-      volumes.push(v);
       total += v;
+      if (v > 0.5) wet++;
     }
-    expect(total).toBeCloseTo(2 * FLUID_LEVELS, 3);
-    expect(Math.max(...volumes) - Math.min(...volumes)).toBeLessThan(0.1);
-  });
+    return { total, wet };
+  };
+
+  it("2 blocs d'eau ne couvrent qu'une zone limitée, quelle que soit la taille de la cuvette", () => {
+    const small = spill(12, 6, 2);
+    const medium = spill(30, 10, 2); // moins de 400 cases : cuvette fermée
+    const large = spill(60, 10, 2); // plus de 400 cases : sol ouvert
+    for (const r of [small, medium, large]) {
+      expect(r.wet).toBeLessThanOrEqual(24); // 2 blocs : au plus quelques dizaines de cases, jamais toute la cuvette
+      expect(r.total).toBeGreaterThan(2 * FLUID_LEVELS * 0.9); // et l'eau n'a pas disparu pour autant
+      expect(r.total).toBeLessThanOrEqual(2 * FLUID_LEVELS + 1e-6);
+    }
+    expect(Math.abs(medium.wet - large.wet)).toBeLessThanOrEqual(10); // pas de saut de comportement au passage de 400 cases
+  }, 30000);
 });
