@@ -547,7 +547,7 @@ export class FluidSim {
       // Couche trop mince pour exister, qui ne va pas vers un trou : si elle le reste (même alimentée), elle s'évapore. Étaler trop peu
       // d'eau sur trop de surface la fait donc disparaître par le bord : l'eau ne couvre que ce qu'elle peut couvrir à épaisseur minimale.
       // Une case ne compte son immobilité qu'aux pas où elle peut agir (un fluide visqueux avance plus lentement : il s'évapore aussi plus lentement).
-      const acts = this.tickCount % (def.viscosity * (fast ? 1 : 2)) === 0;
+      const acts = this.tickCount % (def.viscosity * (fast || zone.source ? 1 : 2)) === 0;
       if (!confinedOnly && !acts) {
         if (this.thinTicks.has(key)) this.active.add(key);
       } else if (!confinedOnly) {
@@ -571,7 +571,7 @@ export class FluidSim {
       }
       if (options.length === 0 && drops.length === 0) continue;
       // L'étalement va deux fois moins vite que la chute (et la viscosité le ralentit encore).
-      if (this.tickCount % (def.viscosity * (fast ? 1 : 2)) !== 0) {
+      if (this.tickCount % (def.viscosity * (fast || zone.source ? 1 : 2)) !== 0) {
         this.active.add(key);
         continue;
       }
