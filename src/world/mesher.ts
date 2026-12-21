@@ -3,7 +3,12 @@ import { atlasCols, atlasRows, tileUv } from "./atlasLayout";
 import { CHUNK_SIZE, type Chunk } from "./chunk";
 import type { World } from "./world";
 
-import type { FluidDisplay, ShownFluid } from "./fluidDisplay";
+/** Fluide présent dans une cellule : nom, niveau (1..FLUID_LEVELS) et source naturelle. */
+interface ShownFluid {
+  fluid: string;
+  level: number;
+  source: boolean;
+}
 
 export interface MeshData {
   positions: Float32Array;
@@ -43,7 +48,7 @@ const srgbToLinear = (c: number) => Math.pow(c / 255, 2.2);
  * au chunk (le mesh est placé à l'origine du chunk). Les chunks voisins sont lus
  * via le monde pour décider des faces de bordure.
  */
-export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = world.registry, display?: FluidDisplay): MeshData {
+export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = world.registry): MeshData {
   const positions: number[] = [];
   const normals: number[] = [];
   const colors: number[] = [];
@@ -67,11 +72,10 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
     return world.getBlock(baseX + x, baseY + y, baseZ + z);
   };
 
-  /** Fluide montré dans une cellule (coordonnées locales au chunk, voisins compris) : l'état affiché s'il y a une couche d'affichage, sinon le niveau réel. */
+  /** Fluide présent dans une cellule (coordonnées locales au chunk, voisins compris), d'après le monde. */
   const fluidAt = (x: number, y: number, z: number): ShownFluid | undefined => {
-    if (display) return display.levelAt(baseX + x, baseY + y, baseZ + z);
     const f = registry.get(blockAt(x, y, z)).fluid;
-    return f ? { fluid: f.fluid, level: f.level, source: f.source === true, falling: false } : undefined;
+    return f ? { fluid: f.fluid, level: f.level, source: f.source === true } : undefined;
   };
 
   /**
@@ -112,7 +116,7 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
           // jusqu'à la remplir ; ensuite seulement la cellule du dessous commence.
           const belowSame = fluidAt(x, y - 1, z)?.fluid === fl.fluid;
           const shown = fl.level;
-          const hanging = (aboveSame || fl.falling === true) && !belowSame && shown < FLUID_LEVELS && !fl.source;
+          const hanging = aboveSame && !belowSame && shown < FLUID_LEVELS && !fl.source;
           const hangBottom = 1 - shown / FLUID_LEVELS;
           for (const face of FACES) {
             const [dx, dy, dz] = face.dir;

@@ -1,7 +1,6 @@
 import * as THREE from "three";
 import { CHUNK_SIZE, chunkKey } from "../world/chunk";
 import { IDENTITY, type Placement } from "../world/topology";
-import { FluidDisplay } from "../world/fluidDisplay";
 import { HANG_KEY, meshChunk } from "../world/mesher";
 import type { World } from "../world/world";
 
@@ -57,8 +56,6 @@ export class ChunkRenderer {
   private material: THREE.MeshLambertMaterial;
   private fluidMaterial: THREE.MeshLambertMaterial;
   private remesh = new Set<string>();
-  /** Niveaux de fluide montrés au joueur (stables, séquencés) : le mailleur les lit à la place des niveaux réels. */
-  private display: FluidDisplay;
   private fluidUniforms = { uTime: { value: 0 } };
 
   constructor(
@@ -66,7 +63,6 @@ export class ChunkRenderer {
     private world: World,
     private options: ChunkRendererOptions = { viewDistance: 7, meshBudget: 2 },
   ) {
-    this.display = new FluidDisplay(world);
     this.material = new THREE.MeshLambertMaterial({ vertexColors: true, map: options.atlas ?? null });
     this.fluidMaterial = new THREE.MeshLambertMaterial({ vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide });
     // Les sommets de surface glissent de leur ancienne hauteur à la nouvelle (~0,12 s) et ondulent très légèrement.
@@ -113,7 +109,6 @@ export class ChunkRenderer {
     // Sphère de chunks autour du joueur, limitée aux couches du monde (le sous-sol profond n'est chargé qu'à proximité).
     const distance = (dx: number, dy: number, dz: number) => Math.hypot(dx, dy, dz);
 
-    this.display.update();
     for (const key of this.world.takeDirty()) this.remesh.add(key);
 
     const minCy = Math.max(pcy - vd - 1, Math.floor(this.world.yMin / CHUNK_SIZE));
@@ -188,7 +183,7 @@ export class ChunkRenderer {
 
   private build({ cx, cy, cz, key, place }: Wanted): void {
     const old = this.entries.get(key);
-    const data = meshChunk(this.world, this.world.getChunk(cx, cy, cz), undefined, this.display);
+    const data = meshChunk(this.world, this.world.getChunk(cx, cy, cz), undefined);
     const previous = old?.tops;
     if (old) this.dispose(key, old);
     let fluid: THREE.Mesh | undefined;
