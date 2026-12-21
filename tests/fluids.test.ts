@@ -456,6 +456,22 @@ describe("rideau : rendu", () => {
     expect(f.tops.some((k) => k >= HANG_KEY && k < FOLLOW_KEY)).toBe(false);
   });
 
+  it("la surface descend jusqu'au bord de la chute : le haut de la chute n'est pas plus haut que la cellule amont", () => {
+    const t = make();
+    for (let x = 0; x <= 2; x++) t.world.setBlock(x, 1, 2, t.stone); // fond du canal, qui s'arrête au bord
+    t.put("base:water", 1, 2, 2, 3);
+    t.put("base:water", 2, 2, 2, 1); // la dernière case du canal, au bord
+    t.put("base:water", 3, 2, 2, 8); // la première case de la chute (niveau qui oscille)
+    t.put("base:water", 3, 1, 2, 8); // l'eau qui tombe dessous
+    const f = meshChunk(t.world, t.world.getChunk(0, 0, 0)).fluid!;
+    let top = 0;
+    for (let i = 0; i < f.positions.length; i += 3) {
+      const x = f.positions[i]!, y = f.positions[i + 1]!, z = f.positions[i + 2]!;
+      if (x >= 3 && x <= 4 && z >= 2 && z <= 3 && y > 2) top = Math.max(top, y);
+    }
+    expect(top).toBeLessThanOrEqual(2 + 1 / 16 + 1e-6); // pas de remontée au-dessus du bord (1/16)
+  });
+
   it("une cellule de rideau qui se vide un instant reste dessinée, puis disparaît au bout de 0,5 s", () => {
     const t = make();
     let now = 1000;

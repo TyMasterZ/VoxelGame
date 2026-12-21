@@ -40,8 +40,6 @@ const FACES: Face[] = [
 
 /** Les clés de sommets du dessous d'une cellule suspendue sont décalées de cette valeur (au-delà de toute clé de dessus). */
 export const HANG_KEY = 8192;
-/** Hauteur minimale (en fraction de case) du haut d'une chute d'eau : stable malgré les variations de niveau. */
-const CURTAIN_TOP = 0.5;
 /** Un sommet « suiveur » partage l'animation du coin dont la clé est (valeur - FOLLOW_KEY), mais garde sa hauteur fixe : il glisse avec lui au lieu de sauter. */
 export const FOLLOW_KEY = 1 << 20;
 
@@ -85,6 +83,25 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
   };
 
   /**
+   * Niveau dessiné d'une cellule. Le haut d'une chute (rien au-dessus, pas de sol dessous) n'est jamais plus haut que la cellule amont qui
+   * l'alimente : la surface descend jusqu'au bord et continue vers le bas, elle ne remonte pas à cause des oscillations du niveau.
+   */
+  const levelOf = (x: number, y: number, z: number, here: ShownFluid): number => {
+    if (here.source || here.level === FLUID_LEVELS) return here.level;
+    if (fluidAt(x, y + 1, z)?.fluid === here.fluid) return here.level;
+    const below = registry.get(blockAt(x, y - 1, z));
+    if (!below.fluid && !(below.transparent && !below.barrier)) return here.level; // posé sur un sol : sa vraie hauteur
+    let level = here.level;
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
+      const side = fluidAt(x + dx, y, z + dz);
+      if (side?.fluid !== here.fluid || side.source) continue;
+      if (fluidAt(x + dx, y + 1, z + dz)?.fluid === here.fluid) continue; // une colonne voisine ne limite rien
+      level = Math.min(level, side.level);
+    }
+    return level;
+  };
+
+  /**
    * Hauteur de la surface d'un fluide au coin (x, z) de la couche y : moyenne des cellules qui touchent ce coin
    * (les cellules vides et les solides ne comptent pas : une cellule isolée garde sa hauteur) ; 1 si du même fluide se trouve au-dessus d'une d'elles. Deux cellules voisines
    * partagent donc la même hauteur sur leur coin commun : la surface est continue, sans marches.
@@ -99,10 +116,7 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
       if (here?.fluid === fluid) {
         // Une cellule sous du même fluide est une colonne : elle va jusqu'au plafond de sa case, quel que soit son niveau.
         const fed = fluidAt(cx, y + 1, cz)?.fluid === fluid;
-        // Le haut d'une chute (rien au-dessus, un filet partiel dessous) garde une hauteur stable : son niveau varie d'un pas à l'autre.
-        const below = fluidAt(cx, y - 1, cz);
-        const top = !fed && !here.source && below?.fluid === fluid && !below.source && below.level < FLUID_LEVELS;
-        sum += fed || here.level === FLUID_LEVELS ? 1 : Math.max(here.level / FLUID_LEVELS, top ? CURTAIN_TOP : 0);
+        sum += fed || here.level === FLUID_LEVELS ? 1 : levelOf(cx, y, cz, here) / FLUID_LEVELS;
         n++;
       }
     }
