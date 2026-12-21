@@ -9,8 +9,20 @@ export const TEST_BASIN_RADIUS = 4;
 export const TEST_BASIN_DEPTH = 4;
 
 /**
+ * Scénario « 2 blocs d'eau sur 18 cases », au sud du bassin (z > centre), creusé d'un bloc dans le sol : un canal de 2 cases contenant
+ * 2 blocs d'eau (non sources), un bloc d'herbe qui les sépare d'une fosse vide de 3 × 5 = 15 cases. Casser le bloc d'herbe ouvre 18 cases :
+ * les 2 blocs d'eau doivent les couvrir toutes (1/9 de bloc chacune). Renvoie "eau", "herbe", "vide" ou null hors du scénario.
+ */
+export function testScenarioCell(dx: number, dz: number): "eau" | "herbe" | "vide" | null {
+  if (dz === 9 && (dx === -3 || dx === -2)) return "eau";
+  if (dz === 9 && dx === -1) return "herbe";
+  if (dx >= 0 && dx <= 2 && dz >= 7 && dz <= 11) return "vide";
+  return null;
+}
+
+/**
  * Monde de test : dalle parfaitement plate (pierre, terre, herbe au niveau `TEST_GROUND`) avec, au centre, un bassin de
- * 9 × 9 blocs rempli de sources d'eau infinies, à fleur de sol. Pas de relief, pas de mer, pas de minerai : de quoi
+ * 9 × 9 blocs rempli de sources d'eau infinies, à fleur de sol, et le scénario `testScenarioCell`. Pas de relief, pas de mer, pas de minerai : de quoi
  * creuser et observer l'écoulement dans des conditions toujours identiques. Déterministe, donc rien à sauvegarder.
  */
 export function createTestGenerator(registry: BlockRegistry, centerX: number, centerZ: number): (chunk: Chunk) => void {
@@ -18,6 +30,7 @@ export function createTestGenerator(registry: BlockRegistry, centerX: number, ce
   const grass = registry.require("base:grass");
   const dirt = registry.require("base:dirt");
   const stone = registry.require("base:stone");
+  const finiteWater = registry.fluidBlock("base:water", 16);
   const floorY = TEST_GROUND - TEST_BASIN_DEPTH; // dernier bloc plein sous l'eau
 
   return (chunk) => {
@@ -34,6 +47,11 @@ export function createTestGenerator(registry: BlockRegistry, centerX: number, ce
           let id: number;
           if (inBasin) id = y > floorY ? water : stone;
           else id = y === TEST_GROUND ? grass : y >= TEST_GROUND - 3 ? dirt : stone;
+          if (y === TEST_GROUND && !inBasin) {
+            const cell = testScenarioCell(wx - centerX, wz - centerZ);
+            if (cell === "eau") id = finiteWater;
+            else if (cell === "vide") id = 0;
+          }
           chunk.set(lx, y - baseY, lz, id);
         }
       }
