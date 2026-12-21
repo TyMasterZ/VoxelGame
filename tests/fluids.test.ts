@@ -433,22 +433,67 @@ describe("remplissage d'une colonne", () => {
     expect(firstBottom - firstTop).toBeGreaterThanOrEqual(5); // un bloc de plus tous les 5 pas (6 avec le pas d'arrivée)
     expect(firstBottom - firstTop).toBeLessThanOrEqual(6);
     expect(top[firstTop]).toBe(1); // un seizième : un filet, pas une cellule pleine
-    expect(bottom[firstBottom]).toBe(1);
+    expect(bottom[firstBottom]).toBeLessThanOrEqual(4); // au plus 4/16 par pas : le front n'éclate pas en bloc plein
     expect(bottom[59]).toBe(FLUID_LEVELS); // la source finit par remplir la colonne
   });
 });
 
-describe("cellule suspendue", () => {
-  it("une cellule qui se remplit sous du fluide est accrochée à son plafond et descend", () => {
-    const t = make();
-    t.put("base:water", 2, 3, 2); // plein, au-dessus
-    t.put("base:water", 2, 2, 2, 4); // dessous : 4/16, rien en dessous d'elle
+describe("rideau : rendu", () => {
+  const ys = (t: ReturnType<typeof make>) => {
     const f = meshChunk(t.world, t.world.getChunk(0, 0, 0)).fluid!;
-    const cell = [] as number[];
-    for (let i = 0; i < f.positions.length; i += 3) if (f.positions[i + 1]! >= 2 && f.positions[i + 1]! <= 3 && f.positions[i]! >= 2 && f.positions[i]! <= 3) cell.push(f.positions[i + 1]!);
-    expect(Math.max(...cell)).toBeCloseTo(3); // collée au plafond de la cellule (y = 2 à 3)
-    expect(Math.min(...f.positions.filter((_, i) => i % 3 === 1 && f.positions[i - 1]! >= 2 && f.positions[i - 1]! <= 3 && f.positions[i + 1]! >= 2 && f.positions[i + 1]! <= 3 && true))).toBeLessThan(3);
-    expect(f.tops.some((k) => k >= HANG_KEY)).toBe(true); // le dessous est animé
+    const out: number[] = [];
+    for (let i = 0; i < f.positions.length; i += 3) if (f.positions[i]! >= 2 && f.positions[i]! <= 3 && f.positions[i + 2]! >= 2 && f.positions[i + 2]! <= 3) out.push(f.positions[i + 1]!);
+    return out;
+  };
+
+  it("une cellule partielle sous du fluide est une colonne pleine, sans cellule suspendue", () => {
+    const t = make();
+    t.put("base:water", 2, 3, 2);
+    t.put("base:water", 2, 2, 2, 1); // un filet de 1/16 sous de l'eau, rien en dessous
+    const f = meshChunk(t.world, t.world.getChunk(0, 0, 0)).fluid!;
+    const cell = ys(t);
+    expect(Math.min(...cell)).toBeCloseTo(2); // jusqu'au bas de sa case, sans interstice
+    expect(f.tops.some((k) => k >= HANG_KEY && k < FOLLOW_KEY)).toBe(false);
+  });
+
+  it("la surface descend jusqu'au bord de la chute : le haut de la chute n'est pas plus haut que la cellule amont", () => {
+    const t = make();
+    for (let x = 0; x <= 2; x++) t.world.setBlock(x, 1, 2, t.stone); // fond du canal, qui s'arrête au bord
+    t.put("base:water", 1, 2, 2, 3);
+    t.put("base:water", 2, 2, 2, 1); // la dernière case du canal, au bord
+    t.put("base:water", 3, 2, 2, 8); // la première case de la chute (niveau qui oscille)
+    t.put("base:water", 3, 1, 2, 8); // l'eau qui tombe dessous
+    const f = meshChunk(t.world, t.world.getChunk(0, 0, 0)).fluid!;
+    let top = 0;
+    for (let i = 0; i < f.positions.length; i += 3) {
+      const x = f.positions[i]!, y = f.positions[i + 1]!, z = f.positions[i + 2]!;
+      if (x >= 3 && x <= 4 && z >= 2 && z <= 3 && y > 2) top = Math.max(top, y);
+    }
+    expect(top).toBeLessThanOrEqual(2 + 1 / 16 + 1e-6); // pas de remontée au-dessus du bord (1/16)
+  });
+
+  it("une cellule de rideau qui se vide un instant reste dessinée, puis disparaît au bout de 0,5 s", () => {
+    const t = make();
+    let now = 1000;
+    t.world.ghostClock = () => now;
+    t.put("base:water", 2, 3, 2);
+    t.put("base:water", 2, 2, 2, 1);
+    t.world.setBlock(2, 2, 2, 0); // le filet se vide sous l'eau qui l'alimente
+    expect(t.world.ghostCount).toBe(1);
+    expect(Math.min(...ys(t))).toBeCloseTo(2); // toujours dessiné : pas de vide dans la chute
+    now += 400;
+    expect(Math.min(...ys(t))).toBeCloseTo(2);
+    now += 200;
+    expect(t.world.takeDirty().length).toBeGreaterThan(0); // l'expiration demande un remaillage
+    expect(Math.min(...ys(t))).toBeGreaterThanOrEqual(3 - 1e-6); // plus que la cellule du dessus
+    expect(t.world.ghostCount).toBe(0);
+  });
+
+  it("pas de fantôme pour une flaque posée sur le sol, sans fluide au-dessus (rien à maintenir)", () => {
+    const t = make();
+    t.put("base:water", 2, 0, 2, 1);
+    t.world.setBlock(2, 0, 2, 0);
+    expect(t.world.ghostCount).toBe(0);
   });
 });
 

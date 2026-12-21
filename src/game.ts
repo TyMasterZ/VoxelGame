@@ -13,6 +13,8 @@ export class Game {
   /** Les 9 premiers emplacements forment la hotbar. Local au joueur : l'hôte ne le contrôle pas. */
   readonly inventory = new Inventory();
   selected = 0;
+  /** Monde de test : poser ne consomme rien et casser ne ramasse rien (blocs en quantité infinie). */
+  infiniteBlocks = false;
   target: RayHit | null = null;
   /** Point d'apparition (renvoi par la zone de sécurité). */
   readonly spawn: [number, number, number];
@@ -124,7 +126,7 @@ export class Game {
     const id = this.world.getBlock(t.x, t.y, t.z);
     const changed = this.world.setBlock(t.x, t.y, t.z, AIR);
     if (changed) {
-      this.inventory.add(id); // inventaire plein : le bloc est perdu
+      if (!this.infiniteBlocks) this.inventory.add(id); // inventaire plein : le bloc est perdu
       this.emitEdit(t.x, t.y, t.z, AIR);
     }
     return changed;
@@ -142,7 +144,7 @@ export class Game {
     if (this.player.intersectsBlock(x, y, z)) return false;
     const changed = this.world.setBlock(x, y, z, id);
     if (changed) {
-      this.inventory.takeOne(this.selected);
+      if (!this.infiniteBlocks) this.inventory.takeOne(this.selected);
       this.emitEdit(x, y, z, id);
     }
     return changed;

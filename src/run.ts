@@ -1,3 +1,4 @@
+import { applyTestKit } from "./testKit";
 import * as THREE from "three";
 import { frameOf } from "./world/frames";
 import type { Game } from "./game";
@@ -67,6 +68,7 @@ function giveFluid(world: World, game: Game, wanted: string, count: number): str
 }
 
 export function runGame({ world, game, session, seed, active, notices = [], roomCode, cleanup, viewDistance = 7, saver, atlas }: RunOptions): void {
+  if (world.profile?.kind === "test") applyTestKit(game);
   const view = createRenderer(document.body);
   const chunks = new ChunkRenderer(view.scene, world, { viewDistance, meshBudget: 12, meshBudgetMs: 6, atlas: atlas?.texture });
   const avatars = new Avatars(view.scene);

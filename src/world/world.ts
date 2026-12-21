@@ -1,4 +1,4 @@
-import { AIR, type BlockRegistry } from "./blocks";
+import { AIR, FLUID_LEVELS, type BlockRegistry } from "./blocks";
 import { blockIndex, CHUNK_SIZE, Chunk, chunkKey, WORLD_MAX_Y, WORLD_MIN_Y } from "./chunk";
 import { EditLog } from "./editLog";
 import { UP_Y, type UpIndex } from "./frames";
@@ -17,6 +17,10 @@ export interface BlockEdit {
 const floorDiv = (a: number, b: number) => Math.floor(a / b);
 const mod = (a: number, b: number) => ((a % b) + b) % b;
 
+/** Durée pendant laquelle une cellule de rideau qui se vide un instant reste dessinée comme un filet (ms). */
+export const GHOST_MS = 500;
+const ghostKey = (x: number, y: number, z: number) => ((x + 1048576) * 2097152 + (z + 1048576)) * 1024 + (y + 512);
+
 export class World {
   private chunks = new Map<string, Chunk>();
   /** Journal des modifications par chunk : survit au déchargement, seul état à synchroniser. */
@@ -29,6 +33,10 @@ export class World {
   private editTotal = 0;
   /** Appelé après chaque modification effective d'un bloc (toutes origines : local, réseau, mod). */
   onChange?: (x: number, y: number, z: number, previous: number, next: number) => void;
+  /** Persistance visuelle : cellules d'air d'un rideau d'eau gardées dessinées en filet (niveau 1), sans effet sur le monde ni la simulation. */
+  private ghosts = new Map<number, { x: number; y: number; z: number; id: number; until: number }>();
+  /** Horloge des fantômes (ms) ; remplaçable dans les tests. */
+  ghostClock: () => number = () => Date.now();
   private changeListeners: ((x: number, y: number, z: number, previous: number, next: number) => void)[] = [];
 
   /** Écouteur supplémentaire des modifications (simulation de fluides) : n'écrase pas `onChange`. */
@@ -133,6 +141,8 @@ export class World {
     const previous = chunk.get(lx, ly, lz);
     if (previous === id || this.registry.get(previous).unbreakable) return false;
     chunk.set(lx, ly, lz, id);
+    if (this.ghosts.size > 0 && id !== AIR && !this.registry.get(id).fluid) this.ghosts.delete(ghostKey(x, y, z));
+    this.haunt(x, y, z, previous, id);
 
     const key = chunkKey(cx, cy, cz);
     let log = this.edits.get(key);
@@ -145,6 +155,71 @@ export class World {
     this.onChange?.(x, y, z, previous, id);
     for (const fn of this.changeListeners) fn(x, y, z, previous, id);
     return true;
+  }
+
+  /**
+   * Persistance visuelle d'un écoulement : une cellule de chute dont le niveau baisse ou qui se vide garde son niveau le plus haut
+   * récent pendant GHOST_MS (le calcul oscille d'un pas à l'autre, le dessin ne doit pas le suivre).
+   */
+  private haunt(x: number, y: number, z: number, previous: number, next: number): void {
+    const f = this.registry.get(previous).fluid;
+    if (!f || f.source) return;
+    const nf = next === AIR ? undefined : this.registry.get(next).fluid;
+    if (next !== AIR && !(nf && nf.fluid === f.fluid && !nf.source && nf.level < f.level)) return; // seulement une baisse
+    const above = this.registry.get(this.shownBlock(x, y + 1, z)).fluid;
+    const belowId = this.shownBlock(x, y - 1, z);
+    const below = this.registry.get(belowId).fluid;
+    // Écoulement : sous de l'eau, au-dessus d'un filet qui continue de couler, ou au bord d'un vide.
+    const fed = above?.fluid === f.fluid;
+    const feeds = below?.fluid === f.fluid && !below.source && below.level < FLUID_LEVELS;
+    if (!fed && !feeds && belowId !== AIR) return;
+    if (this.ghosts.size > 4096) this.pruneGhosts();
+    const key = ghostKey(x, y, z);
+    const now = this.ghostClock();
+    const old = this.ghosts.get(key);
+    const oldLevel = old && old.until > now ? (this.registry.get(old.id).fluid?.level ?? 0) : 0;
+    this.ghosts.set(key, { x, y, z, id: this.registry.fluidBlock(f.fluid, Math.max(f.level, oldLevel)), until: now + GHOST_MS });
+  }
+
+  private pruneGhosts(): void {
+    const now = this.ghostClock();
+    for (const [k, g] of this.ghosts) {
+      if (g.until > now) continue;
+      this.ghosts.delete(k);
+      this.markDirtyAround(g.x, g.y, g.z);
+    }
+  }
+
+  /** Bloc tel qu'il est dessiné : un fantôme de filet remplace l'air d'une cellule de rideau qui vient de se vider. */
+  shownBlock(x: number, y: number, z: number): number {
+    return this.ghostOver(x, y, z, this.getBlock(x, y, z));
+  }
+
+  /** Le bloc `id` d'une cellule tel qu'il est dessiné : l'air ou un niveau plus bas du même fluide cède la place au fantôme de niveau plus haut. */
+  ghostOver(x: number, y: number, z: number, id: number): number {
+    if (this.ghosts.size === 0) return id;
+    const g = this.ghostAt(x, y, z);
+    if (!g) return id;
+    if (id === AIR) return g;
+    const f = this.registry.get(id).fluid;
+    const gf = this.registry.get(g).fluid;
+    return f && gf && f.fluid === gf.fluid && !f.source && f.level < gf.level ? g : id;
+  }
+
+  /** Bloc fantôme de la cellule (0 : aucun). */
+  ghostAt(x: number, y: number, z: number): number {
+    if (this.ghosts.size === 0) return 0;
+    if (this.topology) {
+      if (!this.resolve(x, z)) return 0;
+      x = this.scratch.x;
+      z = this.scratch.z;
+    }
+    const g = this.ghosts.get(ghostKey(x, y, z));
+    return g && g.until > this.ghostClock() ? g.id : 0;
+  }
+
+  get ghostCount(): number {
+    return this.ghosts.size;
   }
 
   /** Marque à remailler le chunk de la cellule (coordonnées canoniques) et les chunks voisins si elle est au bord. */
@@ -256,6 +331,7 @@ export class World {
 
   /** Récupère et vide la liste des chunks à remailler. */
   takeDirty(): string[] {
+    if (this.ghosts.size > 0) this.pruneGhosts();
     const keys = [...this.dirty];
     this.dirty.clear();
     return keys;

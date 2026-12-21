@@ -42,12 +42,18 @@ export interface FluidChange {
 const DROP_RADIUS = 8;
 /** Volume (fraction de cellule) qu'une cellule déverse au plus vers le bas à chaque pas : une cellule se remplit en 16 pas (0,8 s). */
 const FALL_RATE = 1 / FLUID_LEVELS;
+/** Débit maximal de chute de l'eau libre (non source) par pas. */
+const FALL_MAX = 4 / FLUID_LEVELS;
 /** Le front d'une chute descend d'un bloc tous les 5 pas (4 blocs par seconde à 20 Hz, comme Minecraft). */
 const FALL_FRONT_TICKS = 5;
 /** Un filet qui n'a pas voulu tomber depuis plus de STREAM_GAP pas est considéré comme arrêté. */
 const STREAM_GAP = 4;
+/** Un bassin reçoit « une chute » pendant FED_TICKS pas après la dernière goutte (1 s). */
+const FED_TICKS = 20;
 /** Conductance horizontale : débit = K × différence de charge ; 0,2 = 1/(4 voisins + soi), sans dépassement ni oscillation. */
 const K = 0.2;
+/** Coefficient de débit d'une zone alimentée par une source : plus fort, la pente est plus douce et l'eau arrive plus fort au bord de la chute. */
+const K_SOURCE = 0.3;
 /** Différence de charge sous laquelle il n'y a plus d'écoulement : l'eau se met au repos (deux seizièmes : écart d'au plus 2 niveaux entre voisins, ce qui borne aussi l'étendue d'une source sur sol plat). */
 const EPS = 2 / FLUID_LEVELS;
 /** Un film plus mince que ça (en fraction de cellule) se dirige vers le trou le plus proche au lieu de caler. */
@@ -106,6 +112,8 @@ export class FluidSim {
   private confinedCache = new Map<number, { fill: boolean; source: boolean; graced: boolean; until: number }>();
   /** Cellules où le joueur vient de poser du fluide → pas où le délai de grâce se termine. */
   private graceUntil = new Map<number, number>();
+  /** Cellules qui viennent de recevoir une chute → pas où elles cessent d'être « alimentées » (un bassin fermé alimenté ne s'évapore pas). */
+  private fedUntil = new Map<number, number>();
   private tickCount = 0;
   /** Chutes en cours : pas où elles peuvent franchir un bloc, et dernier pas où elles ont voulu tomber. */
   private streams = new Map<number, { readyAt: number; last: number }>();
@@ -370,11 +378,18 @@ export class FluidSim {
     let source = false;
     let closed = true;
     let graced = false;
+    let fedByFall = false;
+    let drop = false; // une case de la zone a du vide (ou une cellule non pleine) dessous : l'eau peut y tomber
     for (let i = 0; i < queue.length && closed; i++) {
       const node = queue[i]!;
       if (!graced && this.graceUntil.size > 0 && (this.graceUntil.get(keyOf(node.x, y, node.z)) ?? 0) > this.tickCount) graced = true;
+      if (!fedByFall && this.fedUntil.size > 0 && (this.fedUntil.get(keyOf(node.x, y, node.z)) ?? 0) > this.tickCount) fedByFall = true;
       // Alimentée par du fluide juste au-dessus (chute en cours) : la couche n'a pas encore reçu toute son eau, elle ne s'évapore pas.
       if (!graced && this.read(node.x, y + 1, node.z).kind === "fluid") graced = true;
+      if (!drop) {
+        const under = this.read(node.x, y - 1, node.z);
+        drop = under.kind === "empty" || (under.kind === "fluid" && !under.source && under.v < FULL - 1e-9);
+      }
       const cell = this.read(node.x, y, node.z);
       if (cell.kind === "fluid") {
         if (cell.source) source = true;
@@ -395,9 +410,13 @@ export class FluidSim {
       }
     }
     // Demi-case de tolérance : l'eau venue d'une source s'approche de 1 bloc par case sans l'atteindre (écart d'un millième) ; 2 blocs couvrent bien 18 cases.
-    const fill = closed && (source || queue.length <= volume / COVER_DEPTH + COVER_SLACK);
+    // Une zone alimentée par une source ne se remplit à plat que si c'est un réservoir fermé sans chute ; dès qu'elle mène à un vide (cascade,
+    // fosse) ou qu'elle est ouverte, l'eau suit la pente libre : la même qu'en terrain ouvert.
+    const fill = closed && (source ? !drop : queue.length <= volume / COVER_DEPTH + COVER_SLACK);
     // Les cases explorées forment une même zone : elles partagent le résultat.
     const until = this.tickCount + REGION_TTL;
+    // Un bassin fermé qui reçoit une chute reste alimenté : il ne s'évapore pas tant que l'eau y tombe (en terrain ouvert, il s'évapore comme avant).
+    if (closed && fedByFall) graced = true;
     const entry = { fill, source, graced, until };
     for (const k of seen) this.confinedCache.set(k, entry);
     return entry;
@@ -441,9 +460,13 @@ export class FluidSim {
       return;
     }
     const room = 1 - belowV;
-    const moved = Math.min(here.source ? FALL_RATE : here.v, room, FALL_RATE);
+    // Une source ne verse qu'un filet (1/16 par pas) ; l'eau libre passe jusqu'à 4/16 par pas, plus que ce qu'un canal apporte :
+    // la colonne ne se remplit pas jusqu'à pulser, le débit est celui de l'amont.
+    const moved = Math.min(here.source ? FALL_RATE : here.v, room, here.source ? FALL_RATE : FALL_MAX);
     if (moved <= 0) return;
     this.write(x, y - 1, z, fluid, belowV + moved);
+    if (this.fedUntil.size > 256) for (const [k, t] of this.fedUntil) if (t <= this.tickCount) this.fedUntil.delete(k);
+    this.fedUntil.set(keyOf(x, y - 1, z), this.tickCount + FED_TICKS);
     // Une source n'est jamais décrémentée : ce qui en sort est créé.
     if (!here.source) this.write(x, y, z, fluid, here.v - moved);
     this.active.add(key); // le rideau coule tant qu'il y a de quoi tomber
@@ -509,7 +532,7 @@ export class FluidSim {
         if (side.kind === "empty") dryFront = true;
         const dh = hereHead - this.head(x + dx, y, z + dz, side);
         // Hors zone à remplir à plat, seule une couche d'au moins `COVER_DEPTH` de profondeur avance : l'eau finie ne s'étale pas en fond d'eau infime.
-        if (dh > eps && (conf || here.v > COVER_DEPTH + 1e-9 || here.source)) {
+        if (dh > eps && (conf || zone.source || here.v > COVER_DEPTH + 1e-9 || here.source)) {
           const c = this.world.canon(x + dx, z + dz)!;
           options.push({ tx: c.x, tz: c.z, dh });
         }
@@ -517,13 +540,14 @@ export class FluidSim {
       if (waiting) this.active.add(key);
       if (drops.length === 0 && (options.length === 0 || (!here.source && onSolid && here.v < FILM))) {
         // Film mince : s'il existe un trou à proximité, la cellule s'y dirige (elle ne s'étale pas en couche toujours plus fine).
-        const dir = here.source || !onSolid || here.v >= FILM ? null : this.towardDrop(x, y, z, here.fluid);
+        // Pas pour une zone alimentée par une source : l'eau y suit la pente jusqu'au bord, sans palier de film puis marche vers la chute.
+        const dir = here.source || zone.source || !onSolid || here.v >= FILM ? null : this.towardDrop(x, y, z, here.fluid);
         if (dir) drops.push(dir);
       }
       // Couche trop mince pour exister, qui ne va pas vers un trou : si elle le reste (même alimentée), elle s'évapore. Étaler trop peu
       // d'eau sur trop de surface la fait donc disparaître par le bord : l'eau ne couvre que ce qu'elle peut couvrir à épaisseur minimale.
       // Une case ne compte son immobilité qu'aux pas où elle peut agir (un fluide visqueux avance plus lentement : il s'évapore aussi plus lentement).
-      const acts = this.tickCount % (def.viscosity * (fast ? 1 : 2)) === 0;
+      const acts = this.tickCount % (def.viscosity * (fast || zone.source ? 1 : 2)) === 0;
       if (!confinedOnly && !acts) {
         if (this.thinTicks.has(key)) this.active.add(key);
       } else if (!confinedOnly) {
@@ -547,7 +571,7 @@ export class FluidSim {
       }
       if (options.length === 0 && drops.length === 0) continue;
       // L'étalement va deux fois moins vite que la chute (et la viscosité le ralentit encore).
-      if (this.tickCount % (def.viscosity * (fast ? 1 : 2)) !== 0) {
+      if (this.tickCount % (def.viscosity * (fast || zone.source ? 1 : 2)) !== 0) {
         this.active.add(key);
         continue;
       }
@@ -557,7 +581,7 @@ export class FluidSim {
         for (const o of drops) transfers.push({ from: key, to: keyOf(o.tx, y, o.tz), fx: x, fz: z, tx: o.tx, tz: o.tz, y, flow: per });
         continue;
       }
-      for (const o of options) transfers.push({ from: key, to: keyOf(o.tx, y, o.tz), fx: x, fz: z, tx: o.tx, tz: o.tz, y, flow: K * o.dh, ...(conf || here.source ? {} : { keep: true }) });
+      for (const o of options) transfers.push({ from: key, to: keyOf(o.tx, y, o.tz), fx: x, fz: z, tx: o.tx, tz: o.tz, y, flow: (zone.source ? K_SOURCE : K) * o.dh, ...(conf || zone.source || here.source ? {} : { keep: true }) });
     }
     for (const c of vanish) this.write(c.x, c.y, c.z, c.fluid, 0);
     if (transfers.length === 0) return;
