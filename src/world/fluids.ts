@@ -65,6 +65,8 @@ const MIN_VOLUME = 1 / (2 * FLUID_LEVELS);
 const EVAPORATE_AFTER = 20;
 /** Passes d'étalement par pas dans une cuvette fermée : l'égalisation sur de longues distances est sinon trop lente. */
 const CONFINED_PASSES = 3;
+/** Seuil d'écoulement de l'eau finie qui se propage hors d'une zone à remplir à plat (la zone couverte est bornée par `COVER_DEPTH`). */
+const EPS_SPREAD = 1 / 32;
 const FULL = 1 - 1e-9;
 const HORIZONTAL: readonly (readonly [number, number])[] = [
   [0, -1],
@@ -92,9 +94,9 @@ export class FluidSim {
   private precise = new Map<number, { fluid: string; v: number }>();
   private applying = false;
   /** Cellules trop minces et immobiles : nombre de pas consécutifs. */
-  private thinTicks = new Map<number, number>();
+  private thinTicks = new Map<number, { n: number; v: number }>();
   /** Cache de `confined` (clé de cellule → la couche y est-elle une cuvette fermée) ; vidé dès qu'un bloc change de l'extérieur. */
-  private confinedCache = new Map<number, { fill: boolean; until: number }>();
+  private confinedCache = new Map<number, { fill: boolean; source: boolean; until: number }>();
   private tickCount = 0;
 
   constructor(private world: World) {
@@ -282,12 +284,12 @@ export class FluidSim {
    * Vrai si la zone de la cellule est « à remplir à plat » : fermée (au plus `REGION_MAX` cases) et soit alimentée par une source, soit
    * assez petite pour que l'eau qu'elle contient la couvre à `COVER_DEPTH`. Mémorisé `REGION_TTL` pas pour toute la zone explorée.
    */
-  private confined(x: number, y: number, z: number): boolean {
+  private region(x: number, y: number, z: number): { fill: boolean; source: boolean } {
     const start = this.world.canon(x, z);
-    if (!start) return false;
+    if (!start) return { fill: false, source: false };
     const startKey = keyOf(start.x, y, start.z);
     const cached = this.confinedCache.get(startKey);
-    if (cached && cached.until > this.tickCount) return cached.fill;
+    if (cached && cached.until > this.tickCount) return cached;
     const seen = new Set<number>([startKey]);
     const queue: { x: number; z: number }[] = [start];
     let volume = 0;
@@ -317,8 +319,9 @@ export class FluidSim {
     const fill = closed && (source || queue.length <= volume / COVER_DEPTH + 1e-9);
     // Les cases explorées forment une même zone : elles partagent le résultat.
     const until = this.tickCount + REGION_TTL;
-    for (const k of seen) this.confinedCache.set(k, { fill, until });
-    return fill;
+    const entry = { fill, source, until };
+    for (const k of seen) this.confinedCache.set(k, entry);
+    return entry;
   }
 
   /** Phase verticale : réaction lave/eau, puis chute dans la cellule du dessous. */
@@ -357,6 +360,8 @@ export class FluidSim {
       tz: number;
       y: number;
       flow: number;
+      /** Étalement hors zone à remplir à plat : le donneur ne cède que ce qui dépasse `COVER_DEPTH`. */
+      keep?: boolean;
     }
     const transfers: Transfer[] = [];
     const vanish: { x: number; y: number; z: number; fluid: string }[] = [];
@@ -370,10 +375,12 @@ export class FluidSim {
       // Posé sur du solide, le fluide peut couler par-dessus un bord ; posé sur du fluide (une colonne qui se remplit), il ne
       // s'écarte que vers des cases elles-mêmes soutenues : la couche du dessous se remplit d'abord, sans éclaboussures.
       const onSolid = hereBelow.kind === "blocked";
-      const conf = this.confined(x, y, z);
+      const zone = this.region(x, y, z);
+      const conf = zone.fill;
       if (confinedOnly && !conf) continue;
       const hereHead = this.head(x, y, z, here);
-      const eps = conf ? EPS_CONFINED : EPS;
+      // Sol ouvert alimenté par une source : la pente de 2 niveaux borne l'étendue (sinon la source inonderait tout) ; sinon l'eau finie s'égalise.
+      const eps = conf ? EPS_CONFINED : zone.source ? EPS : EPS_SPREAD;
       const options: { tx: number; tz: number; dh: number }[] = [];
       const drops: { tx: number; tz: number }[] = [];
       let waiting = false;
@@ -392,8 +399,8 @@ export class FluidSim {
           continue;
         }
         const dh = hereHead - this.head(x + dx, y, z + dz, side);
-        // L'eau n'avance que si ce qu'elle apporte forme une couche d'épaisseur minimale : sinon elle reste où elle est (pas de fond d'eau infime partout).
-        if (dh > eps && (conf || (side.kind === "fluid" ? side.v : 0) + K * dh >= MIN_VOLUME)) {
+        // Hors zone à remplir à plat, seule une couche d'au moins `COVER_DEPTH` de profondeur avance : l'eau finie ne s'étale pas en fond d'eau infime.
+        if (dh > eps && (conf || here.v > COVER_DEPTH + 1e-9 || here.source)) {
           const c = this.world.canon(x + dx, z + dz)!;
           options.push({ tx: c.x, tz: c.z, dh });
         }
@@ -407,14 +414,17 @@ export class FluidSim {
       // Couche trop mince pour exister, qui ne va pas vers un trou : si elle le reste (même alimentée), elle s'évapore. Étaler trop peu
       // d'eau sur trop de surface la fait donc disparaître par le bord : l'eau ne couvre que ce qu'elle peut couvrir à épaisseur minimale.
       if (!confinedOnly) {
-        if (!here.source && here.v < MIN_VOLUME && drops.length === 0) {
-          const n = (this.thinTicks.get(key) ?? 0) + 1;
+        // Hors zone à remplir à plat, une couche plus mince que `COVER_DEPTH` qui n'avance pas s'évapore aussi (sauf si elle continue de se remplir).
+        const stuckThin = !conf && !zone.source && !waiting && options.length === 0 && here.v < COVER_DEPTH;
+        if (!here.source && drops.length === 0 && (here.v < MIN_VOLUME || stuckThin)) {
+          const prev = this.thinTicks.get(key);
+          const n = prev && here.v <= prev.v + 1e-9 ? prev.n + 1 : 1;
           if (n >= EVAPORATE_AFTER) {
             this.thinTicks.delete(key);
             vanish.push({ x, y, z, fluid: here.fluid });
             continue;
           }
-          this.thinTicks.set(key, n);
+          this.thinTicks.set(key, { n, v: here.v });
           this.active.add(key);
         } else if (this.thinTicks.size > 0) this.thinTicks.delete(key);
       }
@@ -430,7 +440,7 @@ export class FluidSim {
         for (const o of drops) transfers.push({ from: key, to: keyOf(o.tx, y, o.tz), fx: x, fz: z, tx: o.tx, tz: o.tz, y, flow: per });
         continue;
       }
-      for (const o of options) transfers.push({ from: key, to: keyOf(o.tx, y, o.tz), fx: x, fz: z, tx: o.tx, tz: o.tz, y, flow: K * o.dh });
+      for (const o of options) transfers.push({ from: key, to: keyOf(o.tx, y, o.tz), fx: x, fz: z, tx: o.tx, tz: o.tz, y, flow: K * o.dh, ...(conf || here.source ? {} : { keep: true }) });
     }
     for (const c of vanish) this.write(c.x, c.y, c.z, c.fluid, 0);
     if (transfers.length === 0) return;
@@ -445,12 +455,13 @@ export class FluidSim {
       dirty: boolean;
       out: number;
       inn: number;
+      keep: boolean;
     }
     const states = new Map<number, State>();
     const stateOf = (x: number, y: number, z: number): State => {
       const k = keyOf(x, y, z);
       let st = states.get(k);
-      if (!st) states.set(k, (st = { ...this.read(x, y, z), x, y, z, dirty: false, out: 0, inn: 0 }));
+      if (!st) states.set(k, (st = { ...this.read(x, y, z), x, y, z, dirty: false, out: 0, inn: 0, keep: false }));
       return st;
     };
     const usable: { src: State; dst: State; flow: number }[] = [];
@@ -459,12 +470,17 @@ export class FluidSim {
       const dst = stateOf(t.tx, t.y, t.tz);
       if (src.kind !== "fluid" || !this.accepts(dst, src.fluid)) continue;
       usable.push({ src, dst, flow: t.flow });
+      if (t.keep) src.keep = true;
       src.out += t.flow;
       dst.inn += t.flow;
     }
     const snap = new Map<State, number>();
     for (const st of states.values()) snap.set(st, st.kind === "fluid" ? st.v : 0);
-    const outScale = (s: State): number => (s.source || s.out <= snap.get(s)! ? 1 : snap.get(s)! / s.out);
+    const outScale = (s: State): number => {
+      if (s.source) return 1;
+      const have = s.keep ? Math.max(0, snap.get(s)! - COVER_DEPTH) : snap.get(s)!;
+      return s.out <= have ? 1 : have / s.out;
+    };
     const inScale = (s: State): number => {
       const room = 1 - snap.get(s)!;
       return s.inn <= room ? 1 : room / s.inn;
