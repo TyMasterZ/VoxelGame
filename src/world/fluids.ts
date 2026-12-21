@@ -372,11 +372,16 @@ export class FluidSim {
     let source = false;
     let closed = true;
     let graced = false;
+    let drop = false; // une case de la zone a du vide (ou une cellule non pleine) dessous : l'eau peut y tomber
     for (let i = 0; i < queue.length && closed; i++) {
       const node = queue[i]!;
       if (!graced && this.graceUntil.size > 0 && (this.graceUntil.get(keyOf(node.x, y, node.z)) ?? 0) > this.tickCount) graced = true;
       // Alimentée par du fluide juste au-dessus (chute en cours) : la couche n'a pas encore reçu toute son eau, elle ne s'évapore pas.
       if (!graced && this.read(node.x, y + 1, node.z).kind === "fluid") graced = true;
+      if (!drop) {
+        const under = this.read(node.x, y - 1, node.z);
+        drop = under.kind === "empty" || (under.kind === "fluid" && !under.source && under.v < FULL - 1e-9);
+      }
       const cell = this.read(node.x, y, node.z);
       if (cell.kind === "fluid") {
         if (cell.source) source = true;
@@ -397,7 +402,9 @@ export class FluidSim {
       }
     }
     // Demi-case de tolérance : l'eau venue d'une source s'approche de 1 bloc par case sans l'atteindre (écart d'un millième) ; 2 blocs couvrent bien 18 cases.
-    const fill = closed && (source || queue.length <= volume / COVER_DEPTH + COVER_SLACK);
+    // Une zone alimentée par une source ne se remplit à plat que si c'est un réservoir fermé sans chute ; dès qu'elle mène à un vide (cascade,
+    // fosse) ou qu'elle est ouverte, l'eau suit la pente libre : la même qu'en terrain ouvert.
+    const fill = closed && (source ? !drop : queue.length <= volume / COVER_DEPTH + COVER_SLACK);
     // Les cases explorées forment une même zone : elles partagent le résultat.
     const until = this.tickCount + REGION_TTL;
     const entry = { fill, source, graced, until };
@@ -513,7 +520,7 @@ export class FluidSim {
         if (side.kind === "empty") dryFront = true;
         const dh = hereHead - this.head(x + dx, y, z + dz, side);
         // Hors zone à remplir à plat, seule une couche d'au moins `COVER_DEPTH` de profondeur avance : l'eau finie ne s'étale pas en fond d'eau infime.
-        if (dh > eps && (conf || here.v > COVER_DEPTH + 1e-9 || here.source)) {
+        if (dh > eps && (conf || zone.source || here.v > COVER_DEPTH + 1e-9 || here.source)) {
           const c = this.world.canon(x + dx, z + dz)!;
           options.push({ tx: c.x, tz: c.z, dh });
         }
@@ -561,7 +568,7 @@ export class FluidSim {
         for (const o of drops) transfers.push({ from: key, to: keyOf(o.tx, y, o.tz), fx: x, fz: z, tx: o.tx, tz: o.tz, y, flow: per });
         continue;
       }
-      for (const o of options) transfers.push({ from: key, to: keyOf(o.tx, y, o.tz), fx: x, fz: z, tx: o.tx, tz: o.tz, y, flow: K * o.dh, ...(conf || here.source ? {} : { keep: true }) });
+      for (const o of options) transfers.push({ from: key, to: keyOf(o.tx, y, o.tz), fx: x, fz: z, tx: o.tx, tz: o.tz, y, flow: K * o.dh, ...(conf || zone.source || here.source ? {} : { keep: true }) });
     }
     for (const c of vanish) this.write(c.x, c.y, c.z, c.fluid, 0);
     if (transfers.length === 0) return;

@@ -110,6 +110,18 @@ describe("monde de test", () => {
     expect(registry.get(world.getBlock(c + 11, 21, c)).fluid?.level).toBe(16); // le fond de la fosse
   });
 
+  it("même pente pour un canal qui mène à une fosse et pour celui d'une cascade : la règle ne dépend pas du décor", () => {
+    const { registry, world, c } = make();
+    const sim = new FluidSim(world);
+    world.setBlock(c + 5, 24, c, 0); // vanne du canal vers la fosse
+    world.setBlock(c + 24, 28, c + 7, 0); // vanne de la cascade
+    for (let i = 0; i < 300; i++) sim.step();
+    const level = (x: number, y: number, z: number) => registry.get(world.getBlock(c + x, y, c + z)).fluid?.level ?? 0;
+    // Premières cases en aval de la vanne : (6, 7, 8…) pour le canal, (23, 22…) pour le canal de la cascade.
+    expect(Math.abs(level(6, 24, 0) - level(23, 28, 7))).toBeLessThanOrEqual(1);
+    expect(Math.abs(level(7, 24, 0) - level(22, 28, 7))).toBeLessThanOrEqual(1);
+  });
+
   it("relief : la rivière en escalier (source, vanne, 4 paliers qui descendent d'un bloc, lac)", () => {
     const { registry, world, c } = make();
     expect(registry.get(world.getBlock(c + 33, 24, c + 8)).fluid?.source).toBe(true);
