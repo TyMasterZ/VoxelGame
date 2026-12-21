@@ -52,8 +52,8 @@ const EPS_CONFINED = 1 / 1024;
 const CONFINED_MAX = 400;
 /** Volume minimal d'une couche d'eau (un demi-niveau : en dessous le bloc serait de l'air) : une couche plus mince qui n'avance plus s'évapore. */
 const MIN_VOLUME = 1 / (2 * FLUID_LEVELS);
-/** Nombre de pas pendant lesquels une couche trop mince doit rester immobile (dans une cuvette fermée) avant de s'évaporer : 2 s à 20 Hz. */
-const EVAPORATE_AFTER = 40;
+/** Nombre de pas pendant lesquels une couche trop mince doit rester immobile (dans une cuvette fermée) avant de s'évaporer : 1 s à 20 Hz. */
+const EVAPORATE_AFTER = 20;
 /** Passes d'étalement par pas dans une cuvette fermée : l'égalisation sur de longues distances est sinon trop lente. */
 const CONFINED_PASSES = 3;
 const FULL = 1 - 1e-9;
