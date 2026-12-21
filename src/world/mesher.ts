@@ -69,9 +69,11 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
   const baseZ = chunk.cz * CHUNK_SIZE;
   let faceCount = 0;
 
+  const ghosts = world.ghostCount > 0;
+  /** Bloc tel qu'il est dessiné : une cellule de rideau qui se vide un instant reste un filet (persistance visuelle). */
   const blockAt = (x: number, y: number, z: number): number => {
-    if (x >= 0 && x < CHUNK_SIZE && y >= 0 && y < CHUNK_SIZE && z >= 0 && z < CHUNK_SIZE) return chunk.get(x, y, z);
-    return world.getBlock(baseX + x, baseY + y, baseZ + z);
+    const id = x >= 0 && x < CHUNK_SIZE && y >= 0 && y < CHUNK_SIZE && z >= 0 && z < CHUNK_SIZE ? chunk.get(x, y, z) : world.getBlock(baseX + x, baseY + y, baseZ + z);
+    return ghosts && id === AIR ? world.ghostAt(baseX + x, baseY + y, baseZ + z) || id : id;
   };
 
   /** Fluide présent dans une cellule (coordonnées locales au chunk, voisins compris), d'après le monde. */
@@ -106,28 +108,19 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
   for (let y = 0; y < CHUNK_SIZE; y++) {
     for (let z = 0; z < CHUNK_SIZE; z++) {
       for (let x = 0; x < CHUNK_SIZE; x++) {
-        const id = chunk.get(x, y, z);
+        const id = blockAt(x, y, z);
         const fl = fluidAt(x, y, z);
         if (!fl && id === AIR) continue;
         const def = registry.get(id);
         if (fl) {
           const fdef = registry.fluidDef(fl.fluid)!;
           const aboveSame = fluidAt(x, y + 1, z)?.fluid === fl.fluid;
-          // Cellule en train de se remplir sous du fluide : l'eau est accrochée au plafond de la cellule et s'allonge vers le bas,
-          // jusqu'à la remplir ; ensuite seulement la cellule du dessous commence.
           const belowSame = fluidAt(x, y - 1, z)?.fluid === fl.fluid;
-          const shown = fl.level;
-          // Sur un sol plein, l'eau s'accumule depuis le sol (colonne pleine sous le fluide du dessus) : elle ne pend pas.
-          const belowDef = registry.get(blockAt(x, y - 1, z));
-          const floored = !belowSame && (!belowDef.transparent || belowDef.barrier);
-          const hanging = aboveSame && !belowSame && !floored && shown < FLUID_LEVELS && !fl.source;
-          const hangBottom = 1 - shown / FLUID_LEVELS;
+          // Une cellule sous du même fluide est une colonne pleine (rideau) : plus de cellule suspendue, un trou et une cascade se dessinent pareil.
           for (const face of FACES) {
             const [dx, dy, dz] = face.dir;
             const nd = registry.get(blockAt(x + dx, y + dy, z + dz));
-            // Le dessous d'une cellule suspendue est la surface visible de l'eau, même avec de la pierre dessous (l'eau est plus haut que le sol).
             const sameSide = fluidAt(x + dx, y + dy, z + dz)?.fluid === fl.fluid;
-            const hangFace = hanging && dy === -1 && !sameSide;
             // Une cellule sous du fluide dont la voisine est moins remplie (et sans fluide au-dessus d'elle) a une paroi à l'air libre
             // au-dessus de la surface voisine : cette bande est dessinée, sinon la cellule paraît vide.
             let exposed = false;
@@ -137,8 +130,8 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
             }
             // Sous un plafond solide, la surface de l'eau reste visible quand elle n'atteint pas ce plafond : sinon la cellule paraît vide.
             const openTop = dy === 1 && !sameSide && face.corners.some(([cx, , cz]) => cornerHeight(x + cx, y, z + cz, fl.fluid) < 1 - 1e-3);
-            if (!hangFace && !exposed && !openTop && (sameSide || !nd.transparent || nd.barrier)) continue;
-            if (exposed && !hanging && face.corners.every(([cx, cy, cz]) => cy === 1 || cornerHeight(x + cx, y, z + cz, fl.fluid) >= 1 - 1e-3)) continue;
+            if (!exposed && !openTop && (sameSide || !nd.transparent || nd.barrier)) continue;
+            if (exposed && face.corners.every(([cx, cy, cz]) => cy === 1 || cornerHeight(x + cx, y, z + cz, fl.fluid) >= 1 - 1e-3)) continue;
             const base = fPositions.length / 3;
             const shade = face.shade;
             const r = srgbToLinear((fdef.color >> 16) & 255) * shade;
@@ -148,13 +141,10 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
               const corner = (y * 17 + z + cz) * 17 + x + cx;
               if (exposed) {
                 // Bande de paroi : du niveau de la surface voisine (coin partagé) jusqu'au plafond de la case.
-                const low = Math.max(hanging ? hangBottom : 0, cornerHeight(x + cx, y, z + cz, fl.fluid));
+                const low = cornerHeight(x + cx, y, z + cz, fl.fluid);
                 fPositions.push(x + cx, y + (cy ? 1 : Math.min(1, low)), z + cz);
                 // Le bas de la bande suit le coin de la surface voisine (même clé) : sans cela il resterait fixe pendant que la surface bouge, d'où des interstices.
-                fTops.push(cy || hanging ? -1 : corner);
-              } else if (hanging) {
-                fPositions.push(x + cx, y + (cy ? 1 : hangBottom), z + cz);
-                fTops.push(cy ? -1 : HANG_KEY + corner); // seule la face du bas, qui descend, est animée
+                fTops.push(cy ? -1 : corner);
               } else {
                 fPositions.push(x + cx, y + (cy ? (aboveSame ? 1 : cornerHeight(x + cx, y, z + cz, fl.fluid)) : 0), z + cz);
                 if (cy) {

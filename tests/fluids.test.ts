@@ -438,17 +438,46 @@ describe("remplissage d'une colonne", () => {
   });
 });
 
-describe("cellule suspendue", () => {
-  it("une cellule qui se remplit sous du fluide est accrochée à son plafond et descend", () => {
-    const t = make();
-    t.put("base:water", 2, 3, 2); // plein, au-dessus
-    t.put("base:water", 2, 2, 2, 4); // dessous : 4/16, rien en dessous d'elle
+describe("rideau : rendu", () => {
+  const ys = (t: ReturnType<typeof make>) => {
     const f = meshChunk(t.world, t.world.getChunk(0, 0, 0)).fluid!;
-    const cell = [] as number[];
-    for (let i = 0; i < f.positions.length; i += 3) if (f.positions[i + 1]! >= 2 && f.positions[i + 1]! <= 3 && f.positions[i]! >= 2 && f.positions[i]! <= 3) cell.push(f.positions[i + 1]!);
-    expect(Math.max(...cell)).toBeCloseTo(3); // collée au plafond de la cellule (y = 2 à 3)
-    expect(Math.min(...f.positions.filter((_, i) => i % 3 === 1 && f.positions[i - 1]! >= 2 && f.positions[i - 1]! <= 3 && f.positions[i + 1]! >= 2 && f.positions[i + 1]! <= 3 && true))).toBeLessThan(3);
-    expect(f.tops.some((k) => k >= HANG_KEY)).toBe(true); // le dessous est animé
+    const out: number[] = [];
+    for (let i = 0; i < f.positions.length; i += 3) if (f.positions[i]! >= 2 && f.positions[i]! <= 3 && f.positions[i + 2]! >= 2 && f.positions[i + 2]! <= 3) out.push(f.positions[i + 1]!);
+    return out;
+  };
+
+  it("une cellule partielle sous du fluide est une colonne pleine, sans cellule suspendue", () => {
+    const t = make();
+    t.put("base:water", 2, 3, 2);
+    t.put("base:water", 2, 2, 2, 1); // un filet de 1/16 sous de l'eau, rien en dessous
+    const f = meshChunk(t.world, t.world.getChunk(0, 0, 0)).fluid!;
+    const cell = ys(t);
+    expect(Math.min(...cell)).toBeCloseTo(2); // jusqu'au bas de sa case, sans interstice
+    expect(f.tops.some((k) => k >= HANG_KEY && k < FOLLOW_KEY)).toBe(false);
+  });
+
+  it("une cellule de rideau qui se vide un instant reste dessinée, puis disparaît au bout de 0,5 s", () => {
+    const t = make();
+    let now = 1000;
+    t.world.ghostClock = () => now;
+    t.put("base:water", 2, 3, 2);
+    t.put("base:water", 2, 2, 2, 1);
+    t.world.setBlock(2, 2, 2, 0); // le filet se vide sous l'eau qui l'alimente
+    expect(t.world.ghostCount).toBe(1);
+    expect(Math.min(...ys(t))).toBeCloseTo(2); // toujours dessiné : pas de vide dans la chute
+    now += 400;
+    expect(Math.min(...ys(t))).toBeCloseTo(2);
+    now += 200;
+    expect(t.world.takeDirty().length).toBeGreaterThan(0); // l'expiration demande un remaillage
+    expect(Math.min(...ys(t))).toBeGreaterThanOrEqual(3 - 1e-6); // plus que la cellule du dessus
+    expect(t.world.ghostCount).toBe(0);
+  });
+
+  it("pas de fantôme sans fluide au-dessus (la queue d'un rideau coupé se retire sans traîner)", () => {
+    const t = make();
+    t.put("base:water", 2, 2, 2, 1);
+    t.world.setBlock(2, 2, 2, 0);
+    expect(t.world.ghostCount).toBe(0);
   });
 });
 
