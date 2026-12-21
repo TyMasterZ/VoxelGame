@@ -55,6 +55,8 @@ const FILM = 1 / 8;
 const EPS_CONFINED = 1 / 1024;
 /** Profondeur qu'une quantité d'eau finie recouvre : un bloc d'eau couvre 9 cases (un neuvième de bloc, soit 1,8 niveau, affiché 2). */
 const COVER_DEPTH = 1 / 9;
+/** Tolérance sur le nombre de cases qu'une quantité d'eau couvre (en cases). */
+const COVER_SLACK = 0.5;
 /** Taille maximale d'une zone explorée (au-delà : sol ouvert) ; borne le coût de l'exploration. */
 const REGION_MAX = 4096;
 /** Durée de validité d'une zone mémorisée, en pas. */
@@ -381,7 +383,8 @@ export class FluidSim {
         queue.push(c);
       }
     }
-    const fill = closed && (source || queue.length <= volume / COVER_DEPTH + 1e-9);
+    // Demi-case de tolérance : l'eau venue d'une source s'approche de 1 bloc par case sans l'atteindre (écart d'un millième) ; 2 blocs couvrent bien 18 cases.
+    const fill = closed && (source || queue.length <= volume / COVER_DEPTH + COVER_SLACK);
     // Les cases explorées forment une même zone : elles partagent le résultat.
     const until = this.tickCount + REGION_TTL;
     const entry = { fill, source, graced, until };

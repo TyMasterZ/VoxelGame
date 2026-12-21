@@ -235,4 +235,19 @@ describe("surface couverte par une quantité d'eau finie", () => {
       expect(t.sim.totalVolume(0, 2, 0, height, 0, 2)).toBeCloseTo(FLUID_LEVELS, 3);
     }
   }, 30000);
+
+  it("2 blocs d'eau venus d'une source (presque 1 bloc par case) couvrent bien 18 cases une fois la source coupée", () => {
+    const t = make();
+    for (let x = -3; x <= 6; x++) for (let z = -3; z <= 3; z++) t.world.setBlock(x, 0, z, t.stone); // bloc de pierre, creusé ensuite
+    for (let x = 0; x <= 1; x++) t.world.setBlock(x, 0, 0, 0);
+    for (let x = 3; x <= 5; x++) for (let z = -2; z <= 2; z++) t.world.setBlock(x, 0, z, 0);
+    t.world.setBlock(-1, 0, 0, t.registry.fluidBlock("base:water", "source"));
+    t.sim.activateAround(-1, 0, 0);
+    t.run(400);
+    t.world.setBlock(-1, 0, 0, t.stone); // source coupée : 2 blocs, à un millième près
+    t.run(400);
+    t.world.setBlock(2, 0, 0, 0); // la cloison est cassée : 18 cases
+    t.run(1000);
+    expect(t.sim.totalVolume(0, 6, 0, 1, -3, 3)).toBeGreaterThan(2 * FLUID_LEVELS * 0.99);
+  }, 30000);
 });
