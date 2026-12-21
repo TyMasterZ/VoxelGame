@@ -1,4 +1,4 @@
-import { AIR, type BlockRegistry } from "./blocks";
+import { AIR, FLUID_LEVELS, type BlockRegistry } from "./blocks";
 import { blockIndex, CHUNK_SIZE, Chunk, chunkKey, WORLD_MAX_Y, WORLD_MIN_Y } from "./chunk";
 import { EditLog } from "./editLog";
 import { UP_Y, type UpIndex } from "./frames";
@@ -162,7 +162,11 @@ export class World {
     const f = this.registry.get(previous).fluid;
     if (!f || f.source) return;
     const above = this.registry.get(this.shownBlock(x, y + 1, z)).fluid;
-    if (above?.fluid !== f.fluid) return;
+    const below = this.registry.get(this.shownBlock(x, y - 1, z)).fluid;
+    // Sous de l'eau, ou au-dessus d'un filet qui continue de couler : le haut d'une chute clignote aussi sans ce maintien.
+    const fed = above?.fluid === f.fluid;
+    const feeds = below?.fluid === f.fluid && !below.source && below.level < FLUID_LEVELS;
+    if (!fed && !feeds) return;
     if (this.ghosts.size > 4096) this.pruneGhosts();
     this.ghosts.set(ghostKey(x, y, z), { x, y, z, id: this.registry.fluidBlock(f.fluid, 1), until: this.ghostClock() + GHOST_MS });
   }

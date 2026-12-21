@@ -40,6 +40,8 @@ const FACES: Face[] = [
 
 /** Les clés de sommets du dessous d'une cellule suspendue sont décalées de cette valeur (au-delà de toute clé de dessus). */
 export const HANG_KEY = 8192;
+/** Hauteur minimale (en fraction de case) du haut d'une chute d'eau : stable malgré les variations de niveau. */
+const CURTAIN_TOP = 0.5;
 /** Un sommet « suiveur » partage l'animation du coin dont la clé est (valeur - FOLLOW_KEY), mais garde sa hauteur fixe : il glisse avec lui au lieu de sauter. */
 export const FOLLOW_KEY = 1 << 20;
 
@@ -97,8 +99,10 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
       if (here?.fluid === fluid) {
         // Une cellule sous du même fluide est une colonne : elle va jusqu'au plafond de sa case, quel que soit son niveau.
         const fed = fluidAt(cx, y + 1, cz)?.fluid === fluid;
-        const passing = fed;
-        sum += passing || here.level === FLUID_LEVELS ? 1 : here.level / FLUID_LEVELS;
+        // Le haut d'une chute (rien au-dessus, un filet partiel dessous) garde une hauteur stable : son niveau varie d'un pas à l'autre.
+        const below = fluidAt(cx, y - 1, cz);
+        const top = !fed && !here.source && below?.fluid === fluid && !below.source && below.level < FLUID_LEVELS;
+        sum += fed || here.level === FLUID_LEVELS ? 1 : Math.max(here.level / FLUID_LEVELS, top ? CURTAIN_TOP : 0);
         n++;
       }
     }
