@@ -63,6 +63,8 @@ const REGION_TTL = 20;
 const MIN_VOLUME = 1 / (2 * FLUID_LEVELS);
 /** Nombre de pas d'immobilité avant qu'une case du front s'évapore : l'évaporation recule d'une case au rythme dont l'eau avance. */
 const EVAPORATE_AFTER = 2;
+/** Délai de grâce après la pose d'un bloc de fluide : la nappe qui le contient ne s'évapore pas pendant 5 s (20 Hz), le temps d'en poser d'autres. */
+const GRACE_TICKS = 100;
 /** Passes d'étalement par pas dans une cuvette fermée : l'égalisation sur de longues distances est sinon trop lente. */
 const CONFINED_PASSES = 3;
 const FULL = 1 - 1e-9;
@@ -94,7 +96,9 @@ export class FluidSim {
   /** Cellules trop minces et immobiles : nombre de pas consécutifs. */
   private thinTicks = new Map<number, { n: number; v: number }>();
   /** Cache de `confined` (clé de cellule → la couche y est-elle une cuvette fermée) ; vidé dès qu'un bloc change de l'extérieur. */
-  private confinedCache = new Map<number, { fill: boolean; source: boolean; until: number }>();
+  private confinedCache = new Map<number, { fill: boolean; source: boolean; graced: boolean; until: number }>();
+  /** Cellules où le joueur vient de poser du fluide → pas où le délai de grâce se termine. */
+  private graceUntil = new Map<number, number>();
   private tickCount = 0;
 
   constructor(private world: World) {
@@ -103,6 +107,11 @@ export class FluidSim {
       this.confinedCache.clear();
       const key = keyOf(x, y, z);
       const old = this.volumeOf(key, previous);
+      const placed = this.world.registry.get(next).fluid;
+      if (placed && !placed.source) {
+        if (this.graceUntil.size > 256) for (const [k, t] of this.graceUntil) if (t <= this.tickCount) this.graceUntil.delete(k);
+        this.graceUntil.set(key, this.tickCount + GRACE_TICKS);
+      }
       this.precise.delete(key); // modifié de l'extérieur (joueur, mod) : le bloc fait foi
       this.activateAround(x, y, z);
       if (old) this.merge(x, y, z, next, old);
@@ -336,9 +345,9 @@ export class FluidSim {
    * Vrai si la zone de la cellule est « à remplir à plat » : fermée (au plus `REGION_MAX` cases) et soit alimentée par une source, soit
    * assez petite pour que l'eau qu'elle contient la couvre à `COVER_DEPTH`. Mémorisé `REGION_TTL` pas pour toute la zone explorée.
    */
-  private region(x: number, y: number, z: number): { fill: boolean; source: boolean } {
+  private region(x: number, y: number, z: number): { fill: boolean; source: boolean; graced: boolean } {
     const start = this.world.canon(x, z);
-    if (!start) return { fill: false, source: false };
+    if (!start) return { fill: false, source: false, graced: false };
     const startKey = keyOf(start.x, y, start.z);
     const cached = this.confinedCache.get(startKey);
     if (cached && cached.until > this.tickCount) return cached;
@@ -347,8 +356,10 @@ export class FluidSim {
     let volume = 0;
     let source = false;
     let closed = true;
+    let graced = false;
     for (let i = 0; i < queue.length && closed; i++) {
       const node = queue[i]!;
+      if (!graced && this.graceUntil.size > 0 && (this.graceUntil.get(keyOf(node.x, y, node.z)) ?? 0) > this.tickCount) graced = true;
       const cell = this.read(node.x, y, node.z);
       if (cell.kind === "fluid") {
         if (cell.source) source = true;
@@ -371,7 +382,7 @@ export class FluidSim {
     const fill = closed && (source || queue.length <= volume / COVER_DEPTH + 1e-9);
     // Les cases explorées forment une même zone : elles partagent le résultat.
     const until = this.tickCount + REGION_TTL;
-    const entry = { fill, source, until };
+    const entry = { fill, source, graced, until };
     for (const k of seen) this.confinedCache.set(k, entry);
     return entry;
   }
@@ -477,7 +488,10 @@ export class FluidSim {
         // Hors zone à remplir à plat, une couche plus mince que `COVER_DEPTH` qui n'avance pas s'évapore aussi (sauf si elle continue de se remplir).
         // Front de l'eau finie : une case au bord de la zone couverte, qui ne peut plus avancer, s'évapore ; la suivante devient le front.
         const stuckThin = !conf && !zone.source && !waiting && options.length === 0 && (dryFront ? here.v <= COVER_DEPTH + 1e-9 : here.v < COVER_DEPTH - 1e-6);
-        if (!here.source && drops.length === 0 && (here.v < MIN_VOLUME || stuckThin)) {
+        if (!here.source && drops.length === 0 && (here.v < MIN_VOLUME || stuckThin) && zone.graced) {
+          this.thinTicks.delete(key);
+          this.active.add(key); // délai de grâce : l'évaporation reprendra à son terme
+        } else if (!here.source && drops.length === 0 && (here.v < MIN_VOLUME || stuckThin)) {
           const prev = this.thinTicks.get(key);
           const n = prev && here.v <= prev.v + 1e-9 ? prev.n + 1 : 1;
           if (n >= EVAPORATE_AFTER) {

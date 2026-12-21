@@ -204,4 +204,23 @@ describe("surface couverte par une quantité d'eau finie", () => {
     }
     for (const [x, z] of cells) expect(t.sim.volumeAt(x, 0, z)).toBeGreaterThan(FLUID_LEVELS - 0.01);
   }, 30000);
+
+  it("délai de grâce : le deuxième bloc posé 3 s après le premier remplit les 18 cases au lieu de s'évaporer", () => {
+    const t = make();
+    t.room(0, 5, 0, 2); // 18 cases : 1 bloc n'en couvre que 9, 2 blocs en couvrent 18
+    t.world.setBlock(0, 0, 0, t.water(FLUID_LEVELS));
+    for (let i = 0; i < 60; i++) t.sim.step(); // 3 s
+    expect(t.sim.totalVolume(0, 5, 0, 1, 0, 2)).toBeGreaterThan(FLUID_LEVELS - 1e-6); // rien ne s'est évaporé
+    t.world.setBlock(5, 0, 2, t.water(FLUID_LEVELS));
+    t.run(400);
+    expect(t.sim.totalVolume(0, 5, 0, 1, 0, 2)).toBeCloseTo(2 * FLUID_LEVELS, 3);
+  }, 30000);
+
+  it("sans second bloc, l'eau qui ne couvre pas la zone s'évapore une fois le délai de grâce écoulé", () => {
+    const t = make();
+    t.room(0, 5, 0, 2);
+    t.world.setBlock(0, 0, 0, t.water(FLUID_LEVELS));
+    t.run(400); // 20 s : au-delà du délai de grâce (5 s)
+    expect(t.sim.totalVolume(0, 5, 0, 1, 0, 2)).toBeLessThan(0.5);
+  }, 30000);
 });
