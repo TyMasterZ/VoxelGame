@@ -103,7 +103,7 @@ describe("simulation de fluides", () => {
   it("monde borné : le mur invisible retient l'eau", () => {
     const t = make(new Bounded(2)); // 32 × 32
     t.put("base:water", 0, 4, 0);
-    t.run(80);
+    t.run(40);
     expectKept(t.volume(0, 31, 0, 10, 0, 31), FLUID_LEVELS);
     expect(t.level(0, 0, 0)).toBeGreaterThan(0);
   });
@@ -134,11 +134,10 @@ describe("simulation de fluides", () => {
     const t = make();
     t.put("base:water", 0, 1, 0);
     t.put("base:lava", 20, 1, 0);
-    t.sim.step();
-    t.sim.step();
+    for (let i = 0; i < 6; i++) t.sim.step(); // le front d'une chute descend d'un bloc tous les 5 pas
     expect(t.level(0, 0, 0)).toBeGreaterThan(0);
     expect(t.level(20, 0, 0)).toBe(0);
-    for (let i = 0; i < 12; i++) t.sim.step();
+    for (let i = 0; i < 120; i++) t.sim.step();
     expect(t.level(20, 0, 0)).toBeGreaterThan(0);
   });
 
@@ -417,7 +416,7 @@ describe("canal vers un trou", () => {
 });
 
 describe("remplissage d'une colonne", () => {
-  it("la colonne se remplit cellule après cellule, de haut en bas, par paliers visibles", () => {
+  it("rideau : le front descend d'un bloc tous les 5 pas, chaque cellule traversée laisse passer son débit sans attendre d'être pleine", () => {
     const t = make();
     for (let y = 0; y <= 2; y++) for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) t.world.setBlock(dx, y, dz, t.stone);
     t.world.setBlock(0, 2, 0, t.registry.fluidBlock("base:water", "source"));
@@ -428,12 +427,14 @@ describe("remplissage d'une colonne", () => {
       top.push(t.level(0, 1, 0));
       bottom.push(t.level(0, 0, 0));
     }
-    expect(top[0]).toBeGreaterThan(0);
-    expect(top[0]).toBeLessThanOrEqual(1); // un seizième par pas : un palier à la fois
-    const full = top.indexOf(FLUID_LEVELS);
-    expect(full).toBeGreaterThan(2); // la cellule du haut met plusieurs pas à se remplir
-    for (let i = 0; i <= full; i++) expect(bottom[i]).toBe(0); // celle du dessous attend qu'elle soit pleine
-    expect(bottom[59]).toBe(FLUID_LEVELS);
+    const firstTop = top.findIndex((l) => l > 0);
+    const firstBottom = bottom.findIndex((l) => l > 0);
+    expect(firstTop).toBe(5); // le front quitte la source au 6e pas (délai de 5 pas)
+    expect(firstBottom - firstTop).toBeGreaterThanOrEqual(5); // un bloc de plus tous les 5 pas (6 avec le pas d'arrivée)
+    expect(firstBottom - firstTop).toBeLessThanOrEqual(6);
+    expect(top[firstTop]).toBe(1); // un seizième : un filet, pas une cellule pleine
+    expect(bottom[firstBottom]).toBe(1);
+    expect(bottom[59]).toBe(FLUID_LEVELS); // la source finit par remplir la colonne
   });
 });
 

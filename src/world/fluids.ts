@@ -42,6 +42,10 @@ export interface FluidChange {
 const DROP_RADIUS = 8;
 /** Volume (fraction de cellule) qu'une cellule déverse au plus vers le bas à chaque pas : une cellule se remplit en 16 pas (0,8 s). */
 const FALL_RATE = 1 / FLUID_LEVELS;
+/** Le front d'une chute descend d'un bloc tous les 5 pas (4 blocs par seconde à 20 Hz, comme Minecraft). */
+const FALL_FRONT_TICKS = 5;
+/** Un filet qui n'a pas voulu tomber depuis plus de STREAM_GAP pas est considéré comme arrêté. */
+const STREAM_GAP = 4;
 /** Conductance horizontale : débit = K × différence de charge ; 0,2 = 1/(4 voisins + soi), sans dépassement ni oscillation. */
 const K = 0.2;
 /** Différence de charge sous laquelle il n'y a plus d'écoulement : l'eau se met au repos (deux seizièmes : écart d'au plus 2 niveaux entre voisins, ce qui borne aussi l'étendue d'une source sur sol plat). */
@@ -103,6 +107,8 @@ export class FluidSim {
   /** Cellules où le joueur vient de poser du fluide → pas où le délai de grâce se termine. */
   private graceUntil = new Map<number, number>();
   private tickCount = 0;
+  /** Chutes en cours : pas où elles peuvent franchir un bloc, et dernier pas où elles ont voulu tomber. */
+  private streams = new Map<number, { readyAt: number; last: number }>();
 
   /**
    * `seaLevel` : hauteur (y) de la surface de la mer et des lacs. L'eau d'une case juste au-dessus (y = niveau + 1) qui repose sur de l'eau pleine
@@ -397,6 +403,22 @@ export class FluidSim {
     return entry;
   }
 
+  /**
+   * Une chute qui démarre (rien ne coulait de cette cellule depuis STREAM_GAP pas) attend FALL_FRONT_TICKS pas (× viscosité) avant de
+   * franchir le bloc suivant ; un filet déjà établi continue sans délai, même si l'eau du dessous s'étale aussitôt.
+   */
+  private streamReady(key: number, viscosity: number): boolean {
+    const now = this.tickCount;
+    let s = this.streams.get(key);
+    if (!s || now - s.last > STREAM_GAP * viscosity) {
+      if (this.streams.size > 512) for (const [k, v] of this.streams) if (now - v.last > STREAM_GAP * 8) this.streams.delete(k);
+      s = { readyAt: now + FALL_FRONT_TICKS * viscosity, last: now };
+      this.streams.set(key, s);
+    }
+    s.last = now;
+    return now >= s.readyAt;
+  }
+
   /** Phase verticale : réaction lave/eau, puis chute dans la cellule du dessous. */
   private fall(x: number, y: number, z: number, key: number): void {
     const here = this.read(x, y, z);
@@ -410,16 +432,21 @@ export class FluidSim {
     if (this.react(x, y, z, here, def.hot)) return;
     const below = this.read(x, y - 1, z);
     if (!this.accepts(below, fluid)) return;
-    // Une chute remplit la cellule du dessous à vitesse limitée, et une cellule alimentée par le haut attend d'être pleine
-    // avant de laisser passer : la colonne se remplit cellule après cellule, de haut en bas.
-    const fed = this.read(x, y + 1, z).kind === "fluid";
-    if (fed && !here.source && here.v < FULL) return;
+    // Rideau : une cellule traversée par la chute laisse passer son débit sans attendre d'être pleine (1/16 par pas).
+    // Seul le front, la cellule dont le dessous est vide, avance d'un bloc tous les FALL_FRONT_TICKS pas, comme une
+    // cascade de Minecraft ; il attend son tour en gardant ce qu'il reçoit (le stock se vide avec le débit).
     const belowV = below.kind === "fluid" ? below.v : 0;
-    const moved = Math.min(here.source ? FALL_RATE : here.v, 1 - belowV, FALL_RATE);
+    if (belowV === 0 && !this.streamReady(key, def.viscosity)) {
+      this.active.add(key);
+      return;
+    }
+    const room = 1 - belowV;
+    const moved = Math.min(here.source ? FALL_RATE : here.v, room, FALL_RATE);
     if (moved <= 0) return;
     this.write(x, y - 1, z, fluid, belowV + moved);
     // Une source n'est jamais décrémentée : ce qui en sort est créé.
     if (!here.source) this.write(x, y, z, fluid, here.v - moved);
+    this.active.add(key); // le rideau coule tant qu'il y a de quoi tomber
   }
 
   /** Phase horizontale : débits simultanés vers les 4 voisins (instantané), bornés puis appliqués dans un ordre fixe. */
