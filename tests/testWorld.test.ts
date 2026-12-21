@@ -86,6 +86,30 @@ describe("monde de test", () => {
     expect(wet).toBe(20);
   });
 
+  it("relief : canal et fosse (vanne, canal d'une case, fosse de 3 × 3 × 4) et fosses vides", () => {
+    const { world, c } = make();
+    expect(nameAt(world, c, 5, 24, 0)).toBe("base:grass"); // la vanne
+    for (let dx = 6; dx <= 9; dx++) {
+      expect(nameAt(world, c, dx, 24, 0)).toBe("base:air");
+      expect(nameAt(world, c, dx, 23, 0)).toBe("base:grass");
+      expect(nameAt(world, c, dx, 24, 1)).toBe("base:grass"); // berge
+    }
+    for (let y = 21; y <= 24; y++) expect(nameAt(world, c, 11, y, 0)).toBe("base:air"); // la fosse
+    expect(nameAt(world, c, 11, 20, 0)).toBe("base:grass");
+    expect(nameAt(world, c, 7, 21, -8)).toBe("base:air"); // fosse vide
+    expect(nameAt(world, c, 13, 17, -8)).toBe("base:air"); // puits de 8 blocs
+    expect(nameAt(world, c, 13, 16, -8)).toBe("base:grass");
+  });
+
+  it("canal et fosse : la vanne cassée, l'eau du bassin coule dans le canal et remplit la fosse", () => {
+    const { registry, world, c } = make();
+    const sim = new FluidSim(world);
+    world.setBlock(c + 5, 24, c, 0);
+    for (let i = 0; i < 700; i++) sim.step();
+    expect(registry.get(world.getBlock(c + 8, 24, c)).fluid).toBeDefined(); // le canal
+    expect(registry.get(world.getBlock(c + 11, 21, c)).fluid?.level).toBe(16); // le fond de la fosse
+  });
+
   it("relief : la rivière en escalier (source, vanne, 4 paliers qui descendent d'un bloc, lac)", () => {
     const { registry, world, c } = make();
     expect(registry.get(world.getBlock(c + 33, 24, c + 8)).fluid?.source).toBe(true);

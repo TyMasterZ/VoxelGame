@@ -37,6 +37,9 @@ export interface TestColumn {
  * - Rivière en escalier (dx 33..46, dz 6..10) : source en (33, 24, 8), vanne en (34, 24, 8), canal d'une case de large dont le fond descend
  *   d'un bloc tous les 3 blocs (4 paliers), qui débouche dans un lac de 3 × 5 cases de 4 blocs de profondeur.
  * - Escalier (dx -15..-9, dz 2..8) : marches montantes d'un bloc de haut, pour y verser de l'eau à la main.
+ * - Canal et fosse (dx 5..12, dz -1..1) : à l'est du bassin, vanne en (5, 24, 0), canal d'une case (dx 6..9) creusé d'un bloc, qui tombe dans une
+ *   fosse de 3 × 3 cases et 4 blocs de profondeur (dx 10..12) : l'écoulement d'une source au sol vers un trou.
+ * - Fosses vides (dz -9..-7) : une de 3 × 3 × 4 (dx 6..8) et un puits de 3 × 3 × 8 (dx 12..14), pour verser de l'eau à la main ou avec une source posée.
  */
 export function testFeatureColumn(dx: number, dz: number): TestColumn | null {
   if (dx >= 22 && dx <= 30 && dz >= 3 && dz <= 11) {
@@ -49,6 +52,10 @@ export function testFeatureColumn(dx: number, dz: number): TestColumn | null {
   if (dx >= 44 && dx <= 46 && dz >= 6 && dz <= 10) return { top: TEST_GROUND - 4 };
   if (dz === 8 && dx >= 35 && dx <= 43) return { top: TEST_GROUND - 1 - Math.floor((dx - 35) / 3) };
   if (dx >= -15 && dx <= -9 && dz >= 2 && dz <= 8) return { top: TEST_GROUND + (dx + 15) };
+  if (dx >= 6 && dx <= 9 && dz === 0) return { top: TEST_GROUND - 1 };
+  if (dx >= 10 && dx <= 12 && dz >= -1 && dz <= 1) return { top: TEST_GROUND - 4 };
+  if (dx >= 6 && dx <= 8 && dz >= -9 && dz <= -7) return { top: TEST_GROUND - 4 };
+  if (dx >= 12 && dx <= 14 && dz >= -9 && dz <= -7) return { top: TEST_GROUND - 8 };
   return null;
 }
 
