@@ -65,8 +65,6 @@ const MIN_VOLUME = 1 / (2 * FLUID_LEVELS);
 const EVAPORATE_AFTER = 20;
 /** Passes d'étalement par pas dans une cuvette fermée : l'égalisation sur de longues distances est sinon trop lente. */
 const CONFINED_PASSES = 3;
-/** Seuil d'écoulement de l'eau finie qui se propage hors d'une zone à remplir à plat (la zone couverte est bornée par `COVER_DEPTH`). */
-const EPS_SPREAD = 1 / 32;
 const FULL = 1 - 1e-9;
 const HORIZONTAL: readonly (readonly [number, number])[] = [
   [0, -1],
@@ -377,13 +375,16 @@ export class FluidSim {
       const onSolid = hereBelow.kind === "blocked";
       const zone = this.region(x, y, z);
       const conf = zone.fill;
-      if (confinedOnly && !conf) continue;
+      // Eau finie (sans source) : elle avance aussi vite qu'en zone remplie à plat, jusqu'à ce que la zone ne puisse plus la couvrir.
+      const fast = conf || !zone.source;
+      if (confinedOnly && !fast) continue;
       const hereHead = this.head(x, y, z, here);
       // Sol ouvert alimenté par une source : la pente de 2 niveaux borne l'étendue (sinon la source inonderait tout) ; sinon l'eau finie s'égalise.
-      const eps = conf ? EPS_CONFINED : zone.source ? EPS : EPS_SPREAD;
+      const eps = fast ? EPS_CONFINED : EPS;
       const options: { tx: number; tz: number; dh: number }[] = [];
       const drops: { tx: number; tz: number }[] = [];
       let waiting = false;
+      let dryFront = false;
       for (const [dx, dz] of HORIZONTAL) {
         const side = this.read(x + dx, y, z + dz);
         if (!this.accepts(side, here.fluid)) continue;
@@ -398,6 +399,7 @@ export class FluidSim {
           drops.push({ tx: c.x, tz: c.z });
           continue;
         }
+        if (side.kind === "empty") dryFront = true;
         const dh = hereHead - this.head(x + dx, y, z + dz, side);
         // Hors zone à remplir à plat, seule une couche d'au moins `COVER_DEPTH` de profondeur avance : l'eau finie ne s'étale pas en fond d'eau infime.
         if (dh > eps && (conf || here.v > COVER_DEPTH + 1e-9 || here.source)) {
@@ -415,7 +417,8 @@ export class FluidSim {
       // d'eau sur trop de surface la fait donc disparaître par le bord : l'eau ne couvre que ce qu'elle peut couvrir à épaisseur minimale.
       if (!confinedOnly) {
         // Hors zone à remplir à plat, une couche plus mince que `COVER_DEPTH` qui n'avance pas s'évapore aussi (sauf si elle continue de se remplir).
-        const stuckThin = !conf && !zone.source && !waiting && options.length === 0 && here.v < COVER_DEPTH;
+        // Front de l'eau finie : une case au bord de la zone couverte, qui ne peut plus avancer, s'évapore ; la suivante devient le front.
+        const stuckThin = !conf && !zone.source && !waiting && options.length === 0 && dryFront && here.v <= COVER_DEPTH + 1e-9;
         if (!here.source && drops.length === 0 && (here.v < MIN_VOLUME || stuckThin)) {
           const prev = this.thinTicks.get(key);
           const n = prev && here.v <= prev.v + 1e-9 ? prev.n + 1 : 1;
@@ -430,7 +433,7 @@ export class FluidSim {
       }
       if (options.length === 0 && drops.length === 0) continue;
       // L'étalement va deux fois moins vite que la chute (et la viscosité le ralentit encore).
-      if (this.tickCount % (def.viscosity * (conf ? 1 : 2)) !== 0) {
+      if (this.tickCount % (def.viscosity * (fast ? 1 : 2)) !== 0) {
         this.active.add(key);
         continue;
       }

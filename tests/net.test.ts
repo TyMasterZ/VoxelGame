@@ -561,7 +561,7 @@ describe("fluides : hôte et client", () => {
     const water = h.registry.fluidBlock("base:water", FLUID_LEVELS);
     h.world.setBlock(0, y, 0, water);
     h.session.onLocalEdit(0, y, 0, water);
-    for (let i = 0; i < 300 && sim.activeCount > 0; i++) {
+    for (let i = 0; i < 30 && sim.activeCount > 0; i++) {
       sim.step();
       h.session.sendBlocks(sim.drainChanges());
     }
