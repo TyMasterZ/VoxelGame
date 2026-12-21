@@ -75,7 +75,7 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
   /** Bloc tel qu'il est dessiné : une cellule de rideau qui se vide un instant reste un filet (persistance visuelle). */
   const blockAt = (x: number, y: number, z: number): number => {
     const id = x >= 0 && x < CHUNK_SIZE && y >= 0 && y < CHUNK_SIZE && z >= 0 && z < CHUNK_SIZE ? chunk.get(x, y, z) : world.getBlock(baseX + x, baseY + y, baseZ + z);
-    return ghosts && id === AIR ? world.ghostAt(baseX + x, baseY + y, baseZ + z) || id : id;
+    return ghosts ? world.ghostOver(baseX + x, baseY + y, baseZ + z, id) : id;
   };
 
   /** Fluide présent dans une cellule (coordonnées locales au chunk, voisins compris), d'après le monde. */

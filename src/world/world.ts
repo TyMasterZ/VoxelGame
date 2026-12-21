@@ -141,8 +141,8 @@ export class World {
     const previous = chunk.get(lx, ly, lz);
     if (previous === id || this.registry.get(previous).unbreakable) return false;
     chunk.set(lx, ly, lz, id);
-    if (this.ghosts.size > 0) this.ghosts.delete(ghostKey(x, y, z));
-    if (id === AIR) this.haunt(x, y, z, previous);
+    if (this.ghosts.size > 0 && id !== AIR && !this.registry.get(id).fluid) this.ghosts.delete(ghostKey(x, y, z));
+    this.haunt(x, y, z, previous, id);
 
     const key = chunkKey(cx, cy, cz);
     let log = this.edits.get(key);
@@ -157,18 +157,28 @@ export class World {
     return true;
   }
 
-  /** Une cellule de fluide qui se vide sous du même fluide (rideau qui coule) reste dessinée en filet un court instant. */
-  private haunt(x: number, y: number, z: number, previous: number): void {
+  /**
+   * Persistance visuelle d'un écoulement : une cellule de chute dont le niveau baisse ou qui se vide garde son niveau le plus haut
+   * récent pendant GHOST_MS (le calcul oscille d'un pas à l'autre, le dessin ne doit pas le suivre).
+   */
+  private haunt(x: number, y: number, z: number, previous: number, next: number): void {
     const f = this.registry.get(previous).fluid;
     if (!f || f.source) return;
+    const nf = next === AIR ? undefined : this.registry.get(next).fluid;
+    if (next !== AIR && !(nf && nf.fluid === f.fluid && !nf.source && nf.level < f.level)) return; // seulement une baisse
     const above = this.registry.get(this.shownBlock(x, y + 1, z)).fluid;
-    const below = this.registry.get(this.shownBlock(x, y - 1, z)).fluid;
-    // Sous de l'eau, ou au-dessus d'un filet qui continue de couler : le haut d'une chute clignote aussi sans ce maintien.
+    const belowId = this.shownBlock(x, y - 1, z);
+    const below = this.registry.get(belowId).fluid;
+    // Écoulement : sous de l'eau, au-dessus d'un filet qui continue de couler, ou au bord d'un vide.
     const fed = above?.fluid === f.fluid;
     const feeds = below?.fluid === f.fluid && !below.source && below.level < FLUID_LEVELS;
-    if (!fed && !feeds) return;
+    if (!fed && !feeds && belowId !== AIR) return;
     if (this.ghosts.size > 4096) this.pruneGhosts();
-    this.ghosts.set(ghostKey(x, y, z), { x, y, z, id: this.registry.fluidBlock(f.fluid, 1), until: this.ghostClock() + GHOST_MS });
+    const key = ghostKey(x, y, z);
+    const now = this.ghostClock();
+    const old = this.ghosts.get(key);
+    const oldLevel = old && old.until > now ? (this.registry.get(old.id).fluid?.level ?? 0) : 0;
+    this.ghosts.set(key, { x, y, z, id: this.registry.fluidBlock(f.fluid, Math.max(f.level, oldLevel)), until: now + GHOST_MS });
   }
 
   private pruneGhosts(): void {
@@ -182,9 +192,18 @@ export class World {
 
   /** Bloc tel qu'il est dessiné : un fantôme de filet remplace l'air d'une cellule de rideau qui vient de se vider. */
   shownBlock(x: number, y: number, z: number): number {
-    const id = this.getBlock(x, y, z);
-    if (id !== AIR || this.ghosts.size === 0) return id;
-    return this.ghostAt(x, y, z) || id;
+    return this.ghostOver(x, y, z, this.getBlock(x, y, z));
+  }
+
+  /** Le bloc `id` d'une cellule tel qu'il est dessiné : l'air ou un niveau plus bas du même fluide cède la place au fantôme de niveau plus haut. */
+  ghostOver(x: number, y: number, z: number, id: number): number {
+    if (this.ghosts.size === 0) return id;
+    const g = this.ghostAt(x, y, z);
+    if (!g) return id;
+    if (id === AIR) return g;
+    const f = this.registry.get(id).fluid;
+    const gf = this.registry.get(g).fluid;
+    return f && gf && f.fluid === gf.fluid && !f.source && f.level < gf.level ? g : id;
   }
 
   /** Bloc fantôme de la cellule (0 : aucun). */

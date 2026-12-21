@@ -42,6 +42,8 @@ export interface FluidChange {
 const DROP_RADIUS = 8;
 /** Volume (fraction de cellule) qu'une cellule déverse au plus vers le bas à chaque pas : une cellule se remplit en 16 pas (0,8 s). */
 const FALL_RATE = 1 / FLUID_LEVELS;
+/** Débit maximal de chute de l'eau libre (non source) par pas. */
+const FALL_MAX = 4 / FLUID_LEVELS;
 /** Le front d'une chute descend d'un bloc tous les 5 pas (4 blocs par seconde à 20 Hz, comme Minecraft). */
 const FALL_FRONT_TICKS = 5;
 /** Un filet qui n'a pas voulu tomber depuis plus de STREAM_GAP pas est considéré comme arrêté. */
@@ -441,7 +443,9 @@ export class FluidSim {
       return;
     }
     const room = 1 - belowV;
-    const moved = Math.min(here.source ? FALL_RATE : here.v, room, FALL_RATE);
+    // Une source ne verse qu'un filet (1/16 par pas) ; l'eau libre passe jusqu'à 4/16 par pas, plus que ce qu'un canal apporte :
+    // la colonne ne se remplit pas jusqu'à pulser, le débit est celui de l'amont.
+    const moved = Math.min(here.source ? FALL_RATE : here.v, room, here.source ? FALL_RATE : FALL_MAX);
     if (moved <= 0) return;
     this.write(x, y - 1, z, fluid, belowV + moved);
     // Une source n'est jamais décrémentée : ce qui en sort est créé.
