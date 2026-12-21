@@ -141,16 +141,27 @@ export class World {
     this.editedSinceSave.add(key);
     this.revision++;
 
-    this.dirty.add(key);
+    this.markDirtyAround(x, y, z);
+    this.onChange?.(x, y, z, previous, id);
+    for (const fn of this.changeListeners) fn(x, y, z, previous, id);
+    return true;
+  }
+
+  /** Marque à remailler le chunk de la cellule (coordonnées canoniques) et les chunks voisins si elle est au bord. */
+  markDirtyAround(x: number, y: number, z: number): void {
+    const cx = floorDiv(x, CHUNK_SIZE);
+    const cy = floorDiv(y, CHUNK_SIZE);
+    const cz = floorDiv(z, CHUNK_SIZE);
+    const lx = mod(x, CHUNK_SIZE);
+    const ly = mod(y, CHUNK_SIZE);
+    const lz = mod(z, CHUNK_SIZE);
+    this.dirty.add(chunkKey(cx, cy, cz));
     if (lx === 0) this.markLateral(x - 1, cy, z);
     if (lx === CHUNK_SIZE - 1) this.markLateral(x + 1, cy, z);
     if (ly === 0) this.dirty.add(chunkKey(cx, cy - 1, cz));
     if (ly === CHUNK_SIZE - 1) this.dirty.add(chunkKey(cx, cy + 1, cz));
     if (lz === 0) this.markLateral(x, cy, z - 1);
     if (lz === CHUNK_SIZE - 1) this.markLateral(x, cy, z + 1);
-    this.onChange?.(x, y, z, previous, id);
-    for (const fn of this.changeListeners) fn(x, y, z, previous, id);
-    return true;
   }
 
   /** Marque le chunk contenant la cellule voisine (au-delà d'un bord de plaque, celui de la plaque voisine). */

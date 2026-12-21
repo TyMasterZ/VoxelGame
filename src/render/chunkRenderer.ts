@@ -1,7 +1,8 @@
 import * as THREE from "three";
 import { CHUNK_SIZE, chunkKey } from "../world/chunk";
 import { IDENTITY, type Placement } from "../world/topology";
-import { HANG_KEY, meshChunk, type FluidMemory } from "../world/mesher";
+import { FluidDisplay } from "../world/fluidDisplay";
+import { HANG_KEY, meshChunk } from "../world/mesher";
 import type { World } from "../world/world";
 
 export interface ChunkRendererOptions {
@@ -38,8 +39,6 @@ interface Entry {
   fluid?: THREE.Mesh;
   /** Hauteur de chaque coin de surface au dernier maillage (clé du mesher → y local), pour animer le changement. */
   tops?: Map<number, FluidTop>;
-  /** Cellules de fluide affichées pleines et alimentées (voir meshChunk). */
-  latched?: Map<number, FluidMemory>;
   /** Placement actuel dans le repère du joueur (tore : change quand le joueur s'approche d'un bord). */
   place: Placement;
 }
@@ -58,8 +57,8 @@ export class ChunkRenderer {
   private material: THREE.MeshLambertMaterial;
   private fluidMaterial: THREE.MeshLambertMaterial;
   private remesh = new Set<string>();
-  /** Chunks dont une cellule fantôme (fluide qui vient de se vider) expire à cet instant : à remailler alors. */
-  private ghostDue = new Map<string, number>();
+  /** Niveaux de fluide montrés au joueur (stables, séquencés) : le mailleur les lit à la place des niveaux réels. */
+  private display: FluidDisplay;
   private fluidUniforms = { uTime: { value: 0 } };
 
   constructor(
@@ -67,6 +66,7 @@ export class ChunkRenderer {
     private world: World,
     private options: ChunkRendererOptions = { viewDistance: 7, meshBudget: 2 },
   ) {
+    this.display = new FluidDisplay(world);
     this.material = new THREE.MeshLambertMaterial({ vertexColors: true, map: options.atlas ?? null });
     this.fluidMaterial = new THREE.MeshLambertMaterial({ vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide });
     // Les sommets de surface glissent de leur ancienne hauteur à la nouvelle (~0,12 s) et ondulent très légèrement.
@@ -113,14 +113,8 @@ export class ChunkRenderer {
     // Sphère de chunks autour du joueur, limitée aux couches du monde (le sous-sol profond n'est chargé qu'à proximité).
     const distance = (dx: number, dy: number, dz: number) => Math.hypot(dx, dy, dz);
 
+    this.display.update();
     for (const key of this.world.takeDirty()) this.remesh.add(key);
-    const clock = performance.now() / 1000;
-    for (const [key, due] of this.ghostDue) {
-      if (clock >= due) {
-        this.remesh.add(key);
-        this.ghostDue.delete(key);
-      }
-    }
 
     const minCy = Math.max(pcy - vd - 1, Math.floor(this.world.yMin / CHUNK_SIZE));
     const maxCy = Math.min(pcy + vd + 1, Math.ceil(this.world.yMax / CHUNK_SIZE) - 1);
@@ -162,7 +156,6 @@ export class ChunkRenderer {
         this.dispose(key, e);
         this.world.unloadChunk(e.cx, e.cy, e.cz);
         this.remesh.delete(key);
-        this.ghostDue.delete(key);
       }
     }
 
@@ -195,9 +188,7 @@ export class ChunkRenderer {
 
   private build({ cx, cy, cz, key, place }: Wanted): void {
     const old = this.entries.get(key);
-    const data = meshChunk(this.world, this.world.getChunk(cx, cy, cz), undefined, old?.latched, performance.now() / 1000);
-    if (data.ghostUntil) this.ghostDue.set(key, data.ghostUntil);
-    else this.ghostDue.delete(key);
+    const data = meshChunk(this.world, this.world.getChunk(cx, cy, cz), undefined, this.display);
     const previous = old?.tops;
     if (old) this.dispose(key, old);
     let fluid: THREE.Mesh | undefined;
@@ -246,7 +237,7 @@ export class ChunkRenderer {
       this.scene.add(fluid);
     }
     if (data.faceCount === 0) {
-      this.entries.set(key, { cx, cy, cz, mesh: null, ...(fluid ? { fluid } : {}), ...(tops ? { tops } : {}), ...(data.latched && data.latched.size > 0 ? { latched: data.latched } : {}), place });
+      this.entries.set(key, { cx, cy, cz, mesh: null, ...(fluid ? { fluid } : {}), ...(tops ? { tops } : {}), place });
       return;
     }
 
@@ -262,7 +253,7 @@ export class ChunkRenderer {
     mesh.matrixAutoUpdate = false;
     this.place(mesh, cx, cy, cz, place);
     this.scene.add(mesh);
-    this.entries.set(key, { cx, cy, cz, mesh, ...(fluid ? { fluid } : {}), ...(tops ? { tops } : {}), ...(data.latched && data.latched.size > 0 ? { latched: data.latched } : {}), place });
+    this.entries.set(key, { cx, cy, cz, mesh, ...(fluid ? { fluid } : {}), ...(tops ? { tops } : {}), place });
   }
 
   private dispose(key: string, e: Entry): void {

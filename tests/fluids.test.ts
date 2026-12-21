@@ -441,22 +441,6 @@ describe("cellule suspendue", () => {
   });
 });
 
-describe("cellule pleine alimentée : pas de clignotement", () => {
-  it("une cellule pleine sous du fluide reste dessinée pleine quand son niveau oscille à 15", () => {
-    const t = make();
-    t.put("base:water", 2, 1, 2); // au-dessus, plein
-    t.put("base:water", 2, 0, 2); // plein, sur le sol de pierre
-    const full = meshChunk(t.world, t.world.getChunk(0, 0, 0));
-    expect(full.latched?.get((0 * 16 + 2) * 16 + 2)?.level).toBe(FLUID_LEVELS);
-    t.put("base:water", 2, 0, 2, 15); // le niveau réel oscille
-    const next = meshChunk(t.world, t.world.getChunk(0, 0, 0), undefined, full.latched);
-    const again = meshChunk(t.world, t.world.getChunk(0, 0, 0), undefined, next.latched);
-    expect(Array.from(again.fluid!.positions)).toEqual(Array.from(full.fluid!.positions)); // même affichage qu'à 16
-    const fresh = meshChunk(t.world, t.world.getChunk(0, 0, 0)); // sans mémoire : la cellule serait suspendue
-    expect(Array.from(fresh.fluid!.positions)).not.toEqual(Array.from(full.fluid!.positions));
-  });
-});
-
 describe("remplissage couche par couche", () => {
   it("le dessus ne s'écarte de la colonne qu'au-dessus d'une case du bas déjà pleine", () => {
     const t = make();
@@ -511,45 +495,5 @@ describe("stabilité de l'affichage", () => {
     const f = meshChunk(t.world, t.world.getChunk(0, 0, 0)).fluid!;
     const ys = Array.from(f.positions).filter((_, i) => i % 3 === 1 && f.positions[i - 1]! >= 2 && f.positions[i - 1]! <= 3 && f.positions[i + 1]! >= 2 && f.positions[i + 1]! <= 3);
     expect(ys.some((y) => Math.abs(y - 0.75) < 1e-6)).toBe(true); // dessous de l'eau suspendue, à 1 - 4/16
-  });
-
-  it("un niveau réel qui oscille de 1 ou 2 seizièmes ne change pas l'affichage", () => {
-    const t = make();
-    t.put("base:water", 2, 0, 2, 8);
-    const first = meshChunk(t.world, t.world.getChunk(0, 0, 0));
-    let latch = first.latched;
-    const positions = Array.from(first.fluid!.positions);
-    for (const level of [9, 7, 10, 8, 6, 9]) {
-      t.put("base:water", 2, 0, 2, level);
-      const m = meshChunk(t.world, t.world.getChunk(0, 0, 0), undefined, latch);
-      latch = m.latched;
-      expect(Array.from(m.fluid!.positions)).toEqual(positions);
-    }
-    t.put("base:water", 2, 0, 2, 3); // un vrai changement s'affiche
-    const real = meshChunk(t.world, t.world.getChunk(0, 0, 0), undefined, latch);
-    expect(Array.from(real.fluid!.positions)).not.toEqual(positions);
-  });
-});
-
-describe("rémanence des cellules qui se vident", () => {
-  it("une cellule vidée un instant reste affichée, puis disparaît si elle ne revient pas", () => {
-    const t = make();
-    t.put("base:water", 2, 0, 2, 3);
-    const first = meshChunk(t.world, t.world.getChunk(0, 0, 0), undefined, undefined, 10);
-    const positions = Array.from(first.fluid!.positions);
-    t.world.setBlock(2, 0, 2, 0); // la cellule se vide
-    const soon = meshChunk(t.world, t.world.getChunk(0, 0, 0), undefined, first.latched, 10.1);
-    expect(Array.from(soon.fluid!.positions)).toEqual(positions); // toujours affichée, identique
-    expect(soon.ghostUntil).toBeCloseTo(10.4);
-    t.put("base:water", 2, 0, 2, 4); // elle se remplit à nouveau (différence de 1 : pas de changement d'affichage)
-    const back = meshChunk(t.world, t.world.getChunk(0, 0, 0), undefined, soon.latched, 10.2);
-    expect(Array.from(back.fluid!.positions)).toEqual(positions);
-    expect(back.ghostUntil).toBeUndefined();
-    const kept = meshChunk(t.world, t.world.getChunk(0, 0, 0), undefined, back.latched, 10.95); // vue pleine juste avant de se vider
-    t.world.setBlock(2, 0, 2, 0);
-    const gone = meshChunk(t.world, t.world.getChunk(0, 0, 0), undefined, kept.latched, 11);
-    const later = meshChunk(t.world, t.world.getChunk(0, 0, 0), undefined, gone.latched, 11.6); // après la rémanence : plus rien
-    expect(gone.fluid).toBeDefined();
-    expect(later.fluid).toBeUndefined();
   });
 });
