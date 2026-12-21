@@ -205,11 +205,11 @@ describe("surface couverte par une quantité d'eau finie", () => {
     for (const [x, z] of cells) expect(t.sim.volumeAt(x, 0, z)).toBeGreaterThan(FLUID_LEVELS - 0.01);
   }, 30000);
 
-  it("délai de grâce : le deuxième bloc posé 3 s après le premier remplit les 18 cases au lieu de s'évaporer", () => {
+  it("délai de grâce : chaque bloc posé relance 0,5 s ; 2 blocs posés à 0,4 s d'écart remplissent les 18 cases", () => {
     const t = make();
     t.room(0, 5, 0, 2); // 18 cases : 1 bloc n'en couvre que 9, 2 blocs en couvrent 18
     t.world.setBlock(0, 0, 0, t.water(FLUID_LEVELS));
-    for (let i = 0; i < 60; i++) t.sim.step(); // 3 s
+    for (let i = 0; i < 8; i++) t.sim.step(); // 0,4 s
     expect(t.sim.totalVolume(0, 5, 0, 1, 0, 2)).toBeGreaterThan(FLUID_LEVELS - 1e-6); // rien ne s'est évaporé
     t.world.setBlock(5, 0, 2, t.water(FLUID_LEVELS));
     t.run(400);
@@ -220,7 +220,19 @@ describe("surface couverte par une quantité d'eau finie", () => {
     const t = make();
     t.room(0, 5, 0, 2);
     t.world.setBlock(0, 0, 0, t.water(FLUID_LEVELS));
-    t.run(400); // 20 s : au-delà du délai de grâce (5 s)
+    t.run(400); // 20 s : au-delà du délai de grâce (0,5 s)
     expect(t.sim.totalVolume(0, 5, 0, 1, 0, 2)).toBeLessThan(0.5);
+  }, 30000);
+
+  it("un bloc d'eau qui tombe dans une cuvette de 9 cases la remplit sans s'évaporer, quelle que soit la hauteur de chute", () => {
+    for (const height of [1, 2, 4]) {
+      const t = make();
+      for (let y = 0; y <= height; y++) for (let x = -1; x <= 3; x++) for (let z = -1; z <= 3; z++) {
+        if (!(x >= 0 && x <= 2 && z >= 0 && z <= 2)) t.world.setBlock(x, y, z, t.stone);
+      }
+      t.world.setBlock(1, height, 1, t.water(FLUID_LEVELS));
+      t.run(600);
+      expect(t.sim.totalVolume(0, 2, 0, height, 0, 2)).toBeCloseTo(FLUID_LEVELS, 3);
+    }
   }, 30000);
 });

@@ -63,8 +63,8 @@ const REGION_TTL = 20;
 const MIN_VOLUME = 1 / (2 * FLUID_LEVELS);
 /** Nombre de pas d'immobilité avant qu'une case du front s'évapore : l'évaporation recule d'une case au rythme dont l'eau avance. */
 const EVAPORATE_AFTER = 2;
-/** Délai de grâce après la pose d'un bloc de fluide : la nappe qui le contient ne s'évapore pas pendant 5 s (20 Hz), le temps d'en poser d'autres. */
-const GRACE_TICKS = 100;
+/** Délai de grâce après chaque pose d'un bloc de fluide : la nappe qui le contient ne s'évapore pas pendant 0,5 s (20 Hz) ; chaque nouvelle pose relance le délai. */
+const GRACE_TICKS = 10;
 /** Passes d'étalement par pas dans une cuvette fermée : l'égalisation sur de longues distances est sinon trop lente. */
 const CONFINED_PASSES = 3;
 const FULL = 1 - 1e-9;
@@ -360,6 +360,8 @@ export class FluidSim {
     for (let i = 0; i < queue.length && closed; i++) {
       const node = queue[i]!;
       if (!graced && this.graceUntil.size > 0 && (this.graceUntil.get(keyOf(node.x, y, node.z)) ?? 0) > this.tickCount) graced = true;
+      // Alimentée par du fluide juste au-dessus (chute en cours) : la couche n'a pas encore reçu toute son eau, elle ne s'évapore pas.
+      if (!graced && this.read(node.x, y + 1, node.z).kind === "fluid") graced = true;
       const cell = this.read(node.x, y, node.z);
       if (cell.kind === "fluid") {
         if (cell.source) source = true;
