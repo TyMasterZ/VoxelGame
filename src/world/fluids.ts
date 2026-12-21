@@ -12,11 +12,12 @@ const decode = (key: number): [number, number, number] => {
   return [(key % B) - BIAS, Math.floor(rest / B) + WORLD_MIN_Y, (rest % B) - BIAS];
 };
 
-/** Cellule vue par la simulation : vide, fluide (nom + quantité) ou obstacle. */
+/** Cellule vue par la simulation : vide, fluide (nom + volume, 1 = cellule pleine) ou obstacle. */
 interface Cell {
   kind: "empty" | "fluid" | "blocked";
   fluid: string;
-  amount: number;
+  /** Volume en fraction de la cellule (0..1). */
+  v: number;
   /** Source naturelle : inépuisable, jamais écrasée. */
   source: boolean;
 }
@@ -38,8 +39,15 @@ export interface FluidChange {
 
 /** Distance maximale (en cases) à laquelle une cellule bloquée cherche un trou. */
 const DROP_RADIUS = 8;
-/** Quantité (sur 16) qu'une cellule déverse au plus vers le bas à chaque pas : un huitième toutes les 2 pas (0,1 s), une cellule se remplit en 16 pas (0,8 s). */
-const FALL_RATE = 1;
+/** Volume (fraction de cellule) qu'une cellule déverse au plus vers le bas à chaque pas : une cellule se remplit en 16 pas (0,8 s). */
+const FALL_RATE = 1 / FLUID_LEVELS;
+/** Conductance horizontale : débit = K × différence de charge ; 0,2 = 1/(4 voisins + soi), sans dépassement ni oscillation. */
+const K = 0.2;
+/** Différence de charge sous laquelle il n'y a plus d'écoulement : l'eau se met au repos (deux seizièmes : écart d'au plus 2 niveaux entre voisins, ce qui borne aussi l'étendue d'une source sur sol plat). */
+const EPS = 2 / FLUID_LEVELS;
+/** Un film plus mince que ça (en fraction de cellule) se dirige vers le trou le plus proche au lieu de caler. */
+const FILM = 1 / 8;
+const FULL = 1 - 1e-9;
 const HORIZONTAL: readonly (readonly [number, number])[] = [
   [0, -1],
   [1, 0],
@@ -48,10 +56,12 @@ const HORIZONTAL: readonly (readonly [number, number])[] = [
 ];
 
 /**
- * Simulation de fluides à volume conservé (automate cellulaire déterministe, pas fixe) :
- * chaque cellule contient 0..8 unités d'un seul fluide ; elle tombe d'abord dans la cellule du dessous, puis
- * s'égalise avec ses voisins horizontaux (écart ≥ 2). Seule la réaction lave/eau détruit du volume.
- * Le monde reste la source de vérité : on lit et écrit via getBlock/setBlock (murs, tore et journal inclus).
+ * Simulation de fluides à volume conservé (déterministe, pas fixe) selon un modèle hydraulique simplifié : chaque cellule contient
+ * un volume fractionnaire d'un seul fluide ; la charge est « altitude + volume » (une cellule pleine sous du fluide prend la charge
+ * de la colonne au-dessus : vases communicants) ; le débit entre deux cellules voisines est proportionnel à la différence de charge ;
+ * tous les transferts d'un pas sont calculés sur un instantané, bornés par le volume disponible et la place restante, puis appliqués
+ * ensemble. Le monde ne garde que 16 niveaux par bloc (réseau, sauvegarde) : le volume précis reste ici, le bloc en est l'arrondi.
+ * Seule la réaction lave/eau détruit du volume. Le monde reste la source de vérité (murs, tore et journal inclus).
  */
 export class FluidSim {
   private active = new Set<number>();
@@ -60,12 +70,16 @@ export class FluidSim {
   /** Chunks modifiés dont les fluides ont déjà été réveillés (et qui sont encore proches). */
   private awake = new Set<string>();
   private changes = new Map<number, number>();
+  /** Volume précis des cellules dont le volume n'est pas exactement niveau/16 (y compris les films trop minces pour un bloc). */
+  private precise = new Map<number, { fluid: string; v: number }>();
   private applying = false;
   private tickCount = 0;
 
   constructor(private world: World) {
     world.addChangeListener((x, y, z) => {
-      if (!this.applying) this.activateAround(x, y, z);
+      if (this.applying) return;
+      this.precise.delete(keyOf(x, y, z)); // modifié de l'extérieur (joueur, mod) : le bloc fait foi
+      this.activateAround(x, y, z);
     });
   }
 
@@ -102,6 +116,22 @@ export class FluidSim {
   /** Cellules dormantes (loin des joueurs). */
   get dormantCount(): number {
     return this.dormant.size;
+  }
+
+  /** Volume précis d'une cellule, en niveaux (0..16, fractionnaire). */
+  volumeAt(x: number, y: number, z: number): number {
+    const cell = this.read(x, y, z);
+    return cell.kind === "fluid" ? cell.v * FLUID_LEVELS : 0;
+  }
+
+  /** Volume total d'un fluide (ou de tous) dans une boîte, en niveaux ; les sources ne comptent pas. */
+  totalVolume(x0: number, x1: number, y0: number, y1: number, z0: number, z1: number, fluid = ""): number {
+    let total = 0;
+    for (let y = y0; y <= y1; y++) for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) {
+      const cell = this.read(x, y, z);
+      if (cell.kind === "fluid" && !cell.source && (fluid === "" || cell.fluid === fluid)) total += cell.v * FLUID_LEVELS;
+    }
+    return total;
   }
 
   private isNear(x: number, y: number, z: number, viewers: readonly Viewer[]): boolean {
@@ -174,28 +204,54 @@ export class FluidSim {
 
   private read(x: number, y: number, z: number): Cell {
     const world = this.world;
-    if (!world.contains(y)) return { kind: "blocked", fluid: "", amount: 0, source: false };
+    if (!world.contains(y)) return { kind: "blocked", fluid: "", v: 0, source: false };
     const c = world.canon(x, z);
-    if (!c) return { kind: "blocked", fluid: "", amount: 0, source: false };
+    if (!c) return { kind: "blocked", fluid: "", v: 0, source: false };
     const id = world.getBlock(c.x, y, c.z);
-    if (id === 0) return { kind: "empty", fluid: "", amount: 0, source: false };
+    const precise = this.precise.get(keyOf(c.x, y, c.z));
+    if (id === 0) return precise && precise.v > 0 ? { kind: "fluid", fluid: precise.fluid, v: precise.v, source: false } : { kind: "empty", fluid: "", v: 0, source: false };
     const fluid = world.registry.get(id).fluid;
-    if (fluid) return { kind: "fluid", fluid: fluid.fluid, amount: fluid.level, source: fluid.source === true };
-    return { kind: "blocked", fluid: "", amount: 0, source: false };
+    if (fluid) {
+      if (fluid.source === true) return { kind: "fluid", fluid: fluid.fluid, v: 1, source: true };
+      const v = precise && precise.fluid === fluid.fluid ? precise.v : fluid.level / FLUID_LEVELS;
+      return { kind: "fluid", fluid: fluid.fluid, v, source: false };
+    }
+    return { kind: "blocked", fluid: "", v: 0, source: false };
   }
 
-  private write(x: number, y: number, z: number, fluid: string, amount: number): void {
+  /** Écrit le volume d'une cellule : le bloc en est l'arrondi à 16 niveaux, le volume précis est gardé à part. */
+  private write(x: number, y: number, z: number, fluid: string, v: number): void {
     const c = this.world.canon(x, z)!;
-    const id = amount <= 0 ? 0 : this.world.registry.fluidBlock(fluid, amount);
-    if (this.world.setBlock(c.x, y, c.z, id)) {
-      this.changes.set(keyOf(c.x, y, c.z), id);
-      this.activateAround(c.x, y, c.z);
+    const key = keyOf(c.x, y, c.z);
+    if (v <= 0) {
+      this.precise.delete(key);
+      v = 0;
+    } else {
+      v = Math.min(1, v);
+      const level = Math.round(v * FLUID_LEVELS);
+      if (Math.abs(v - level / FLUID_LEVELS) < 1e-12 && level > 0) this.precise.delete(key);
+      else this.precise.set(key, { fluid, v });
     }
+    const level = Math.round(v * FLUID_LEVELS);
+    const id = level <= 0 ? 0 : this.world.registry.fluidBlock(fluid, level);
+    if (this.world.getBlock(c.x, y, c.z) !== id && this.world.setBlock(c.x, y, c.z, id)) this.changes.set(key, id);
+    this.activateAround(c.x, y, c.z);
   }
 
   /** Vrai si la cellule peut recevoir ce fluide (vide, ou même fluide pas encore plein ; jamais une source). */
   private accepts(cell: Cell, fluid: string): boolean {
-    return cell.kind === "empty" || (cell.kind === "fluid" && cell.fluid === fluid && !cell.source && cell.amount < FLUID_LEVELS);
+    return cell.kind === "empty" || (cell.kind === "fluid" && cell.fluid === fluid && !cell.source && cell.v < FULL);
+  }
+
+  /** Charge hydraulique : altitude + volume ; une cellule pleine sous du même fluide prend la charge de la colonne au-dessus. */
+  private head(x: number, y: number, z: number, cell: Cell, depth = 0): number {
+    if (cell.kind !== "fluid") return y;
+    if (cell.source) return y + 1;
+    if (cell.v >= FULL && depth < 64) {
+      const above = this.read(x, y + 1, z);
+      if (above.kind === "fluid" && above.fluid === cell.fluid) return this.head(x, y + 1, z, above, depth + 1);
+    }
+    return y + cell.v;
   }
 
   /** Phase verticale : réaction lave/eau, puis chute dans la cellule du dessous. */
@@ -214,14 +270,16 @@ export class FluidSim {
     // Une chute remplit la cellule du dessous à vitesse limitée, et une cellule alimentée par le haut attend d'être pleine
     // avant de laisser passer : la colonne se remplit cellule après cellule, de haut en bas.
     const fed = this.read(x, y + 1, z).kind === "fluid";
-    if (fed && !here.source && here.amount < FLUID_LEVELS) return;
-    const moved = Math.min(here.amount, FLUID_LEVELS - below.amount, FALL_RATE);
-    this.write(x, y - 1, z, fluid, below.amount + moved);
+    if (fed && !here.source && here.v < FULL) return;
+    const belowV = below.kind === "fluid" ? below.v : 0;
+    const moved = Math.min(here.source ? FALL_RATE : here.v, 1 - belowV, FALL_RATE);
+    if (moved <= 0) return;
+    this.write(x, y - 1, z, fluid, belowV + moved);
     // Une source n'est jamais décrémentée : ce qui en sort est créé.
-    if (!here.source) this.write(x, y, z, fluid, here.amount - moved);
+    if (!here.source) this.write(x, y, z, fluid, here.v - moved);
   }
 
-  /** Phase horizontale : flux simultanés vers les 4 voisins (instantané), appliqués dans un ordre fixe avec bornage. */
+  /** Phase horizontale : débits simultanés vers les 4 voisins (instantané), bornés puis appliqués dans un ordre fixe. */
   private spread(batch: readonly number[]): void {
     interface Transfer {
       from: number;
@@ -244,34 +302,34 @@ export class FluidSim {
       // Posé sur du solide, le fluide peut couler par-dessus un bord ; posé sur du fluide (une colonne qui se remplit), il ne
       // s'écarte que vers des cases elles-mêmes soutenues : la couche du dessous se remplit d'abord, sans éclaboussures.
       const onSolid = hereBelow.kind === "blocked";
-      const options: { tx: number; tz: number; diff: number }[] = [];
-      const drops: { tx: number; tz: number; diff: number }[] = [];
+      const hereHead = this.head(x, y, z, here);
+      const options: { tx: number; tz: number; dh: number }[] = [];
+      const drops: { tx: number; tz: number }[] = [];
       let waiting = false;
-      // Cellule pleine sous du fluide : la pression de la colonne pousse l'eau vers un voisin pas encore plein, même pour un écart de 1.
-      const pressure = here.amount === FLUID_LEVELS && this.read(x, y + 1, z).kind === "fluid";
       for (const [dx, dz] of HORIZONTAL) {
         const side = this.read(x + dx, y, z + dz);
         if (!this.accepts(side, here.fluid)) continue;
-        const diff = here.amount - side.amount;
-        if (!onSolid && this.accepts(this.read(x + dx, y - 1, z + dz), here.fluid)) {
+        const sideBelowAccepts = this.accepts(this.read(x + dx, y - 1, z + dz), here.fluid);
+        if (!onSolid && sideBelowAccepts) {
           waiting = true; // case voisine pas encore soutenue : on attend (et on revient voir au pas suivant)
           continue;
         }
-        // Un vide au bord d'un trou : tout ce qui arrive là tombe aussitôt, donc le fluide s'y déverse même sans écart de niveau.
-        if (side.kind === "empty" && this.accepts(this.read(x + dx, y - 1, z + dz), here.fluid)) {
+        // Un vide au bord d'un trou : tout ce qui arrive là tombe aussitôt, donc le fluide s'y déverse même sans écart de charge.
+        if (side.kind === "empty" && sideBelowAccepts) {
           const c = this.world.canon(x + dx, z + dz)!;
-          drops.push({ tx: c.x, tz: c.z, diff });
+          drops.push({ tx: c.x, tz: c.z });
           continue;
         }
-        if (diff >= 2 || (pressure && diff >= 1)) {
+        const dh = hereHead - this.head(x + dx, y, z + dz, side);
+        if (dh > EPS) {
           const c = this.world.canon(x + dx, z + dz)!;
-          options.push({ tx: c.x, tz: c.z, diff });
+          options.push({ tx: c.x, tz: c.z, dh });
         }
       }
       if (waiting) this.active.add(key);
       if (options.length === 0 && drops.length === 0) {
-        // Pente bloquée (film de 1/16 qui n'avance plus) : s'il existe un trou à proximité, la cellule s'y dirige.
-        const dir = here.source || !onSolid ? null : this.towardDrop(x, y, z, here.fluid);
+        // Film mince qui n'avance plus : s'il existe un trou à proximité, la cellule s'y dirige.
+        const dir = here.source || !onSolid || here.v >= FILM ? null : this.towardDrop(x, y, z, here.fluid);
         if (dir) drops.push(dir);
         else continue;
       }
@@ -282,77 +340,72 @@ export class FluidSim {
       }
       if (drops.length > 0) {
         // Priorité à la chute : une cellule se vide vers le trou (une source en envoie sans compter), les autres voisins attendent.
-        const per = here.source ? FLUID_LEVELS / 2 : Math.max(1, Math.floor(here.amount / drops.length));
-        drops.forEach((o, j) => {
-          if (here.source || j < here.amount) transfers.push({ from: key, to: keyOf(o.tx, y, o.tz), fx: x, fz: z, tx: o.tx, tz: o.tz, y, flow: per });
-        });
+        const per = here.source ? 0.5 : here.v / drops.length;
+        for (const o of drops) transfers.push({ from: key, to: keyOf(o.tx, y, o.tz), fx: x, fz: z, tx: o.tx, tz: o.tz, y, flow: per });
         continue;
       }
-      // Diffusion stable : coefficient 1/5 (4 voisins + soi), sans plancher à 1, sinon l'eau oscille d'une case à l'autre sans jamais
-      // se poser. Quand tous les écarts sont trop petits pour ce coefficient, une unité passe vers l'unique voisin le plus bas.
-      let flows = options.map((o) => (pressure ? 1 : Math.floor(o.diff / 5)));
-      if (flows.every((f) => f === 0)) {
-        const low = Math.max(...options.map((o) => o.diff));
-        const lowest = options.filter((o) => o.diff === low);
-        // Plusieurs voisins à égalité : une unité à chacun, seulement si le donneur reste au-dessus d'eux après le don.
-        const give = low - lowest.length >= 1 ? 1 : 0;
-        flows = options.map((o) => (lowest.includes(o) ? give : 0));
-      }
-      const total = flows.reduce((a, b) => a + b, 0);
-      const alloc = flows.slice();
-      if (!here.source && total > here.amount) {
-        // Plus de demande que de fluide : partage proportionnel (symétrique), le reliquat reste sur place.
-        for (let k = 0; k < alloc.length; k++) alloc[k] = Math.floor((here.amount * flows[k]!) / total);
-      }
-      options.forEach((o, j) => {
-        if (alloc[j]! > 0) transfers.push({ from: key, to: keyOf(o.tx, y, o.tz), fx: x, fz: z, tx: o.tx, tz: o.tz, y, flow: alloc[j]! });
-      });
+      for (const o of options) transfers.push({ from: key, to: keyOf(o.tx, y, o.tz), fx: x, fz: z, tx: o.tx, tz: o.tz, y, flow: K * o.dh });
     }
     if (transfers.length === 0) return;
     transfers.sort((a, b) => a.to - b.to || a.from - b.from);
 
-    // Application sur des états en cache : chaque cellule n'est écrite qu'une fois, la conservation est exacte.
+    // Bornage (instantané) : une cellule ne donne pas plus qu'elle n'a, ne reçoit pas plus que sa place ; chaque transfert est réduit
+    // par le plus contraignant des deux, ce qui garde la conservation exacte.
     interface State extends Cell {
       x: number;
       y: number;
       z: number;
       dirty: boolean;
-      /** Quantité de départ de ce pas et ce qui en est déjà sorti : le don se calcule sur l'instantané, pas sur l'état en cours. */
-      snap: number;
-      given: number;
+      out: number;
+      inn: number;
     }
     const states = new Map<number, State>();
     const stateOf = (x: number, y: number, z: number): State => {
       const k = keyOf(x, y, z);
       let st = states.get(k);
-      if (!st) states.set(k, (st = { ...(() => { const c = this.read(x, y, z); return { ...c, snap: c.amount, given: 0 }; })(), x, y, z, dirty: false }));
+      if (!st) states.set(k, (st = { ...this.read(x, y, z), x, y, z, dirty: false, out: 0, inn: 0 }));
       return st;
     };
+    const usable: { src: State; dst: State; flow: number }[] = [];
     for (const t of transfers) {
       const src = stateOf(t.fx, t.y, t.fz);
       const dst = stateOf(t.tx, t.y, t.tz);
       if (src.kind !== "fluid" || !this.accepts(dst, src.fluid)) continue;
-      const room = FLUID_LEVELS - (dst.kind === "empty" ? 0 : dst.amount);
-      const moved = Math.min(t.flow, src.source ? Infinity : src.snap - src.given, room);
+      usable.push({ src, dst, flow: t.flow });
+      src.out += t.flow;
+      dst.inn += t.flow;
+    }
+    const snap = new Map<State, number>();
+    for (const st of states.values()) snap.set(st, st.kind === "fluid" ? st.v : 0);
+    const outScale = (s: State): number => (s.source || s.out <= snap.get(s)! ? 1 : snap.get(s)! / s.out);
+    const inScale = (s: State): number => {
+      const room = 1 - snap.get(s)!;
+      return s.inn <= room ? 1 : room / s.inn;
+    };
+    for (const u of usable) {
+      const moved = u.flow * Math.min(outScale(u.src), inScale(u.dst));
       if (moved <= 0) continue;
-      if (dst.kind === "empty") {
-        dst.kind = "fluid";
-        dst.fluid = src.fluid;
-        dst.amount = moved;
-      } else dst.amount += moved;
-      dst.dirty = true;
-      if (!src.source) {
-        src.amount -= moved;
-        src.given += moved;
-        if (src.amount <= 0) src.kind = "empty";
-        src.dirty = true;
+      if (u.dst.kind === "empty") {
+        u.dst.kind = "fluid";
+        u.dst.fluid = u.src.fluid;
+        u.dst.v = 0;
+      }
+      u.dst.v += moved;
+      u.dst.dirty = true;
+      if (!u.src.source) {
+        u.src.v -= moved;
+        u.src.dirty = true;
       }
     }
-    for (const st of states.values()) if (st.dirty) this.write(st.x, st.y, st.z, st.fluid, st.kind === "fluid" ? st.amount : 0);
+    for (const st of states.values()) {
+      if (!st.dirty) continue;
+      if (st.kind === "fluid" && st.v < 1e-12) st.v = 0;
+      this.write(st.x, st.y, st.z, st.fluid, st.kind === "fluid" ? st.v : 0);
+    }
   }
 
   /** Premier pas (case voisine) du plus court chemin horizontal vers une case qui surplombe un vide (rayon limité), ou null. */
-  private towardDrop(x: number, y: number, z: number, fluid: string): { tx: number; tz: number; diff: number } | null {
+  private towardDrop(x: number, y: number, z: number, fluid: string): { tx: number; tz: number } | null {
     const start = this.world.canon(x, z)!;
     const seen = new Set<number>([keyOf(start.x, y, start.z)]);
     let frontier: { x: number; z: number; first: { tx: number; tz: number } | null }[] = [{ x: start.x, z: start.z, first: null }];
@@ -370,7 +423,7 @@ export class FluidSim {
           const first = node.first ?? { tx: c.x, tz: c.z };
           if (this.accepts(this.read(c.x, y - 1, c.z), fluid)) {
             const step = this.read(first.tx, y, first.tz);
-            return this.accepts(step, fluid) ? { ...first, diff: 0 } : null;
+            return this.accepts(step, fluid) ? first : null;
           }
           next.push({ x: c.x, z: c.z, first });
         }
@@ -380,7 +433,7 @@ export class FluidSim {
     return null;
   }
 
-  /** Lave au contact de l'eau : la cellule de lave devient de l'obsidienne, l'eau voisine perd un niveau. */
+  /** Lave au contact de l'eau : la cellule de lave devient de l'obsidienne, l'eau voisine perd 1/16 de volume. */
   private react(x: number, y: number, z: number, here: Cell, hot: boolean): boolean {
     const neighbors: [number, number, number][] = [[x, y + 1, z], [x, y - 1, z], ...HORIZONTAL.map(([dx, dz]): [number, number, number] => [x + dx, y, z + dz])];
     for (const [nx, ny, nz] of neighbors) {
@@ -393,11 +446,12 @@ export class FluidSim {
       const water = hot ? cell : here;
       const c = this.world.canon(lavaCell[0]!, lavaCell[2]!)!;
       const obsidian = this.world.registry.require("base:obsidian");
+      this.precise.delete(keyOf(c.x, lavaCell[1]!, c.z));
       if (this.world.setBlock(c.x, lavaCell[1]!, c.z, obsidian)) {
         this.changes.set(keyOf(c.x, lavaCell[1]!, c.z), obsidian);
         this.activateAround(c.x, lavaCell[1]!, c.z);
       }
-      if (!water.source) this.write(waterCell[0]!, waterCell[1]!, waterCell[2]!, water.fluid, water.amount - 1);
+      if (!water.source) this.write(waterCell[0]!, waterCell[1]!, waterCell[2]!, water.fluid, Math.max(0, water.v - 1 / FLUID_LEVELS));
       return true;
     }
     return false;

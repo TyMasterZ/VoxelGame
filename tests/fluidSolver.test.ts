@@ -1,0 +1,111 @@
+import { describe, expect, it } from "vitest";
+import { createDefaultRegistry, FLUID_LEVELS } from "../src/world/blocks";
+import { CHUNK_SIZE } from "../src/world/chunk";
+import { FluidSim } from "../src/world/fluids";
+import { World } from "../src/world/world";
+
+/** Monde plat : un sol de pierre à y = -1, le reste est de l'air. */
+function make() {
+  const registry = createDefaultRegistry();
+  const stone = registry.require("base:stone");
+  const world = new World(registry, (chunk) => {
+    if (chunk.cy !== -1) return;
+    for (let z = 0; z < CHUNK_SIZE; z++) for (let x = 0; x < CHUNK_SIZE; x++) chunk.set(x, CHUNK_SIZE - 1, z, stone);
+  });
+  const sim = new FluidSim(world);
+  const water = (level: number | "source") => registry.fluidBlock("base:water", level);
+  const run = (maxSteps = 4000) => {
+    let n = 0;
+    while (sim.activeCount > 0 && n++ < maxSteps) sim.step();
+    return n;
+  };
+  /** Murs de pierre (y 0..3) autour d'un rectangle intérieur [x0, x1] × [z0, z1]. */
+  const room = (x0: number, x1: number, z0: number, z1: number) => {
+    for (let y = 0; y <= 3; y++) for (let z = z0 - 1; z <= z1 + 1; z++) for (let x = x0 - 1; x <= x1 + 1; x++) {
+      if (x < x0 || x > x1 || z < z0 || z > z1) world.setBlock(x, y, z, stone);
+    }
+  };
+  return { registry, world, sim, stone, water, run, room };
+}
+
+describe("solveur hydraulique : volumes fractionnaires", () => {
+  it("un versement ponctuel sur sol plat conserve le volume à 1e-9 près", () => {
+    const t = make();
+    t.world.setBlock(5, 0, 5, t.water(FLUID_LEVELS));
+    t.run();
+    expect(t.sim.totalVolume(-40, 50, 0, 5, -40, 50)).toBeCloseTo(FLUID_LEVELS, 9);
+  });
+
+  it("vases communicants : deux bassins reliés s'équilibrent", () => {
+    const t = make();
+    t.room(0, 5, 0, 0); // un canal de 6 cases fermé
+    for (let x = 0; x <= 2; x++) t.world.setBlock(x, 0, 0, t.water(FLUID_LEVELS));
+    t.run();
+    const levels = Array.from({ length: 6 }, (_, x) => t.sim.volumeAt(x, 0, 0));
+    expect(levels.reduce((a, b) => a + b, 0)).toBeCloseTo(3 * FLUID_LEVELS, 9);
+    for (let i = 1; i < levels.length; i++) expect(Math.abs(levels[i]! - levels[i - 1]!)).toBeLessThanOrEqual(2 + 1e-9); // plus de pente notable
+    expect(levels[5]!).toBeGreaterThan(1); // l'eau est bien arrivée au bout
+  });
+
+  it("une source alimente un réservoir fini sans jamais dépasser sa capacité", () => {
+    const t = make();
+    t.room(0, 2, 0, 2);
+    t.world.setBlock(1, 1, 1, t.water("source"));
+    t.world.setBlock(1, 2, 1, t.stone); // le toit au-dessus de la source
+    let max = 0;
+    for (let i = 0; i < 1500; i++) {
+      t.sim.step();
+      max = Math.max(max, t.sim.totalVolume(0, 2, 0, 0, 0, 2));
+    }
+    expect(max).toBeLessThanOrEqual(9 * FLUID_LEVELS + 1e-9);
+    expect(max).toBeGreaterThan(9 * FLUID_LEVELS * 0.85); // et il se remplit presque entièrement
+  });
+
+  it("une source retirée n'alimente plus rien", () => {
+    const t = make();
+    t.room(0, 3, 0, 0);
+    t.world.setBlock(0, 0, 0, t.water("source"));
+    for (let i = 0; i < 30; i++) t.sim.step();
+    const growing = t.sim.totalVolume(1, 3, 0, 0, 0, 0);
+    expect(growing).toBeGreaterThan(0);
+    t.world.setBlock(0, 0, 0, 0); // la source disparaît
+    t.run();
+    const settled = t.sim.totalVolume(0, 3, 0, 0, 0, 0);
+    for (let i = 0; i < 100; i++) t.sim.step();
+    expect(t.sim.totalVolume(0, 3, 0, 0, 0, 0)).toBeCloseTo(settled, 9); // plus rien n'est créé
+  });
+
+  it("déterminisme : deux exécutions donnent exactement les mêmes volumes", () => {
+    const states: number[][] = [];
+    for (let run = 0; run < 2; run++) {
+      const t = make();
+      t.world.setBlock(3, 0, 3, t.water(FLUID_LEVELS));
+      t.world.setBlock(6, 0, 4, t.water(11));
+      for (let i = 0; i < 300; i++) t.sim.step();
+      const cells: number[] = [];
+      for (let z = -2; z <= 12; z++) for (let x = -2; x <= 12; x++) cells.push(t.sim.volumeAt(x, 0, z));
+      states.push(cells);
+    }
+    expect(states[1]).toEqual(states[0]);
+  });
+
+  it("un bloc modifié de l'extérieur fait foi : le volume précis est resynchronisé", () => {
+    const t = make();
+    t.world.setBlock(2, 0, 2, t.water(5));
+    t.sim.step();
+    t.sim.step(); // la cellule a commencé à s'étaler : son volume n'est plus un entier
+    expect(t.sim.volumeAt(2, 0, 2)).toBeLessThan(5);
+    t.world.setBlock(2, 0, 2, t.water(9)); // le joueur remplace le bloc
+    expect(t.sim.volumeAt(2, 0, 2)).toBeCloseTo(9, 9);
+  });
+
+  it("les changements rapportés sont des niveaux entiers (réseau et sauvegarde inchangés)", () => {
+    const t = make();
+    t.world.setBlock(5, 0, 5, t.water(FLUID_LEVELS));
+    for (let i = 0; i < 40; i++) t.sim.step();
+    for (const c of t.sim.drainChanges()) {
+      const fluid = t.registry.get(c.id).fluid;
+      expect(c.id === 0 || (fluid !== undefined && Number.isInteger(fluid.level))).toBe(true);
+    }
+  });
+});

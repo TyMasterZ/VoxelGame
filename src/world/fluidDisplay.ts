@@ -41,6 +41,8 @@ interface DisplayCell {
   /** Niveau que l'affichage vise : le niveau réel, ou plein si du fluide traverse la cellule (chute, colonne). */
   target: number;
   stream: boolean;
+  /** Depuis quand le niveau réel est nul sans interruption (-1 : il ne l'est pas). */
+  zero: number;
   /** Vrai tant que la cellule n'a pas fini son premier remplissage : elle fait alors attendre les cellules apparues après elle. */
   initial: boolean;
   /** Niveau montré au joueur. */
@@ -105,14 +107,14 @@ export class FluidDisplay {
     if (!cell) {
       const before = reg.get(previous).fluid;
       // Une cellule jamais vue qui était déjà du fluide reste affichée telle quelle ; une apparition part de zéro.
-      cell = { fluid: f.fluid, source: false, real: 0, target: 0, stream: false, initial: true, shown: before && before.fluid === f.fluid ? before.level : 0, dir: 0, since: now, first: now, anim: -1, animFrom: 0, animDir: 0 };
+      cell = { fluid: f.fluid, source: false, real: 0, target: 0, stream: false, zero: -1, initial: true, shown: before && before.fluid === f.fluid ? before.level : 0, dir: 0, since: now, first: now, anim: -1, animFrom: 0, animDir: 0 };
       this.cells.set(key, cell);
     } else if (cell.fluid !== f.fluid) {
       cell.fluid = f.fluid;
       cell.shown = 0;
       cell.first = now;
       cell.anim = -1;
-    } else if (cell.real === 0 && cell.shown === 0) cell.first = now;
+    }
     cell.source = f.source === true;
     if (cell.source) {
       cell.real = cell.target = cell.shown = FLUID_LEVELS;
@@ -157,13 +159,17 @@ export class FluidDisplay {
     const below = sameFluid(-1);
     const belowOpen = belowBlock === 0 || below !== null; // en dessous : du vide ou du fluide, la colonne continue
     cell.stream = cell.real > 0 && (sameFluid(1) !== null || belowOpen);
-    cell.target = cell.real === 0 ? 0 : cell.stream ? FLUID_LEVELS : cell.real;
+    if (cell.real > 0) cell.zero = -1;
+    else if (cell.zero < 0) cell.zero = now;
+    // Un niveau réel nul n'est suivi qu'au bout d'une seconde : un vide passager ne coupe pas le remplissage en cours.
+    if (cell.real === 0 && cell.shown > 0 && now - cell.zero < FALL_DELAY) cell.stream = false;
+    else cell.target = cell.real === 0 ? 0 : cell.stream ? FLUID_LEVELS : cell.real;
     const dir = Math.sign(cell.target - cell.shown);
     if (dir !== cell.dir) {
       cell.dir = dir;
-      cell.since = now;
+      cell.since = dir < 0 && cell.real === 0 ? cell.zero : now; // la vidange compte depuis que la cellule est vide
     }
-    if (dir === 0 && cell.anim < 0) this.pending.delete(key);
+    if (dir === 0 && cell.anim < 0 && !(cell.real === 0 && cell.shown > 0)) this.pending.delete(key);
     else this.pending.add(key);
   }
 
@@ -184,7 +190,7 @@ export class FluidDisplay {
       // Cellule jamais observée : du fluide déjà présent (génération, chargement) est montré tel quel, sans animation.
       const f = this.world.registry.get(this.world.getBlock(c.x, y, c.z)).fluid;
       if (!f) return undefined;
-      cell = { fluid: f.fluid, source: f.source === true, real: f.level, target: f.level, stream: false, initial: false, shown: f.level, dir: 0, since: 0, first: -Infinity, anim: -1, animFrom: 0, animDir: 0 };
+      cell = { fluid: f.fluid, source: f.source === true, real: f.level, target: f.level, stream: false, zero: -1, initial: false, shown: f.level, dir: 0, since: 0, first: -Infinity, anim: -1, animFrom: 0, animDir: 0 };
       this.cells.set(key, cell);
     }
     return cell.shown > 0 ? { fluid: cell.fluid, level: cell.shown, source: cell.source, falling: cell.stream } : undefined;
@@ -196,7 +202,9 @@ export class FluidDisplay {
       const k = this.canonKey(x + dx, y + dy, z + dz);
       if (k === null) continue;
       const n = this.cells.get(k);
-      if (!n || n.fluid !== cell.fluid || n.dir <= 0 || !n.initial || n.first >= cell.first - SIMULTANEOUS) continue;
+      if (!n || n.fluid !== cell.fluid || n.dir < 0 || !n.initial) continue;
+      // Apparus presque en même temps, celle du dessus passe avant (la colonne se remplit de haut en bas).
+      if (n.first >= cell.first - (dy === 1 ? -SIMULTANEOUS : SIMULTANEOUS)) continue;
       if (now - n.since > STUCK_SECONDS) continue;
       return true;
     }
@@ -230,10 +238,12 @@ export class FluidDisplay {
       const dir = cell.dir;
       if (cell.anim >= 0) continue;
       if (dir === 0) {
-        cell.initial = false;
-        this.pending.delete(key);
-        if (cell.shown === 0) {
-          this.cells.delete(key); // vidée et disparue de l'affichage
+        if (cell.shown > 0) {
+          cell.initial = false;
+          if (cell.real > 0) this.pending.delete(key); // vide : reste suivie, le délai de vidange court
+        } else if (now - cell.since > FALL_DELAY) {
+          this.pending.delete(key);
+          this.cells.delete(key); // vide et rien de montré depuis un moment : oubliée
           this.touch(key);
         }
         continue;

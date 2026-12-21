@@ -84,6 +84,8 @@ Déclare des fluides qui coulent et s'étalent (volume conservé). Chaque fluide
 
 La simulation tourne chez l'hôte (et en solo), autour des joueurs seulement. `/fluide <eau|lave|nom> [quantité]` donne des blocs pleins à l'hôte ou au joueur solo. Un fluide ne contient jamais deux fluides dans la même cellule.
 
+Chaque cellule garde un volume fractionnaire (en mémoire chez l'hôte) ; le bloc affiché et envoyé aux joueurs en est l'arrondi à 16 niveaux (`<fluide>_1` à `<fluide>_16`). Le débit entre deux cellules est proportionnel à leur différence de charge (altitude + volume) : l'eau se met au repos quand deux voisines diffèrent d'au plus 2 niveaux, donc une source sur sol plat s'étale sur une dizaine de cases seulement. Après un redémarrage, les volumes sont relus depuis les blocs (arrondi à 1/16 par cellule).
+
 ## main.js (script)
 
 ```js

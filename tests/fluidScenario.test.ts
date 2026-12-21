@@ -46,7 +46,8 @@ it("pente fixe, puis colonne de haut en bas, puis sol, sans clignotement", () =>
   // La pente se forme puis ne bouge plus ; elle ne fait que remonter quand le niveau de la cuve s'équilibre.
   const levels = slopeTimeline.map((e) => Number(e.split(":")[1]));
   expect(levels.every((v, i) => i === 0 || v >= levels[i - 1]!)).toBe(true);
-  expect(Number(slopeTimeline[1]?.split(":")[0] ?? Infinity)).toBeGreaterThan(5); // immobile pendant tout le remplissage de la colonne et du sol
+  const movedLate = slopeTimeline.filter((e) => { const at = Number(e.split(":")[0]); return at > 3 && at < 8; });
+  expect(movedLate).toEqual([]); // une fois formée (≈ 2 s), la pente ne bouge plus pendant tout le remplissage de la colonne et du sol
   expect(fullAt.c1).toBeDefined();
   expect(fullAt.c0).toBeDefined();
   expect(fullAt.c1!).toBeLessThan(fullAt.c0!); // la colonne se remplit de haut en bas
