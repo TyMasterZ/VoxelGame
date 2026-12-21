@@ -153,6 +153,10 @@ describe("fluids.json", () => {
     expect(err({ "mod.json": manifest(), "fluids.json": fluids(list as unknown[]) })).toContain(msg);
   });
 
+  test("le nom de la source est réservé aussi", () => {
+    expect(err({ "mod.json": manifest(), "blocks.json": JSON.stringify({ blocks: [{ name: "acide_source", top: 1 }] }), "fluids.json": fluids([{ name: "acide", color: "#33ff44" }]) })).toContain("réservé");
+  });
+
   test("un bloc du mod ne peut pas prendre le nom d'un niveau de fluide", () => {
     expect(err({ "mod.json": manifest(), "blocks.json": JSON.stringify({ blocks: [{ name: "acide_3", top: 1 }] }), "fluids.json": fluids([{ name: "acide", color: "#33ff44" }]) })).toContain("réservé");
   });

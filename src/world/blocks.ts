@@ -27,13 +27,13 @@ export interface BlockDef {
   /** Barrière invisible : solide pour la physique, jamais visée, jamais maillée (elle remplit l'extérieur d'un monde borné). */
   barrier?: boolean;
   /** Bloc « niveau » d'un fluide : `fluid` = nom du fluide, `level` = quantité 1..FLUID_LEVELS (plein = FLUID_LEVELS). */
-  fluid?: { fluid: string; level: number };
+  fluid?: { fluid: string; level: number; /** Source naturelle (générée par le monde) : cellule pleine inépuisable. */ source?: boolean };
 }
 
-/** Nombre de niveaux d'un fluide dans une cellule (8 = cellule pleine). */
-export const FLUID_LEVELS = 8;
+/** Nombre de niveaux d'un fluide dans une cellule (16 = cellule pleine) : plus fin, des pentes plus douces. */
+export const FLUID_LEVELS = 16;
 
-/** Propriétés d'un fluide ; ses 8 blocs niveau `<nom>_1` … `<nom>_8` sont enregistrés avec lui. */
+/** Propriétés d'un fluide ; ses blocs niveau `<nom>_1` … `<nom>_N` et son bloc source `<nom>_source` sont enregistrés avec lui. */
 export interface FluidDef {
   /** Nom namespacé (`base:water`). */
   name: string;
@@ -61,6 +61,7 @@ export class BlockRegistry {
   private textureIndex = new Map<string, number>([[WHITE_TEXTURE, 0]]);
   private fluidDefs = new Map<string, FluidDef>();
   private fluidIds = new Map<string, number[]>();
+  private sourceIds = new Map<string, number>();
 
   constructor() {
     this.register({ name: "base:air", solid: false, transparent: true, top: 0, side: 0, bottom: 0 });
@@ -112,8 +113,10 @@ export class BlockRegistry {
     for (let level = 1; level <= FLUID_LEVELS; level++) {
       ids.push(this.register({ name: `${def.name}_${level}`, solid: false, transparent: true, top: def.color, side: def.color, bottom: def.color, fluid: { fluid: def.name, level } }));
     }
+    const source = this.register({ name: `${def.name}_source`, solid: false, transparent: true, top: def.color, side: def.color, bottom: def.color, fluid: { fluid: def.name, level: FLUID_LEVELS, source: true } });
     this.fluidDefs.set(def.name, def);
     this.fluidIds.set(def.name, ids);
+    this.sourceIds.set(def.name, source);
     return ids;
   }
 
@@ -125,9 +128,9 @@ export class BlockRegistry {
     return [...this.fluidDefs.keys()];
   }
 
-  /** Id du bloc de ce fluide au niveau donné (1..FLUID_LEVELS). */
-  fluidBlock(name: string, level: number): number {
-    const id = this.fluidIds.get(name)?.[level - 1];
+  /** Id du bloc de ce fluide au niveau donné (1..FLUID_LEVELS), ou de sa source naturelle (« source »). */
+  fluidBlock(name: string, level: number | "source"): number {
+    const id = level === "source" ? this.sourceIds.get(name) : this.fluidIds.get(name)?.[level - 1];
     if (id === undefined) throw new Error(`Fluide ou niveau inconnu : ${name} ${level}`);
     return id;
   }
@@ -175,6 +178,6 @@ export function createDefaultRegistry(): BlockRegistry {
   plain("base:obsidian", 0x1b1030);
   r.register({ name: "base:barrier", solid: true, transparent: true, top: 0, side: 0, bottom: 0, unbreakable: true, barrier: true });
   r.registerFluid({ name: "base:water", color: 0x3a6fd8, alpha: 0.6, viscosity: 1, hot: false });
-  r.registerFluid({ name: "base:lava", color: 0xe8590c, alpha: 1, viscosity: 4, hot: true });
+  r.registerFluid({ name: "base:lava", color: 0xe8590c, alpha: 1, viscosity: 8, hot: true });
   return r;
 }

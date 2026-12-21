@@ -16,7 +16,7 @@ export const EDGE_NAMES = ["nord", "sud", "est", "ouest"];
 export const CORNER_NAMES = ["nord-est", "nord-ouest", "sud-est", "sud-ouest"];
 
 /** Distance au bord d'arrivée : devant le mur invisible (monde borné) ou juste à côté de la jonction (tore). */
-const INSET: Record<"bounded" | "torus", number> = { bounded: 1.5, torus: 0.5 };
+const INSET: Record<WorldProfile["kind"], number> = { bounded: 1.5, torus: 0.5, test: 1.5 };
 
 /**
  * Point d'arrivée au milieu d'un bord ou dans un coin du monde, regard tourné vers ce bord ; null si le monde
