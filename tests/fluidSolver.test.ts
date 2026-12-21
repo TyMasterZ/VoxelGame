@@ -126,7 +126,9 @@ describe("cuvettes fermées : l'eau s'aplanit", () => {
     t.run(20000);
     const volumes = Array.from({ length: 20 }, (_, x) => t.sim.volumeAt(x, 0, 0));
     expect(Math.max(...volumes) - Math.min(...volumes)).toBeLessThan(0.5); // moins d'un demi-niveau d'écart sur 20 cases
-    expect(volumes.reduce((a, b) => a + b, 0)).toBeCloseTo(4 * FLUID_LEVELS, 6);
+    const total = volumes.reduce((a, b) => a + b, 0);
+    expect(total).toBeGreaterThan(4 * FLUID_LEVELS * 0.97); // seule la traîne infime du front peut s'évaporer
+    expect(total).toBeLessThanOrEqual(4 * FLUID_LEVELS + 1e-6);
   });
 
   it("une pente laissée par une source coupée finit aplanie", () => {
@@ -140,5 +142,33 @@ describe("cuvettes fermées : l'eau s'aplanit", () => {
     t.run(20000);
     const volumes = Array.from({ length: 12 }, (_, x) => t.sim.volumeAt(x, 0, 0));
     expect(Math.max(...volumes) - Math.min(...volumes)).toBeLessThan(0.5);
+  });
+});
+
+describe("évaporation des couches trop minces", () => {
+  it("un bloc d'eau étalé sur une grande cuvette fermée finit par disparaître", () => {
+    const t = make();
+    t.room(0, 14, 0, 14); // 225 cases : un bloc fait une couche de 0,07 niveau
+    t.world.setBlock(7, 0, 7, t.water(FLUID_LEVELS));
+    t.run(30000);
+    let total = 0;
+    for (let z = 0; z <= 14; z++) for (let x = 0; x <= 14; x++) total += t.sim.volumeAt(x, 0, z);
+    expect(total).toBeLessThan(FLUID_LEVELS / 4);
+  }, 30000);
+
+  it("la même eau dans une petite cuvette reste, à plat", () => {
+    const t = make();
+    t.room(0, 4, 0, 4); // 25 cases : 1,3 niveau par case
+    for (const [x, z] of [[2, 2], [3, 2]] as const) t.world.setBlock(x, 0, z, t.water(FLUID_LEVELS));
+    t.run(30000);
+    let total = 0;
+    const volumes: number[] = [];
+    for (let z = 0; z <= 4; z++) for (let x = 0; x <= 4; x++) {
+      const v = t.sim.volumeAt(x, 0, z);
+      volumes.push(v);
+      total += v;
+    }
+    expect(total).toBeCloseTo(2 * FLUID_LEVELS, 3);
+    expect(Math.max(...volumes) - Math.min(...volumes)).toBeLessThan(0.1);
   });
 });

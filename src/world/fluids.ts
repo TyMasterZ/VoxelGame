@@ -50,6 +50,10 @@ const FILM = 1 / 8;
 /** Dans une cuvette fermée (canal, bassin : la couche de la cellule est cernée de solide sur au plus `CONFINED_MAX` cases), l'eau s'égalise presque complètement : plus de pente, et une source remplit jusqu'à sa hauteur. */
 const EPS_CONFINED = 1 / 1024;
 const CONFINED_MAX = 400;
+/** Volume minimal d'une couche d'eau (un demi-niveau : en dessous le bloc serait de l'air) : une couche plus mince qui n'avance plus s'évapore. */
+const MIN_VOLUME = 1 / (2 * FLUID_LEVELS);
+/** Nombre de pas pendant lesquels une couche trop mince doit rester immobile (dans une cuvette fermée) avant de s'évaporer : 2 s à 20 Hz. */
+const EVAPORATE_AFTER = 40;
 /** Passes d'étalement par pas dans une cuvette fermée : l'égalisation sur de longues distances est sinon trop lente. */
 const CONFINED_PASSES = 3;
 const FULL = 1 - 1e-9;
@@ -78,6 +82,8 @@ export class FluidSim {
   /** Volume précis des cellules dont le volume n'est pas exactement niveau/16 (y compris les films trop minces pour un bloc). */
   private precise = new Map<number, { fluid: string; v: number }>();
   private applying = false;
+  /** Cellules trop minces et immobiles : nombre de pas consécutifs. */
+  private thinTicks = new Map<number, number>();
   /** Cache de `confined` (clé de cellule → la couche y est-elle une cuvette fermée) ; vidé dès qu'un bloc change de l'extérieur. */
   private confinedCache = new Map<number, boolean>();
   private tickCount = 0;
@@ -282,7 +288,7 @@ export class FluidSim {
         if (seen.has(k)) continue;
         seen.add(k);
         if (this.read(c.x, y, c.z).kind === "blocked") continue;
-        if (seen.size > CONFINED_MAX) {
+        if (queue.length >= CONFINED_MAX) {
           closed = false;
           break;
         }
@@ -290,8 +296,8 @@ export class FluidSim {
       }
       if (!closed) break;
     }
-    if (closed) for (const k of seen) this.confinedCache.set(k, true);
-    else this.confinedCache.set(startKey, false);
+    // Les cases déjà vues forment avec le départ une même zone : fermée (toutes) ou trop grande (toutes ouvertes).
+    for (const k of seen) this.confinedCache.set(k, closed);
     return closed;
   }
 
@@ -333,6 +339,7 @@ export class FluidSim {
       flow: number;
     }
     const transfers: Transfer[] = [];
+    const vanish: { x: number; y: number; z: number; fluid: string }[] = [];
     for (const key of batch) {
       const [x, y, z] = decode(key);
       const here = this.read(x, y, z);
@@ -371,11 +378,25 @@ export class FluidSim {
         }
       }
       if (waiting) this.active.add(key);
+      if (this.thinTicks.size > 0 && (options.length > 0 || drops.length > 0)) this.thinTicks.delete(key);
       if (drops.length === 0 && (options.length === 0 || (!here.source && onSolid && here.v < FILM))) {
         // Film mince : s'il existe un trou à proximité, la cellule s'y dirige (elle ne s'étale pas en couche toujours plus fine).
         const dir = here.source || !onSolid || here.v >= FILM ? null : this.towardDrop(x, y, z, here.fluid);
         if (dir) drops.push(dir);
-        else if (options.length === 0) continue;
+        else if (options.length === 0) {
+          // Couche trop mince pour exister et qui n'avance plus : elle s'évapore (étaler trop peu d'eau sur trop de surface la fait disparaître).
+          if (!here.source && here.v < MIN_VOLUME && this.confined(x, y, z)) {
+            const n = (this.thinTicks.get(key) ?? 0) + 1;
+            if (n >= EVAPORATE_AFTER) {
+              this.thinTicks.delete(key);
+              vanish.push({ x, y, z, fluid: here.fluid });
+            } else {
+              this.thinTicks.set(key, n);
+              this.active.add(key);
+            }
+          }
+          continue;
+        }
       }
       // L'étalement va deux fois moins vite que la chute (et la viscosité le ralentit encore).
       if (this.tickCount % (def.viscosity * (conf ? 1 : 2)) !== 0) {
@@ -390,6 +411,7 @@ export class FluidSim {
       }
       for (const o of options) transfers.push({ from: key, to: keyOf(o.tx, y, o.tz), fx: x, fz: z, tx: o.tx, tz: o.tz, y, flow: K * o.dh });
     }
+    for (const c of vanish) this.write(c.x, c.y, c.z, c.fluid, 0);
     if (transfers.length === 0) return;
     transfers.sort((a, b) => a.to - b.to || a.from - b.from);
 
