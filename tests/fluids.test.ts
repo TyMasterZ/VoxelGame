@@ -500,6 +500,27 @@ describe("sortir de l'eau", () => {
 });
 
 describe("stabilité de l'affichage", () => {
+  it("une cellule d'eau partielle sous un plafond solide dessine sa surface (pas de bloc d'air visuel)", () => {
+    const t = make();
+    t.put("base:water", 2, 0, 2, 8); // moitié remplie
+    t.world.setBlock(2, 1, 2, t.stone); // un bloc solide dessus
+    const f = meshChunk(t.world, t.world.getChunk(0, 0, 0)).fluid!;
+    const top: number[] = [];
+    for (let i = 0; i < f.normals.length; i += 3) if (f.normals[i + 1] === 1 && f.positions[i]! >= 2 && f.positions[i]! <= 3 && f.positions[i + 2]! >= 2 && f.positions[i + 2]! <= 3) top.push(f.positions[i + 1]!);
+    expect(top.length).toBeGreaterThanOrEqual(4);
+    for (const y of top) expect(y).toBeCloseTo(0.5, 5); // surface à mi-hauteur
+  });
+
+  it("une cellule d'eau pleine sous un plafond solide ne dessine pas de face de dessus (elle touche le plafond)", () => {
+    const t = make();
+    t.put("base:water", 2, 0, 2, FLUID_LEVELS);
+    t.world.setBlock(2, 1, 2, t.stone);
+    const f = meshChunk(t.world, t.world.getChunk(0, 0, 0)).fluid!;
+    let up = 0;
+    for (let i = 0; i < f.normals.length; i += 3) if (f.normals[i + 1] === 1) up++;
+    expect(up).toBe(0);
+  });
+
   it("la cellule du fond (pierre dessous), sous du fluide, est une colonne posée sur le sol (elle ne pend pas du plafond)", () => {
     const t = make();
     t.put("base:water", 2, 1, 2); // plein au-dessus

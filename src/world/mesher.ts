@@ -135,7 +135,9 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
               const side = fluidAt(x + dx, y, z + dz)!;
               exposed = !side.source && side.level < FLUID_LEVELS && fluidAt(x + dx, y + 1, z + dz)?.fluid !== fl.fluid;
             }
-            if (!hangFace && !exposed && (sameSide || !nd.transparent || nd.barrier)) continue;
+            // Sous un plafond solide, la surface de l'eau reste visible quand elle n'atteint pas ce plafond : sinon la cellule paraît vide.
+            const openTop = dy === 1 && !sameSide && face.corners.some(([cx, , cz]) => cornerHeight(x + cx, y, z + cz, fl.fluid) < 1 - 1e-3);
+            if (!hangFace && !exposed && !openTop && (sameSide || !nd.transparent || nd.barrier)) continue;
             if (exposed && !hanging && face.corners.every(([cx, cy, cz]) => cy === 1 || cornerHeight(x + cx, y, z + cz, fl.fluid) >= 1 - 1e-3)) continue;
             const base = fPositions.length / 3;
             const shade = face.shade;
