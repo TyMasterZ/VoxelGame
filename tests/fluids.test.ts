@@ -519,3 +519,40 @@ describe("colonne dont le bas est entouré d'eau moins haute", () => {
     expect(ys.some((y) => y > 0.4 && y < 0.9)).toBe(true); // la bande commence à la surface voisine (coins partagés), pas au sol
   });
 });
+
+describe("maillage étanche", () => {
+  it("aucune arête de surface ne reste ouverte à l'air libre (pas d'interstice entre cellules voisines)", () => {
+    const t = make();
+    t.put("base:water", 2, 1, 2); // colonne
+    t.put("base:water", 2, 0, 2);
+    const levels: [number, number, number, number][] = [[1, 0, 2, 6], [3, 0, 2, 3], [2, 0, 1, 9], [2, 0, 3, 1], [3, 0, 3, 12], [4, 0, 2, 16]];
+    for (const [x, y, z, l] of levels) t.put("base:water", x, y, z, l);
+    const f = meshChunk(t.world, t.world.getChunk(0, 0, 0)).fluid!;
+    const r = (v: number) => Math.round(v * 1000) / 1000;
+    const edges = new Map<string, number>();
+    for (let q = 0; q < f.positions.length / 3; q += 4) {
+      for (let j = 0; j < 4; j++) {
+        const i = (q + j) * 3;
+        const k = (q + ((j + 1) % 4)) * 3;
+        const A = [r(f.positions[i]!), r(f.positions[i + 1]!), r(f.positions[i + 2]!)];
+        const B = [r(f.positions[k]!), r(f.positions[k + 1]!), r(f.positions[k + 2]!)];
+        const key = [A, B].sort((s, u) => s[0]! - u[0]! || s[1]! - u[1]! || s[2]! - u[2]!).map((p) => p.join(",")).join("|");
+        edges.set(key, (edges.get(key) ?? 0) + 1);
+      }
+    }
+    const solid = (x: number, y: number, z: number) => {
+      const d = t.world.registry.get(t.world.getBlock(x, y, z));
+      return !d.fluid && (!d.transparent || d.barrier);
+    };
+    const open: string[] = [];
+    for (const [key, n] of edges) {
+      if (n !== 1) continue;
+      const [A, B] = key.split("|").map((s) => s.split(",").map(Number)) as [number[], number[]];
+      const m = [0, 1, 2].map((c) => (A[c]! + B[c]!) / 2);
+      let touchesSolid = false;
+      for (const dx of [-0.01, 0.01]) for (const dy of [-0.01, 0.01]) for (const dz of [-0.01, 0.01]) if (solid(Math.floor(m[0]! + dx), Math.floor(m[1]! + dy), Math.floor(m[2]! + dz))) touchesSolid = true;
+      if (!touchesSolid) open.push(key);
+    }
+    expect(open).toEqual([]);
+  });
+});

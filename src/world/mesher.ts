@@ -146,7 +146,8 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
                 // Bande de paroi : du niveau de la surface voisine (coin partagé) jusqu'au plafond de la case.
                 const low = Math.max(hanging ? hangBottom : 0, cornerHeight(x + cx, y, z + cz, fl.fluid));
                 fPositions.push(x + cx, y + (cy ? 1 : Math.min(1, low)), z + cz);
-                fTops.push(-1);
+                // Le bas de la bande suit le coin de la surface voisine (même clé) : sans cela il resterait fixe pendant que la surface bouge, d'où des interstices.
+                fTops.push(cy || hanging ? -1 : corner);
               } else if (hanging) {
                 fPositions.push(x + cx, y + (cy ? 1 : hangBottom), z + cz);
                 fTops.push(cy ? -1 : HANG_KEY + corner); // seule la face du bas, qui descend, est animée

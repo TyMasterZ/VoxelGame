@@ -77,7 +77,12 @@ export class ChunkRenderer {
             float k = clamp((uTime - aBirth) / ${MORPH_SECONDS.toFixed(2)}, 0.0, 1.0);
             transformed.y = mix(aPrev, transformed.y, k * k * (3.0 - 2.0 * k));
             vec4 wp = modelMatrix * vec4(transformed, 1.0);
-            if (aTop < 1.5) transformed.y += 0.02 * (sin(wp.x * 1.7 + uTime * 1.3) + sin(wp.z * 2.1 - uTime * 1.7 + wp.x * 0.6));
+            if (aTop < 1.5) {
+              // L'ondulation s'éteint aux hauteurs entières (plafond / fond de case) : là, la surface rejoint des sommets fixes et ne doit pas s'en écarter.
+              float fr = fract(transformed.y + 0.0005);
+              float calm = smoothstep(0.0, 0.08, min(fr, 1.0 - fr));
+              transformed.y += calm * 0.02 * (sin(wp.x * 1.7 + uTime * 1.3) + sin(wp.z * 2.1 - uTime * 1.7 + wp.x * 0.6));
+            }
           }`,
         );
     };
