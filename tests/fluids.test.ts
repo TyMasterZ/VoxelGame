@@ -500,3 +500,20 @@ describe("stabilité de l'affichage", () => {
     expect(ys.some((y) => Math.abs(y - 0.75) < 1e-6)).toBe(true); // dessous de l'eau suspendue, à 1 - 4/16
   });
 });
+
+describe("colonne dont le bas est entouré d'eau moins haute", () => {
+  it("la paroi de la cellule du bas, à l'air libre au-dessus de la surface voisine, est dessinée", () => {
+    const t = make();
+    t.put("base:water", 2, 1, 2); // la colonne
+    t.put("base:water", 2, 0, 2); // sa case du bas : pleine, pierre dessous
+    for (const [x, z] of [[1, 2], [3, 2], [2, 1], [2, 3]] as const) t.put("base:water", x, 0, z, 6); // voisines peu remplies
+    const f = meshChunk(t.world, t.world.getChunk(0, 0, 0)).fluid!;
+    const ys: number[] = [];
+    for (let i = 0; i < f.positions.length; i += 3) {
+      if (f.normals[i] === 1 && f.positions[i]! === 3 && f.positions[i + 2]! >= 2 && f.positions[i + 2]! <= 3 && f.positions[i + 1]! <= 1 + 1e-9) ys.push(f.positions[i + 1]!); // la case du bas seulement (y de 0 à 1)
+    }
+    expect(ys.length).toBeGreaterThan(0);
+    expect(Math.max(...ys)).toBeCloseTo(1); // jusqu'au plafond de la case
+    expect(ys.some((y) => y > 0.4 && y < 0.9)).toBe(true); // la bande commence à la surface voisine (coins partagés), pas au sol
+  });
+});

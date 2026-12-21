@@ -91,10 +91,9 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
       const cz = z - (k >> 1);
       const here = fluidAt(cx, y, cz);
       if (here?.fluid === fluid) {
-        // Une cellule alimentée par le haut ne laisse passer que si elle est pleine : si elle a déjà du fluide dessous, elle s'affiche
-        // pleine. Sinon elle monte avec son niveau montré.
+        // Une cellule sous du même fluide est une colonne : elle va jusqu'au plafond de sa case, quel que soit son niveau.
         const fed = fluidAt(cx, y + 1, cz)?.fluid === fluid;
-        const passing = fed && fluidAt(cx, y - 1, cz)?.fluid === fluid;
+        const passing = fed;
         sum += passing || here.level === FLUID_LEVELS ? 1 : here.level / FLUID_LEVELS;
         n++;
       }
@@ -124,7 +123,15 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
             // Le dessous d'une cellule suspendue est la surface visible de l'eau, même avec de la pierre dessous (l'eau est plus haut que le sol).
             const sameSide = fluidAt(x + dx, y + dy, z + dz)?.fluid === fl.fluid;
             const hangFace = hanging && dy === -1 && !sameSide;
-            if (!hangFace && (sameSide || !nd.transparent || nd.barrier)) continue;
+            // Une cellule sous du fluide dont la voisine est moins remplie (et sans fluide au-dessus d'elle) a une paroi à l'air libre
+            // au-dessus de la surface voisine : cette bande est dessinée, sinon la cellule paraît vide.
+            let exposed = false;
+            if (sameSide && dy === 0 && aboveSame) {
+              const side = fluidAt(x + dx, y, z + dz)!;
+              exposed = !side.source && side.level < FLUID_LEVELS && fluidAt(x + dx, y + 1, z + dz)?.fluid !== fl.fluid;
+            }
+            if (!hangFace && !exposed && (sameSide || !nd.transparent || nd.barrier)) continue;
+            if (exposed && !hanging && face.corners.every(([cx, cy, cz]) => cy === 1 || cornerHeight(x + cx, y, z + cz, fl.fluid) >= 1 - 1e-3)) continue;
             const base = fPositions.length / 3;
             const shade = face.shade;
             const r = srgbToLinear((fdef.color >> 16) & 255) * shade;
@@ -132,11 +139,16 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
             const b = srgbToLinear(fdef.color & 255) * shade;
             for (const [cx, cy, cz] of face.corners) {
               const corner = (y * 17 + z + cz) * 17 + x + cx;
-              if (hanging) {
+              if (exposed) {
+                // Bande de paroi : du niveau de la surface voisine (coin partagé) jusqu'au plafond de la case.
+                const low = Math.max(hanging ? hangBottom : 0, cornerHeight(x + cx, y, z + cz, fl.fluid));
+                fPositions.push(x + cx, y + (cy ? 1 : Math.min(1, low)), z + cz);
+                fTops.push(-1);
+              } else if (hanging) {
                 fPositions.push(x + cx, y + (cy ? 1 : hangBottom), z + cz);
                 fTops.push(cy ? -1 : HANG_KEY + corner); // seule la face du bas, qui descend, est animée
               } else {
-                fPositions.push(x + cx, y + (cy ? cornerHeight(x + cx, y, z + cz, fl.fluid) : 0), z + cz);
+                fPositions.push(x + cx, y + (cy ? (aboveSame ? 1 : cornerHeight(x + cx, y, z + cz, fl.fluid)) : 0), z + cz);
                 fTops.push(cy && !aboveSame ? corner : -1);
               }
               fNormals.push(dx, dy, dz);
