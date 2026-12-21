@@ -47,9 +47,18 @@ const K = 0.2;
 const EPS = 2 / FLUID_LEVELS;
 /** Un film plus mince que ça (en fraction de cellule) se dirige vers le trou le plus proche au lieu de caler. */
 const FILM = 1 / 8;
-/** Dans une cuvette fermée (canal, bassin : la couche de la cellule est cernée de solide sur au plus `CONFINED_MAX` cases), l'eau s'égalise presque complètement : plus de pente, et une source remplit jusqu'à sa hauteur. */
+/**
+ * Une zone (cases communicantes de la couche de la cellule, cernées de solide) que l'eau qu'elle contient peut couvrir à `COVER_DEPTH` de
+ * profondeur (ou qui contient une source) est remplie à plat : l'eau s'y égalise presque complètement, vite, et une source remplit jusqu'à
+ * sa hauteur. Si la zone est plus grande, l'eau se propage seulement tant qu'elle garde une couche d'épaisseur minimale, et s'évapore sinon.
+ */
 const EPS_CONFINED = 1 / 1024;
-const CONFINED_MAX = 400;
+/** Profondeur qu'une quantité d'eau finie recouvre : 2 blocs d'eau couvrent 16 cases (un huitième de bloc, 2 niveaux). */
+const COVER_DEPTH = 1 / 8;
+/** Taille maximale d'une zone explorée (au-delà : sol ouvert) ; borne le coût de l'exploration. */
+const REGION_MAX = 4096;
+/** Durée de validité d'une zone mémorisée, en pas. */
+const REGION_TTL = 20;
 /** Volume minimal d'une couche d'eau (un demi-niveau : en dessous le bloc serait de l'air) : une couche plus mince qui n'avance plus s'évapore, quelle que soit la taille de la zone. */
 const MIN_VOLUME = 1 / (2 * FLUID_LEVELS);
 /** Nombre de pas pendant lesquels une couche trop mince doit rester immobile avant de s'évaporer : 1 s à 20 Hz. */
@@ -85,7 +94,7 @@ export class FluidSim {
   /** Cellules trop minces et immobiles : nombre de pas consécutifs. */
   private thinTicks = new Map<number, number>();
   /** Cache de `confined` (clé de cellule → la couche y est-elle une cuvette fermée) ; vidé dès qu'un bloc change de l'extérieur. */
-  private confinedCache = new Map<number, boolean>();
+  private confinedCache = new Map<number, { fill: boolean; until: number }>();
   private tickCount = 0;
 
   constructor(private world: World) {
@@ -269,18 +278,28 @@ export class FluidSim {
     return y + cell.v;
   }
 
-  /** Vrai si la cellule appartient à une cuvette fermée de sa couche (au plus `CONFINED_MAX` cases communicantes, sans passage vers l'extérieur). */
+  /**
+   * Vrai si la zone de la cellule est « à remplir à plat » : fermée (au plus `REGION_MAX` cases) et soit alimentée par une source, soit
+   * assez petite pour que l'eau qu'elle contient la couvre à `COVER_DEPTH`. Mémorisé `REGION_TTL` pas pour toute la zone explorée.
+   */
   private confined(x: number, y: number, z: number): boolean {
     const start = this.world.canon(x, z);
     if (!start) return false;
     const startKey = keyOf(start.x, y, start.z);
     const cached = this.confinedCache.get(startKey);
-    if (cached !== undefined) return cached;
+    if (cached && cached.until > this.tickCount) return cached.fill;
     const seen = new Set<number>([startKey]);
     const queue: { x: number; z: number }[] = [start];
+    let volume = 0;
+    let source = false;
     let closed = true;
-    for (let i = 0; i < queue.length; i++) {
+    for (let i = 0; i < queue.length && closed; i++) {
       const node = queue[i]!;
+      const cell = this.read(node.x, y, node.z);
+      if (cell.kind === "fluid") {
+        if (cell.source) source = true;
+        else volume += cell.v;
+      }
       for (const [dx, dz] of HORIZONTAL) {
         const c = this.world.canon(node.x + dx, node.z + dz);
         if (!c) continue;
@@ -288,17 +307,18 @@ export class FluidSim {
         if (seen.has(k)) continue;
         seen.add(k);
         if (this.read(c.x, y, c.z).kind === "blocked") continue;
-        if (queue.length >= CONFINED_MAX) {
+        if (queue.length >= REGION_MAX) {
           closed = false;
           break;
         }
         queue.push(c);
       }
-      if (!closed) break;
     }
-    // Les cases déjà vues forment avec le départ une même zone : fermée (toutes) ou trop grande (toutes ouvertes).
-    for (const k of seen) this.confinedCache.set(k, closed);
-    return closed;
+    const fill = closed && (source || queue.length <= volume / COVER_DEPTH + 1e-9);
+    // Les cases explorées forment une même zone : elles partagent le résultat.
+    const until = this.tickCount + REGION_TTL;
+    for (const k of seen) this.confinedCache.set(k, { fill, until });
+    return fill;
   }
 
   /** Phase verticale : réaction lave/eau, puis chute dans la cellule du dessous. */
@@ -373,7 +393,7 @@ export class FluidSim {
         }
         const dh = hereHead - this.head(x + dx, y, z + dz, side);
         // L'eau n'avance que si ce qu'elle apporte forme une couche d'épaisseur minimale : sinon elle reste où elle est (pas de fond d'eau infime partout).
-        if (dh > eps && (side.kind === "fluid" ? side.v : 0) + K * dh >= MIN_VOLUME) {
+        if (dh > eps && (conf || (side.kind === "fluid" ? side.v : 0) + K * dh >= MIN_VOLUME)) {
           const c = this.world.canon(x + dx, z + dz)!;
           options.push({ tx: c.x, tz: c.z, dh });
         }

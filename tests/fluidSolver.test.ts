@@ -153,24 +153,39 @@ describe("surface couverte par une quantité d'eau finie", () => {
     for (let z = 0; z < blocks; z++) t.world.setBlock(-2, 0, z, t.water(FLUID_LEVELS));
     let total = 0;
     let wet = 0;
+    const volumes: number[] = [];
     t.run(30000);
     for (let z = 0; z < d; z++) for (let x = -2; x <= w - 3; x++) {
       const v = t.sim.volumeAt(x, 0, z);
       total += v;
+      volumes.push(v);
       if (v > 0.5) wet++;
     }
-    return { total, wet };
+    return { total, wet, volumes };
   };
+
+  it("2 blocs d'eau dans une zone de 16 cases la remplissent toutes, à plat", () => {
+    const r = spill(4, 4, 2);
+    expect(r.wet).toBe(16);
+    expect(Math.max(...r.volumes) - Math.min(...r.volumes)).toBeLessThan(0.3);
+    expect(r.total).toBeCloseTo(2 * FLUID_LEVELS, 1);
+  }, 30000);
+
+  it("dans une zone de 20 cases (plus que 16), l'eau se propage sans la couvrir entièrement", () => {
+    const r = spill(5, 4, 2);
+    expect(r.wet).toBeLessThan(20);
+    expect(r.total).toBeGreaterThan(2 * FLUID_LEVELS * 0.9);
+  }, 30000);
 
   it("2 blocs d'eau ne couvrent qu'une zone limitée, quelle que soit la taille de la cuvette", () => {
     const small = spill(12, 6, 2);
-    const medium = spill(30, 10, 2); // moins de 400 cases : cuvette fermée
-    const large = spill(60, 10, 2); // plus de 400 cases : sol ouvert
+    const medium = spill(30, 10, 2);
+    const large = spill(60, 10, 2);
     for (const r of [small, medium, large]) {
       expect(r.wet).toBeLessThanOrEqual(24); // 2 blocs : au plus quelques dizaines de cases, jamais toute la cuvette
       expect(r.total).toBeGreaterThan(2 * FLUID_LEVELS * 0.9); // et l'eau n'a pas disparu pour autant
       expect(r.total).toBeLessThanOrEqual(2 * FLUID_LEVELS + 1e-6);
     }
-    expect(Math.abs(medium.wet - large.wet)).toBeLessThanOrEqual(10); // pas de saut de comportement au passage de 400 cases
+    expect(Math.abs(medium.wet - large.wet)).toBeLessThanOrEqual(10); // même comportement quelle que soit la taille
   }, 30000);
 });
