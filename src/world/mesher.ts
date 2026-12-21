@@ -40,6 +40,8 @@ const FACES: Face[] = [
 
 /** Les clés de sommets du dessous d'une cellule suspendue sont décalées de cette valeur (au-delà de toute clé de dessus). */
 export const HANG_KEY = 8192;
+/** Un sommet « suiveur » partage l'animation du coin dont la clé est (valeur - FOLLOW_KEY), mais garde sa hauteur fixe : il glisse avec lui au lieu de sauter. */
+export const FOLLOW_KEY = 1 << 20;
 
 const srgbToLinear = (c: number) => Math.pow(c / 255, 2.2);
 
@@ -153,7 +155,13 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
                 fTops.push(cy ? -1 : HANG_KEY + corner); // seule la face du bas, qui descend, est animée
               } else {
                 fPositions.push(x + cx, y + (cy ? (aboveSame ? 1 : cornerHeight(x + cx, y, z + cz, fl.fluid)) : 0), z + cz);
-                fTops.push(cy && !aboveSame ? corner : -1);
+                if (cy) {
+                  // Sommet de paroi au plafond d'une cellule sous du fluide : il suit le coin de surface voisin au lieu de sauter.
+                  fTops.push(aboveSame ? FOLLOW_KEY + corner : corner);
+                } else if (y >= 1 && belowSame && cornerHeight(x + cx, y - 1, z + cz, fl.fluid) >= 1 - 1e-3) {
+                  // Pied de paroi posé sur une surface du dessous qui monte jusqu'au plafond de sa case : il la suit.
+                  fTops.push(FOLLOW_KEY + ((y - 1) * 17 + z + cz) * 17 + x + cx);
+                } else fTops.push(-1);
               }
               fNormals.push(dx, dy, dz);
               fColors.push(r, g, b, fdef.alpha);

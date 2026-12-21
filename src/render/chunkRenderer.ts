@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { CHUNK_SIZE, chunkKey } from "../world/chunk";
 import { IDENTITY, type Placement } from "../world/topology";
-import { HANG_KEY, meshChunk } from "../world/mesher";
+import { FOLLOW_KEY, HANG_KEY, meshChunk } from "../world/mesher";
 import type { World } from "../world/world";
 
 export interface ChunkRendererOptions {
@@ -200,11 +200,17 @@ export class ChunkRenderer {
       const aTop = new Float32Array(n);
       const now = performance.now() / 1000;
       tops = new Map();
+      const followers: number[] = [];
       for (let i = 0; i < n; i++) {
         const k = data.fluid.tops[i]!;
         const y = data.fluid.positions[i * 3 + 1]!;
         if (k < 0) {
           aPrev[i] = y;
+          continue;
+        }
+        if (k >= FOLLOW_KEY) {
+          aPrev[i] = y;
+          followers.push(i);
           continue;
         }
         const hung = k >= HANG_KEY;
@@ -220,6 +226,14 @@ export class ChunkRenderer {
         }
         aPrev[i] = top.prev;
         aBirth[i] = top.birth;
+      }
+      // Les suiveurs partagent le départ et l'horaire du coin qu'ils suivent (s'il est animé dans ce maillage) ; sinon ils restent fixes.
+      for (const i of followers) {
+        const lead = tops.get(data.fluid.tops[i]! - FOLLOW_KEY);
+        if (!lead) continue;
+        aTop[i] = 1;
+        aPrev[i] = lead.prev;
+        aBirth[i] = lead.birth;
       }
       const fg = new THREE.BufferGeometry();
       fg.setAttribute("position", new THREE.BufferAttribute(data.fluid.positions, 3));

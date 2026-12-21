@@ -1,7 +1,7 @@
 import { createGenerator, SEA_LEVEL, terrainHeight } from "../src/world/worldgen";
 import { createTorusGenerator } from "../src/world/torusGen";
 import { Game } from "../src/game";
-import { HANG_KEY, meshChunk } from "../src/world/mesher";
+import { FOLLOW_KEY, HANG_KEY, meshChunk } from "../src/world/mesher";
 import { describe, expect, it } from "vitest";
 import { Bounded } from "../src/world/bounded";
 import { createDefaultRegistry, FLUID_LEVELS } from "../src/world/blocks";
@@ -554,5 +554,23 @@ describe("maillage étanche", () => {
       if (!touchesSolid) open.push(key);
     }
     expect(open).toEqual([]);
+  });
+});
+
+describe("joint vertical", () => {
+  it("le pied de la cellule qui commence à se remplir suit la surface voisine du dessous (aucun saut au raccord)", () => {
+    const t = make();
+    t.put("base:water", 2, 0, 2); // dessous plein
+    t.put("base:water", 3, 0, 2); // voisine du dessous, à l'air libre
+    t.put("base:water", 2, 1, 2, 3); // cellule du dessus qui commence à se remplir
+    const f = meshChunk(t.world, t.world.getChunk(0, 0, 0)).fluid!;
+    const idx: number[] = [];
+    for (let i = 0; i < f.tops.length; i++) if (f.tops[i]! >= FOLLOW_KEY && Math.abs(f.positions[i * 3 + 1]! - 1) < 1e-9) idx.push(i);
+    expect(idx.length).toBeGreaterThan(0);
+    // ceux du raccord avec la voisine (x = 3) suivent un coin de surface qui existe bien dans ce maillage
+    const keys = new Set(Array.from(f.tops).filter((k) => k >= 0 && k < FOLLOW_KEY));
+    const joint = idx.filter((i) => f.positions[i * 3] === 3);
+    expect(joint.length).toBeGreaterThan(0);
+    for (const i of joint) expect(keys.has(f.tops[i]! - FOLLOW_KEY)).toBe(true);
   });
 });
