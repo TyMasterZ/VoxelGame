@@ -47,6 +47,11 @@ const K = 0.2;
 const EPS = 2 / FLUID_LEVELS;
 /** Un film plus mince que ça (en fraction de cellule) se dirige vers le trou le plus proche au lieu de caler. */
 const FILM = 1 / 8;
+/** Dans une cuvette fermée (canal, bassin : la couche de la cellule est cernée de solide sur au plus `CONFINED_MAX` cases), l'eau s'égalise presque complètement : plus de pente, et une source remplit jusqu'à sa hauteur. */
+const EPS_CONFINED = 1 / 1024;
+const CONFINED_MAX = 400;
+/** Passes d'étalement par pas dans une cuvette fermée : l'égalisation sur de longues distances est sinon trop lente. */
+const CONFINED_PASSES = 3;
 const FULL = 1 - 1e-9;
 const HORIZONTAL: readonly (readonly [number, number])[] = [
   [0, -1],
@@ -73,11 +78,14 @@ export class FluidSim {
   /** Volume précis des cellules dont le volume n'est pas exactement niveau/16 (y compris les films trop minces pour un bloc). */
   private precise = new Map<number, { fluid: string; v: number }>();
   private applying = false;
+  /** Cache de `confined` (clé de cellule → la couche y est-elle une cuvette fermée) ; vidé dès qu'un bloc change de l'extérieur. */
+  private confinedCache = new Map<number, boolean>();
   private tickCount = 0;
 
   constructor(private world: World) {
     world.addChangeListener((x, y, z) => {
       if (this.applying) return;
+      this.confinedCache.clear();
       this.precise.delete(keyOf(x, y, z)); // modifié de l'extérieur (joueur, mod) : le bloc fait foi
       this.activateAround(x, y, z);
     });
@@ -195,7 +203,8 @@ export class FluidSim {
         const [x, y, z] = decode(key);
         this.fall(x, y, z, key);
       }
-      this.spread(batch);
+      this.spread(batch, false);
+      for (let pass = 1; pass < CONFINED_PASSES; pass++) this.spread(batch, true);
     } finally {
       this.applying = false;
     }
@@ -254,6 +263,38 @@ export class FluidSim {
     return y + cell.v;
   }
 
+  /** Vrai si la cellule appartient à une cuvette fermée de sa couche (au plus `CONFINED_MAX` cases communicantes, sans passage vers l'extérieur). */
+  private confined(x: number, y: number, z: number): boolean {
+    const start = this.world.canon(x, z);
+    if (!start) return false;
+    const startKey = keyOf(start.x, y, start.z);
+    const cached = this.confinedCache.get(startKey);
+    if (cached !== undefined) return cached;
+    const seen = new Set<number>([startKey]);
+    const queue: { x: number; z: number }[] = [start];
+    let closed = true;
+    for (let i = 0; i < queue.length; i++) {
+      const node = queue[i]!;
+      for (const [dx, dz] of HORIZONTAL) {
+        const c = this.world.canon(node.x + dx, node.z + dz);
+        if (!c) continue;
+        const k = keyOf(c.x, y, c.z);
+        if (seen.has(k)) continue;
+        seen.add(k);
+        if (this.read(c.x, y, c.z).kind === "blocked") continue;
+        if (seen.size > CONFINED_MAX) {
+          closed = false;
+          break;
+        }
+        queue.push(c);
+      }
+      if (!closed) break;
+    }
+    if (closed) for (const k of seen) this.confinedCache.set(k, true);
+    else this.confinedCache.set(startKey, false);
+    return closed;
+  }
+
   /** Phase verticale : réaction lave/eau, puis chute dans la cellule du dessous. */
   private fall(x: number, y: number, z: number, key: number): void {
     const here = this.read(x, y, z);
@@ -280,7 +321,7 @@ export class FluidSim {
   }
 
   /** Phase horizontale : débits simultanés vers les 4 voisins (instantané), bornés puis appliqués dans un ordre fixe. */
-  private spread(batch: readonly number[]): void {
+  private spread(batch: readonly number[], confinedOnly: boolean): void {
     interface Transfer {
       from: number;
       to: number;
@@ -302,7 +343,10 @@ export class FluidSim {
       // Posé sur du solide, le fluide peut couler par-dessus un bord ; posé sur du fluide (une colonne qui se remplit), il ne
       // s'écarte que vers des cases elles-mêmes soutenues : la couche du dessous se remplit d'abord, sans éclaboussures.
       const onSolid = hereBelow.kind === "blocked";
+      const conf = this.confined(x, y, z);
+      if (confinedOnly && !conf) continue;
       const hereHead = this.head(x, y, z, here);
+      const eps = conf ? EPS_CONFINED : EPS;
       const options: { tx: number; tz: number; dh: number }[] = [];
       const drops: { tx: number; tz: number }[] = [];
       let waiting = false;
@@ -321,20 +365,20 @@ export class FluidSim {
           continue;
         }
         const dh = hereHead - this.head(x + dx, y, z + dz, side);
-        if (dh > EPS) {
+        if (dh > eps) {
           const c = this.world.canon(x + dx, z + dz)!;
           options.push({ tx: c.x, tz: c.z, dh });
         }
       }
       if (waiting) this.active.add(key);
-      if (options.length === 0 && drops.length === 0) {
-        // Film mince qui n'avance plus : s'il existe un trou à proximité, la cellule s'y dirige.
+      if (drops.length === 0 && (options.length === 0 || (!here.source && onSolid && here.v < FILM))) {
+        // Film mince : s'il existe un trou à proximité, la cellule s'y dirige (elle ne s'étale pas en couche toujours plus fine).
         const dir = here.source || !onSolid || here.v >= FILM ? null : this.towardDrop(x, y, z, here.fluid);
         if (dir) drops.push(dir);
-        else continue;
+        else if (options.length === 0) continue;
       }
       // L'étalement va deux fois moins vite que la chute (et la viscosité le ralentit encore).
-      if (this.tickCount % (def.viscosity * 2) !== 0) {
+      if (this.tickCount % (def.viscosity * (conf ? 1 : 2)) !== 0) {
         this.active.add(key);
         continue;
       }

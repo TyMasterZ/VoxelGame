@@ -109,3 +109,36 @@ describe("solveur hydraulique : volumes fractionnaires", () => {
     }
   });
 });
+
+describe("cuvettes fermées : l'eau s'aplanit", () => {
+  it("un canal à la hauteur de la source se remplit sur toute sa longueur, jusqu'à la hauteur de la source", () => {
+    const t = make();
+    t.room(0, 29, 0, 0); // canal de 30 cases, 1 de large
+    t.world.setBlock(0, 0, 0, t.water("source"));
+    t.run(20000);
+    for (let x = 1; x <= 29; x++) expect(t.sim.volumeAt(x, 0, 0)).toBeGreaterThan(FLUID_LEVELS - 0.5);
+  });
+
+  it("l'eau d'un canal fermé, source coupée ou non, ne garde pas de pente : surface plane", () => {
+    const t = make();
+    t.room(0, 19, 0, 0);
+    for (let x = 0; x <= 3; x++) t.world.setBlock(x, 0, 0, t.water(FLUID_LEVELS)); // 4 blocs d'eau à un bout
+    t.run(20000);
+    const volumes = Array.from({ length: 20 }, (_, x) => t.sim.volumeAt(x, 0, 0));
+    expect(Math.max(...volumes) - Math.min(...volumes)).toBeLessThan(0.5); // moins d'un demi-niveau d'écart sur 20 cases
+    expect(volumes.reduce((a, b) => a + b, 0)).toBeCloseTo(4 * FLUID_LEVELS, 6);
+  });
+
+  it("une pente laissée par une source coupée finit aplanie", () => {
+    const t = make();
+    t.room(0, 11, 0, 0);
+    t.world.setBlock(0, 0, 0, t.water("source"));
+    t.run(2000);
+    t.world.setBlock(0, 0, 0, 0); // coupée
+    // on retire de l'eau au bout pour fabriquer une pente
+    for (let x = 6; x <= 11; x++) t.world.setBlock(x, 0, 0, 0);
+    t.run(20000);
+    const volumes = Array.from({ length: 12 }, (_, x) => t.sim.volumeAt(x, 0, 0));
+    expect(Math.max(...volumes) - Math.min(...volumes)).toBeLessThan(0.5);
+  });
+});
