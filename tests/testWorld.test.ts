@@ -3,7 +3,7 @@ import { createDefaultRegistry, FLUID_LEVELS } from "../src/world/blocks";
 import { FluidSim } from "../src/world/fluids";
 import { Bounded } from "../src/world/bounded";
 import { parseProfile } from "../src/world/profile";
-import { TEST_BASIN_DEPTH, TEST_BASIN_RADIUS, TEST_GROUND, createTestGenerator, testScenarioCell } from "../src/world/testWorld";
+import { TEST_BASIN_DEPTH, TEST_BASIN_RADIUS, TEST_GROUND, createTestGenerator, testFeatureColumn, testScenarioCell } from "../src/world/testWorld";
 import { withBedrockFloor } from "../src/world/worldgen";
 import { World } from "../src/world/world";
 
@@ -59,5 +59,59 @@ describe("monde de test", () => {
     let wet = 0;
     for (let dz = 6; dz <= 12; dz++) for (let dx = -4; dx <= 3; dx++) if (sim.volumeAt(c + dx, TEST_GROUND, c + dz) > 0) wet++;
     expect(wet).toBe(18);
+  });
+
+  const nameAt = (w: World, c: number, dx: number, y: number, dz: number) => w.registry.get(w.getBlock(c + dx, y, c + dz)).name;
+
+  it("relief : la cascade (plateau de 4 blocs, bassin de sources, canal, vanne, bassin d'arrivée)", () => {
+    const { registry, world, c } = make();
+    expect(nameAt(world, c, 28, 28, 4)).toBe("base:grass"); // plateau
+    expect(nameAt(world, c, 28, 29, 4)).toBe("base:air");
+    for (const y of [27, 28]) expect(registry.get(world.getBlock(c + 26, y, c + 7)).fluid?.source).toBe(true); // bassin de sources
+    expect(nameAt(world, c, 24, 28, 7)).toBe("base:grass"); // la vanne
+    expect(nameAt(world, c, 23, 28, 7)).toBe("base:air"); // le canal, creusé d'un bloc
+    expect(nameAt(world, c, 23, 27, 7)).toBe("base:grass");
+    expect(nameAt(world, c, 19, 24, 7)).toBe("base:air"); // l'arrivée, creusée d'un bloc dans le sol
+    expect(nameAt(world, c, 19, 23, 7)).toBe("base:grass");
+  });
+
+  it("cascade : la vanne cassée, l'eau tombe du plateau et remplit le bassin d'arrivée", () => {
+    const { registry, world, c } = make();
+    const sim = new FluidSim(world);
+    world.setBlock(c + 24, 28, c + 7, 0);
+    for (let i = 0; i < 400; i++) sim.step();
+    expect(registry.get(world.getBlock(c + 21, 26, c + 7)).fluid).toBeDefined(); // la chute
+    let wet = 0;
+    for (let dz = 5; dz <= 9; dz++) for (let dx = 18; dx <= 21; dx++) if (registry.get(world.getBlock(c + dx, 24, c + dz)).fluid) wet++;
+    expect(wet).toBe(20);
+  });
+
+  it("relief : la rivière en escalier (source, vanne, 4 paliers qui descendent d'un bloc, lac)", () => {
+    const { registry, world, c } = make();
+    expect(registry.get(world.getBlock(c + 33, 24, c + 8)).fluid?.source).toBe(true);
+    expect(nameAt(world, c, 34, 24, 8)).toBe("base:grass"); // la vanne
+    for (const [dx, floor] of [[36, 23], [39, 22], [42, 21], [45, 20]] as const) {
+      expect(nameAt(world, c, dx, floor, 8)).toBe("base:grass"); // le fond du palier
+      expect(nameAt(world, c, dx, floor + 1, 8)).toBe("base:air");
+    }
+    expect(nameAt(world, c, 40, 24, 7)).toBe("base:grass"); // les berges restent au niveau du sol
+  });
+
+  it("rivière : la vanne cassée, l'eau descend les paliers jusqu'au lac", () => {
+    const { registry, world, c } = make();
+    const sim = new FluidSim(world);
+    world.setBlock(c + 34, 24, c + 8, 0);
+    for (let i = 0; i < 700; i++) sim.step();
+    for (const [dx, y] of [[36, 24], [42, 22], [45, 21]] as const) expect(registry.get(world.getBlock(c + dx, y, c + 8)).fluid).toBeDefined();
+  });
+
+  it("relief : l'escalier de 7 marches d'un bloc, pour verser de l'eau à la main", () => {
+    const { world, c } = make();
+    for (let dx = -15; dx <= -9; dx++) {
+      const top = TEST_GROUND + (dx + 15);
+      expect(testFeatureColumn(dx, 5)?.top).toBe(top);
+      expect(nameAt(world, c, dx, top, 5)).toBe("base:grass");
+      expect(nameAt(world, c, dx, top + 1, 5)).toBe("base:air");
+    }
   });
 });
