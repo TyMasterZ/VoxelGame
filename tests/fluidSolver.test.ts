@@ -166,26 +166,25 @@ describe("surface couverte par une quantité d'eau finie", () => {
     return { total, wet, volumes };
   };
 
-  it("2 blocs d'eau dans une zone de 16 cases la remplissent toutes, à plat", () => {
-    const r = spill(4, 4, 2);
-    expect(r.wet).toBe(16);
+  it("1 bloc d'eau dans une zone de 9 cases la remplit toute, à plat", () => {
+    const r = spill(3, 3, 1);
+    expect(r.wet).toBe(9);
     expect(Math.max(...r.volumes) - Math.min(...r.volumes)).toBeLessThan(0.3);
-    expect(r.total).toBeCloseTo(2 * FLUID_LEVELS, 1);
+    expect(r.total).toBeCloseTo(FLUID_LEVELS, 1);
   }, 30000);
 
-  it("dans une zone de 20 cases (plus que 16), l'eau avance jusqu'au bout puis s'évapore depuis le front", () => {
-    const early = spill(5, 4, 2, 40);
-    expect(early.wet).toBeGreaterThanOrEqual(16); // elle s'est propagée sur (au moins) les 16 cases
-    expect(early.total).toBeGreaterThan(2 * FLUID_LEVELS * 0.8);
-    const late = spill(5, 4, 2);
+  it("dans une zone de 10 cases (plus que 9), l'eau avance jusqu'au bout puis s'évapore depuis le front", () => {
+    const early = spill(5, 2, 1, 4);
+    expect(early.wet).toBeGreaterThanOrEqual(6); // elle s'est propagée sur la zone
+    const late = spill(5, 2, 1);
     expect(late.total).toBeLessThan(0.5); // évaporation totale
   }, 30000);
 
-  it("dans une très grande zone, l'eau se propage à la même vitesse puis s'évapore entièrement", () => {
-    const early = spill(60, 10, 2, 40);
-    expect(early.wet).toBeGreaterThanOrEqual(8);
-    expect(early.total).toBeLessThanOrEqual(2 * FLUID_LEVELS + 1e-6);
-    const late = spill(60, 10, 2);
+  it("dans une très grande zone, l'eau se propage puis s'évapore entièrement", () => {
+    const early = spill(60, 10, 1, 6);
+    expect(early.wet).toBeGreaterThanOrEqual(5);
+    expect(early.total).toBeLessThanOrEqual(FLUID_LEVELS + 1e-6);
+    const late = spill(60, 10, 1);
     expect(late.total).toBeLessThan(0.5);
   }, 30000);
 });

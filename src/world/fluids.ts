@@ -53,16 +53,16 @@ const FILM = 1 / 8;
  * sa hauteur. Si la zone est plus grande, l'eau se propage seulement tant qu'elle garde une couche d'épaisseur minimale, et s'évapore sinon.
  */
 const EPS_CONFINED = 1 / 1024;
-/** Profondeur qu'une quantité d'eau finie recouvre : 2 blocs d'eau couvrent 16 cases (un huitième de bloc, 2 niveaux). */
-const COVER_DEPTH = 1 / 8;
+/** Profondeur qu'une quantité d'eau finie recouvre : un bloc d'eau couvre 9 cases (un neuvième de bloc, soit 1,8 niveau, affiché 2). */
+const COVER_DEPTH = 1 / 9;
 /** Taille maximale d'une zone explorée (au-delà : sol ouvert) ; borne le coût de l'exploration. */
 const REGION_MAX = 4096;
 /** Durée de validité d'une zone mémorisée, en pas. */
 const REGION_TTL = 20;
 /** Volume minimal d'une couche d'eau (un demi-niveau : en dessous le bloc serait de l'air) : une couche plus mince qui n'avance plus s'évapore, quelle que soit la taille de la zone. */
 const MIN_VOLUME = 1 / (2 * FLUID_LEVELS);
-/** Nombre de pas pendant lesquels une couche trop mince doit rester immobile avant de s'évaporer : 1 s à 20 Hz. */
-const EVAPORATE_AFTER = 20;
+/** Nombre de pas d'immobilité avant qu'une case du front s'évapore : l'évaporation recule d'une case au rythme dont l'eau avance. */
+const EVAPORATE_AFTER = 2;
 /** Passes d'étalement par pas dans une cuvette fermée : l'égalisation sur de longues distances est sinon trop lente. */
 const CONFINED_PASSES = 3;
 const FULL = 1 - 1e-9;
@@ -415,10 +415,14 @@ export class FluidSim {
       }
       // Couche trop mince pour exister, qui ne va pas vers un trou : si elle le reste (même alimentée), elle s'évapore. Étaler trop peu
       // d'eau sur trop de surface la fait donc disparaître par le bord : l'eau ne couvre que ce qu'elle peut couvrir à épaisseur minimale.
-      if (!confinedOnly) {
+      // Une case ne compte son immobilité qu'aux pas où elle peut agir (un fluide visqueux avance plus lentement : il s'évapore aussi plus lentement).
+      const acts = this.tickCount % (def.viscosity * (fast ? 1 : 2)) === 0;
+      if (!confinedOnly && !acts) {
+        if (this.thinTicks.has(key)) this.active.add(key);
+      } else if (!confinedOnly) {
         // Hors zone à remplir à plat, une couche plus mince que `COVER_DEPTH` qui n'avance pas s'évapore aussi (sauf si elle continue de se remplir).
         // Front de l'eau finie : une case au bord de la zone couverte, qui ne peut plus avancer, s'évapore ; la suivante devient le front.
-        const stuckThin = !conf && !zone.source && !waiting && options.length === 0 && dryFront && here.v <= COVER_DEPTH + 1e-9;
+        const stuckThin = !conf && !zone.source && !waiting && options.length === 0 && (dryFront ? here.v <= COVER_DEPTH + 1e-9 : here.v < COVER_DEPTH - 1e-6);
         if (!here.source && drops.length === 0 && (here.v < MIN_VOLUME || stuckThin)) {
           const prev = this.thinTicks.get(key);
           const n = prev && here.v <= prev.v + 1e-9 ? prev.n + 1 : 1;

@@ -110,10 +110,13 @@ describe("simulation de fluides", () => {
 
   it("tore : l'eau passe de l'autre côté", () => {
     const t = make(new Torus(2));
-    t.put("base:water", 0, 4, 0);
-    t.run(80);
-    expectKept(t.volume(0, 31, 0, 10, 0, 31), FLUID_LEVELS);
-    expect(t.level(31, 0, 0) + t.level(31, 0, 1) + t.level(31, 0, 31)).toBeGreaterThan(0);
+    t.put("base:water", 30, 4, 0);
+    let wrapped = 0;
+    for (let i = 0; i < 120; i++) {
+      t.sim.step();
+      wrapped = Math.max(wrapped, t.sim.volumeAt(0, 0, 0), t.sim.volumeAt(1, 0, 0)); // de l'autre côté du bord
+    }
+    expect(wrapped).toBeGreaterThan(0);
   });
 
   it("lave + eau : obsidienne, l'eau perd un niveau", () => {
