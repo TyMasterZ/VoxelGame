@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createDefaultRegistry, FLUID_LEVELS } from "../src/world/blocks";
 import { CHUNK_SIZE } from "../src/world/chunk";
-import { FluidSim } from "../src/world/fluids";
+import { FED_REACH, FluidSim } from "../src/world/fluids";
 import { World } from "../src/world/world";
 
 /** Monde plat : un sol de pierre à y = -1, le reste est de l'air. */
@@ -114,12 +114,20 @@ describe("solveur hydraulique : volumes fractionnaires", () => {
 });
 
 describe("cuvettes fermées : l'eau s'aplanit", () => {
-  it("un canal à la hauteur de la source se remplit sur toute sa longueur, jusqu'à la hauteur de la source", () => {
-    const t = make();
-    t.room(0, 29, 0, 0); // canal de 30 cases, 1 de large
-    t.world.setBlock(0, 0, 0, t.water("source"));
-    t.run(20000);
-    for (let x = 1; x <= 29; x++) expect(t.sim.volumeAt(x, 0, 0)).toBeGreaterThan(FLUID_LEVELS - 0.5);
+  it("un canal fermé alimenté par une source suit la même pente qu'en terrain ouvert, et s'arrête à sa portée", () => {
+    const profile = (closed: boolean) => {
+      const t = make();
+      if (closed) t.room(0, 29, 0, 0); // canal de 30 cases, 1 de large
+      t.world.setBlock(0, 0, 0, t.water("source"));
+      t.run(5000);
+      expect(t.sim.activeCount).toBe(0); // l'eau se met au repos
+      return Array.from({ length: 30 }, (_, x) => t.sim.volumeAt(x, 0, 0));
+    };
+    for (const levels of [profile(true), profile(false)]) {
+      expect(levels[4]!).toBeGreaterThan(0);
+      for (let x = 1; x < 30; x++) expect(levels[x]!).toBeLessThanOrEqual(x === 1 ? FLUID_LEVELS : levels[x - 1]! + 1e-9);
+      for (let x = FED_REACH + 1; x < 30; x++) expect(levels[x]!).toBe(0);
+    }
   });
 
   it("l'eau d'un canal fermé, source coupée ou non, ne garde pas de pente : surface plane", () => {
@@ -174,19 +182,16 @@ describe("surface couverte par une quantité d'eau finie", () => {
     expect(r.total).toBeCloseTo(FLUID_LEVELS, 1);
   }, 30000);
 
-  it("dans une zone de 10 cases (plus que 9), l'eau avance jusqu'au bout puis s'évapore depuis le front", () => {
-    const early = spill(5, 2, 1, 4);
-    expect(early.wet).toBeGreaterThanOrEqual(6); // elle s'est propagée sur la zone
-    const late = spill(5, 2, 1);
-    expect(late.total).toBeLessThan(0.5); // évaporation totale
+  it("1 bloc d'eau reste entier dans une zone de 10 cases comme dans une zone de 9 : pas de seuil", () => {
+    expect(spill(5, 2, 1).total).toBeCloseTo(FLUID_LEVELS, 1);
   }, 30000);
 
-  it("dans une très grande zone, l'eau se propage puis s'évapore entièrement", () => {
-    const early = spill(60, 10, 1, 6);
-    expect(early.wet).toBeGreaterThanOrEqual(5);
-    expect(early.total).toBeLessThanOrEqual(FLUID_LEVELS + 1e-6);
-    const late = spill(60, 10, 1);
-    expect(late.total).toBeLessThan(0.5);
+  it("dans une très grande zone, l'eau finie forme une flaque et reste", () => {
+    const r = spill(60, 10, 1);
+    expect(r.total).toBeGreaterThan(FLUID_LEVELS * 0.95); // seules des traces de moins d'un demi-niveau peuvent s'évaporer
+    expect(r.total).toBeLessThanOrEqual(FLUID_LEVELS + 1e-6);
+    expect(r.wet).toBeGreaterThanOrEqual(8);
+    expect(r.wet).toBeLessThanOrEqual(16);
   }, 30000);
 
   it("poser des blocs d'eau sur une zone de 9 cases les additionne : 9 blocs la remplissent entièrement", () => {
@@ -205,7 +210,7 @@ describe("surface couverte par une quantité d'eau finie", () => {
     for (const [x, z] of cells) expect(t.sim.volumeAt(x, 0, z)).toBeGreaterThan(FLUID_LEVELS - 0.01);
   }, 30000);
 
-  it("délai de grâce : chaque bloc posé relance 0,5 s ; 2 blocs posés à 0,4 s d'écart remplissent les 18 cases", () => {
+  it("2 blocs posés à 0,4 s d'écart remplissent les 18 cases", () => {
     const t = make();
     t.room(0, 5, 0, 2); // 18 cases : 1 bloc n'en couvre que 9, 2 blocs en couvrent 18
     t.world.setBlock(0, 0, 0, t.water(FLUID_LEVELS));
@@ -216,12 +221,12 @@ describe("surface couverte par une quantité d'eau finie", () => {
     expect(t.sim.totalVolume(0, 5, 0, 1, 0, 2)).toBeCloseTo(2 * FLUID_LEVELS, 3);
   }, 30000);
 
-  it("sans second bloc, l'eau qui ne couvre pas la zone s'évapore une fois le délai de grâce écoulé", () => {
+  it("sans second bloc, le premier reste en flaque sans s'évaporer", () => {
     const t = make();
     t.room(0, 5, 0, 2);
     t.world.setBlock(0, 0, 0, t.water(FLUID_LEVELS));
-    t.run(400); // 20 s : au-delà du délai de grâce (0,5 s)
-    expect(t.sim.totalVolume(0, 5, 0, 1, 0, 2)).toBeLessThan(0.5);
+    t.run(400);
+    expect(t.sim.totalVolume(0, 5, 0, 1, 0, 2)).toBeGreaterThan(FLUID_LEVELS * 0.95);
   }, 30000);
 
   it("un bloc d'eau qui tombe dans une cuvette de 9 cases la remplit sans s'évaporer, quelle que soit la hauteur de chute", () => {
@@ -236,7 +241,7 @@ describe("surface couverte par une quantité d'eau finie", () => {
     }
   }, 30000);
 
-  it("2 blocs d'eau venus d'une source (presque 1 bloc par case) couvrent bien 18 cases une fois la source coupée", () => {
+  it("l'eau venue d'une source devient finie une fois la source coupée : elle garde son volume et couvre les 18 cases", () => {
     const t = make();
     for (let x = -3; x <= 6; x++) for (let z = -3; z <= 3; z++) t.world.setBlock(x, 0, z, t.stone); // bloc de pierre, creusé ensuite
     for (let x = 0; x <= 1; x++) t.world.setBlock(x, 0, 0, 0);
@@ -244,22 +249,24 @@ describe("surface couverte par une quantité d'eau finie", () => {
     t.world.setBlock(-1, 0, 0, t.registry.fluidBlock("base:water", "source"));
     t.sim.activateAround(-1, 0, 0);
     t.run(400);
-    t.world.setBlock(-1, 0, 0, t.stone); // source coupée : 2 blocs, à un millième près
+    const before = t.sim.totalVolume(0, 6, 0, 1, -3, 3);
+    expect(before).toBeGreaterThan(1.5 * FLUID_LEVELS); // les deux cases suivent la pente de la source
+    t.world.setBlock(-1, 0, 0, t.stone); // source coupée
     t.run(400);
     t.world.setBlock(2, 0, 0, 0); // la cloison est cassée : 18 cases
     t.run(1000);
-    expect(t.sim.totalVolume(0, 6, 0, 1, -3, 3)).toBeGreaterThan(2 * FLUID_LEVELS * 0.99);
+    expect(t.sim.totalVolume(0, 6, 0, 1, -3, 3)).toBeCloseTo(before, 1);
   }, 30000);
 
-  it("niveau de la mer : l'eau en trop au-dessus d'une nappe pleine à ce niveau est absorbée, la nappe ne bouge pas", () => {
-    const t = make(0); // la mer affleure en y = 0
-    const sim = t.sim;
-    t.room(0, 2, 0, 2);
-    for (let z = 0; z <= 2; z++) for (let x = 0; x <= 2; x++) t.world.setBlock(x, 0, z, t.water(FLUID_LEVELS));
-    t.world.setBlock(1, 1, 1, t.water(FLUID_LEVELS / 2)); // de l'eau versée par-dessus le lac plein
-    for (let i = 0; i < 40; i++) sim.step();
-    expect(sim.totalVolume(0, 2, 1, 3, 0, 2)).toBeCloseTo(0, 6); // absorbée
-    expect(sim.totalVolume(0, 2, 0, 0, 0, 2)).toBeCloseTo(9 * FLUID_LEVELS, 6); // le lac est inchangé
+  it("niveau de la mer : l'eau versée sur un lac de sources est absorbée, mais un bassin de joueur à la même hauteur garde la sienne", () => {
+    for (const natural of [true, false]) {
+      const t = make(0); // la mer affleure en y = 0
+      t.room(0, 2, 0, 2);
+      for (let z = 0; z <= 2; z++) for (let x = 0; x <= 2; x++) t.world.setBlock(x, 0, z, t.water(natural ? "source" : FLUID_LEVELS));
+      t.world.setBlock(1, 1, 1, t.water(FLUID_LEVELS));
+      for (let i = 0; i < 200; i++) t.sim.step();
+      expect(t.sim.totalVolume(0, 2, 1, 3, 0, 2)).toBeCloseTo(natural ? 0 : FLUID_LEVELS, 6);
+    }
   });
 
   it("niveau de la mer : une source qui alimente un lac déjà plein n'inonde pas le sol autour", () => {
@@ -275,4 +282,109 @@ describe("surface couverte par une quantité d'eau finie", () => {
     expect(outside).toBe(0); // rien ne s'étale autour
     expect(sim.activeCount).toBeLessThan(40);
   }, 30000);
+});
+
+describe("répartition du calcul", () => {
+  it("budget dépassé : une goutte en altitude n'attend pas derrière les cases basses sans cesse réactivées", () => {
+    const t = make();
+    for (let y = 0; y <= 2; y++) for (let z = 0; z < 8; z++) for (let x = 0; x < 8; x++) t.world.setBlock(x, y, z, t.water(FLUID_LEVELS));
+    t.world.setBlock(-30, 12, -30, t.water(FLUID_LEVELS));
+    let steps = 0;
+    while (t.sim.volumeAt(-30, 12, -30) > FLUID_LEVELS - 0.01 && steps < 400) {
+      t.sim.step(64); // bien moins que le nombre de cases actives
+      steps++;
+    }
+    expect(steps).toBeLessThan(60);
+  });
+
+  it("recherche de trou partagée : des films de part et d'autre d'un trou s'y vident tous", () => {
+    const t = make();
+    t.room(0, 8, 0, 0);
+    t.world.setBlock(4, -1, 0, 0); // le trou, au milieu du canal
+    t.world.setBlock(4, -2, 0, t.stone);
+    for (const [x, z] of [[3, 0], [5, 0], [4, -1], [4, 1]] as const) t.world.setBlock(x, -1, z, t.stone);
+    t.world.setBlock(0, 0, 0, t.water(1));
+    t.world.setBlock(8, 0, 0, t.water(1));
+    t.run(400);
+    expect(t.sim.volumeAt(4, -1, 0)).toBeCloseTo(2, 6);
+    expect(t.sim.totalVolume(0, 8, 0, 0, 0, 0)).toBeCloseTo(0, 6);
+  });
+});
+
+describe("règle unique : la forme du terrain ne change pas la physique", () => {
+  it("une source couvre la même surface en terrain ouvert, dans une pièce de 64 × 64 et de 65 × 65", () => {
+    const wet = (side: number) => {
+      const t = make();
+      const c = 32;
+      if (side > 0) t.room(0, side - 1, 0, side - 1);
+      t.world.setBlock(c, 0, c, t.water("source"));
+      t.run(3000);
+      expect(t.sim.activeCount).toBe(0);
+      let n = 0;
+      for (let z = 0; z < 64; z++) for (let x = 0; x < 64; x++) if (t.sim.volumeAt(x, 0, z) > 0) n++;
+      return n;
+    };
+    const open = wet(0);
+    expect(open).toBeGreaterThan(50);
+    expect(wet(64)).toBe(open);
+    expect(wet(65)).toBe(open);
+  }, 60000);
+
+  it("une cascade sur un sol plat ne dépasse jamais sa portée et cesse de grossir", () => {
+    for (const height of [1, 3]) {
+      const t = make();
+      for (const [x, z] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) t.world.setBlock(x, height, z, t.stone);
+      t.world.setBlock(0, height, 0, t.water("source"));
+      const volume = () => t.sim.totalVolume(-30, 30, 0, height, -30, 30);
+      for (let i = 0; i < 4000; i++) t.sim.step();
+      const settled = volume();
+      for (let i = 0; i < 2000; i++) t.sim.step();
+      expect(volume()).toBeLessThan(settled * 1.05);
+      for (let z = -30; z <= 30; z++) for (let x = -30; x <= 30; x++) if (Math.abs(x) + Math.abs(z) > FED_REACH) expect(t.sim.volumeAt(x, 0, z)).toBe(0);
+    }
+  }, 60000);
+
+  it("de la lave dans la même pièce ne change pas le sort d'une flaque d'eau", () => {
+    const water = (lava: boolean) => {
+      const t = make();
+      t.room(0, 29, 0, 29);
+      if (lava) for (let z = 20; z < 30; z++) for (let x = 24; x < 30; x++) t.world.setBlock(x, 0, z, t.registry.fluidBlock("base:lava", FLUID_LEVELS));
+      t.world.setBlock(3, 0, 3, t.water(FLUID_LEVELS));
+      for (let i = 0; i < 60; i++) t.sim.step();
+      return t.sim.totalVolume(0, 12, 0, 2, 0, 12, "base:water");
+    };
+    expect(water(true)).toBeCloseTo(water(false), 9);
+  });
+});
+
+describe("vases communicants", () => {
+  /** Tube en U creusé dans la pierre : deux puits (x = 0 et x = 4) reliés par le bas (y = 0). */
+  const tube = () => {
+    const t = make();
+    for (let y = 0; y <= 9; y++) for (let x = -1; x <= 5; x++) for (let z = -1; z <= 1; z++) {
+      const open = z === 0 && ((y === 0 && x >= 0 && x <= 4) || (y > 0 && (x === 0 || x === 4)));
+      if (!open) t.world.setBlock(x, y, z, t.stone);
+    }
+    const height = (x: number) => Array.from({ length: 9 }, (_, i) => t.sim.volumeAt(x, i, 0)).reduce((a, b) => a + b, 0) / FLUID_LEVELS;
+    return { ...t, height };
+  };
+
+  it("l'eau d'un joueur remonte dans l'autre puits jusqu'au même niveau, sans perte", () => {
+    const t = tube();
+    for (let x = 0; x <= 4; x++) t.world.setBlock(x, 0, 0, t.water(FLUID_LEVELS));
+    for (let y = 1; y <= 6; y++) t.world.setBlock(0, y, 0, t.water(FLUID_LEVELS));
+    t.run();
+    expect(t.sim.activeCount).toBe(0);
+    expect(t.height(0)).toBeCloseTo(4, 0);
+    expect(Math.abs(t.height(0) - t.height(4))).toBeLessThanOrEqual(2 / FLUID_LEVELS + 1e-9);
+    expect(t.sim.totalVolume(0, 4, 0, 9, 0, 0)).toBeCloseTo(11 * FLUID_LEVELS, 6);
+  });
+
+  it("l'eau reliée à une source ne remonte jamais : pas d'inondation du monde", () => {
+    const t = tube();
+    t.world.setBlock(0, 6, 0, t.water("source"));
+    for (let i = 0; i < 3000; i++) t.sim.step();
+    expect(t.sim.volumeAt(4, 0, 0)).toBeGreaterThan(0); // elle traverse bien le bas
+    for (let y = 1; y <= 9; y++) expect(t.sim.volumeAt(4, y, 0)).toBe(0);
+  });
 });
