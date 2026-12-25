@@ -48,39 +48,51 @@ const FALL_MAX = 4 / FLUID_LEVELS;
 const FALL_FRONT_TICKS = 5;
 /** Un filet qui n'a pas voulu tomber depuis plus de STREAM_GAP pas est considéré comme arrêté. */
 const STREAM_GAP = 4;
-/** Un bassin reçoit « une chute » pendant FED_TICKS pas après la dernière goutte (1 s). */
-const FED_TICKS = 20;
 /** Conductance horizontale : débit = K × différence de charge ; 0,2 = 1/(4 voisins + soi), sans dépassement ni oscillation. */
 const K = 0.2;
-/** Coefficient de débit d'une zone alimentée par une source : plus fort, la pente est plus douce et l'eau arrive plus fort au bord de la chute. */
+/** Coefficient de débit de l'eau alimentée par une source : plus fort, la pente est plus douce et l'eau arrive plus fort au bord de la chute. */
 const K_SOURCE = 0.3;
+/** Le débit reste stable s'il ne dépasse pas 1/(voisines libres + soi) : au-delà, l'eau en terrain ouvert oscille en damier (cases pleines et vides alternées). */
+const stableK = (k: number, openSides: number): number => Math.min(k, 1 / (openSides + 1));
 /** Différence de charge sous laquelle il n'y a plus d'écoulement : l'eau se met au repos (deux seizièmes : écart d'au plus 2 niveaux entre voisins, ce qui borne aussi l'étendue d'une source sur sol plat). */
 const EPS = 2 / FLUID_LEVELS;
+/** Dépassement de `EPS` sous lequel l'eau alimentée se met au repos : un seizième de niveau, invisible. */
+const EPS_REST = 1 / 256;
 /** Un film plus mince que ça (en fraction de cellule) se dirige vers le trou le plus proche au lieu de caler. */
 const FILM = 1 / 8;
-/**
- * Une zone (cases communicantes de la couche de la cellule, cernées de solide) que l'eau qu'elle contient peut couvrir à `COVER_DEPTH` de
- * profondeur (ou qui contient une source) est remplie à plat : l'eau s'y égalise presque complètement, vite, et une source remplit jusqu'à
- * sa hauteur. Si la zone est plus grande, l'eau se propage seulement tant qu'elle garde une couche d'épaisseur minimale, et s'évapore sinon.
- */
-const EPS_CONFINED = 1 / 1024;
-/** Profondeur qu'une quantité d'eau finie recouvre : un bloc d'eau couvre 9 cases (un neuvième de bloc, soit 1,8 niveau, affiché 2). */
+/** Écart de charge sous lequel l'eau finie s'arrête : presque nul, sa surface devient plane. */
+const EPS_FINITE = 1 / 1024;
+/** Profondeur sous laquelle l'eau finie n'avance plus : un bloc d'eau couvre 9 cases (un neuvième de bloc, soit 1,8 niveau, affiché 2), puis reste. */
 const COVER_DEPTH = 1 / 9;
-/** Tolérance sur le nombre de cases qu'une quantité d'eau couvre (en cases). */
-const COVER_SLACK = 0.5;
-/** Taille maximale d'une zone explorée (au-delà : sol ouvert) ; borne le coût de l'exploration. */
-const REGION_MAX = 4096;
-/** Durée de validité d'une zone mémorisée, en pas. */
-const REGION_TTL = 20;
-/** Volume minimal d'une couche d'eau (un demi-niveau : en dessous le bloc serait de l'air) : une couche plus mince qui n'avance plus s'évapore, quelle que soit la taille de la zone. */
+/** Portée horizontale (en cases) de l'eau alimentée, comptée depuis la source ou depuis le pied de la dernière chute. */
+export const FED_REACH = 10;
+/** Taille maximale d'une nappe explorée ; au-delà elle est traitée comme naturelle (elle ne remonte pas). Borne le coût de l'exploration. */
+const NAPPE_MAX = 16384;
+/** Durée de validité d'une nappe mémorisée, en pas. */
+const NAPPE_TTL = 10;
+/** Le pied d'une chute alimentée reste « alimenté » pendant ce nombre de pas (× viscosité) après la dernière goutte : un rideau a des trous. */
+const IMPACT_TICKS = 60;
+/** Volume à partir duquel une cellule est considérée comme pleine pour transmettre la pression (affichée 16/16). */
+const PRESSURE_FULL = 1 - 1 / (2 * FLUID_LEVELS);
+/** Volume minimal d'une couche d'eau (un demi-niveau : en dessous le bloc serait de l'air) : une couche plus mince qui n'avance plus s'évapore. */
 const MIN_VOLUME = 1 / (2 * FLUID_LEVELS);
 /** Nombre de pas d'immobilité avant qu'une case du front s'évapore : l'évaporation recule d'une case au rythme dont l'eau avance. */
 const EVAPORATE_AFTER = 2;
-/** Délai de grâce après chaque pose d'un bloc de fluide : la nappe qui le contient ne s'évapore pas pendant 0,5 s (20 Hz) ; chaque nouvelle pose relance le délai. */
-const GRACE_TICKS = 10;
-/** Passes d'étalement par pas dans une cuvette fermée : l'égalisation sur de longues distances est sinon trop lente. */
-const CONFINED_PASSES = 3;
+/** Passes d'étalement par pas pour l'eau finie : l'égalisation sur de longues distances est sinon trop lente. */
+const FINITE_PASSES = 3;
 const FULL = 1 - 1e-9;
+
+/** Ce que la simulation sait de l'eau d'une cellule : est-elle alimentée par une source, et jusqu'où peut-elle encore aller ? */
+interface Flow {
+  /** Cases horizontales que cette eau peut encore parcourir (0..FED_REACH), ou -1 : eau finie, hors de portée de toute source. */
+  reach: number;
+  /** La nappe touche une source : elle ne remonte jamais. */
+  natural: boolean;
+  /** Cette eau vient de franchir un bord ou tombe : le pied de sa chute repart avec toute la portée. */
+  falling: boolean;
+  until: number;
+}
+const SOURCE_FLOW: Flow = { reach: FED_REACH, natural: true, falling: false, until: Infinity };
 const HORIZONTAL: readonly (readonly [number, number])[] = [
   [0, -1],
   [1, 0],
@@ -94,7 +106,12 @@ const HORIZONTAL: readonly (readonly [number, number])[] = [
  * de la colonne au-dessus : vases communicants) ; le débit entre deux cellules voisines est proportionnel à la différence de charge ;
  * tous les transferts d'un pas sont calculés sur un instantané, bornés par le volume disponible et la place restante, puis appliqués
  * ensemble. Le monde ne garde que 16 niveaux par bloc (réseau, sauvegarde) : le volume précis reste ici, le bloc en est l'arrondi.
- * Seule la réaction lave/eau détruit du volume. Le monde reste la source de vérité (murs, tore et journal inclus).
+ *
+ * Une seule règle, en milieu clos comme ouvert, selon l'origine de l'eau :
+ * - alimentée (reliée à une source du monde, à moins de `FED_REACH` cases) : elle suit une pente et ne dépasse jamais cette portée ;
+ * - finie (versée par un joueur) : elle s'aplanit, garde son volume et, si sa nappe ne touche aucune source, remonte par vases communicants.
+ * Le volume fini ne se perd que par la réaction lave/eau, l'absorption par la mer, un bloc posé dedans et les traces de moins d'un demi-niveau.
+ * Le monde reste la source de vérité (murs, tore et journal inclus).
  */
 export class FluidSim {
   private active = new Set<number>();
@@ -108,12 +125,10 @@ export class FluidSim {
   private applying = false;
   /** Cellules trop minces et immobiles : nombre de pas consécutifs. */
   private thinTicks = new Map<number, { n: number; v: number }>();
-  /** Cache de `confined` (clé de cellule → la couche y est-elle une cuvette fermée) ; vidé dès qu'un bloc change de l'extérieur. */
-  private confinedCache = new Map<number, { fill: boolean; source: boolean; graced: boolean; until: number }>();
-  /** Cellules où le joueur vient de poser du fluide → pas où le délai de grâce se termine. */
-  private graceUntil = new Map<number, number>();
-  /** Cellules qui viennent de recevoir une chute → pas où elles cessent d'être « alimentées » (un bassin fermé alimenté ne s'évapore pas). */
-  private fedUntil = new Map<number, number>();
+  /** Nappes explorées (clé de cellule → origine de son eau) ; vidé dès qu'un bloc change de l'extérieur. */
+  private flows = new Map<number, Flow>();
+  /** Pieds des chutes alimentées : le rideau peut s'interrompre un instant sans que le bassin d'arrivée perde sa source. */
+  private impacts = new Map<number, Flow>();
   private tickCount = 0;
   /** Chutes en cours : pas où elles peuvent franchir un bloc, et dernier pas où elles ont voulu tomber. */
   private streams = new Map<number, { readyAt: number; last: number }>();
@@ -125,14 +140,9 @@ export class FluidSim {
   constructor(private world: World, private seaLevel: number = SEA_LEVEL) {
     world.addChangeListener((x, y, z, previous, next) => {
       if (this.applying) return;
-      this.confinedCache.clear();
+      this.flows.clear();
       const key = keyOf(x, y, z);
       const old = this.volumeOf(key, previous);
-      const placed = this.world.registry.get(next).fluid;
-      if (placed && !placed.source) {
-        if (this.graceUntil.size > 256) for (const [k, t] of this.graceUntil) if (t <= this.tickCount) this.graceUntil.delete(k);
-        this.graceUntil.set(key, this.tickCount + GRACE_TICKS);
-      }
       this.precise.delete(key); // modifié de l'extérieur (joueur, mod) : le bloc fait foi
       this.activateAround(x, y, z);
       if (old) this.merge(x, y, z, next, old);
@@ -162,7 +172,7 @@ export class FluidSim {
       let rest = total - 1;
       const seen = new Set<number>([keyOf(x, y, z)]);
       const queue: { x: number; z: number }[] = [{ x, z }];
-      for (let i = 0; i < queue.length && rest > 1e-12 && queue.length < REGION_MAX; i++) {
+      for (let i = 0; i < queue.length && rest > 1e-12 && queue.length < NAPPE_MAX; i++) {
         const node = queue[i]!;
         for (const [dx, dz] of HORIZONTAL) {
           const c = this.world.canon(node.x + dx, node.z + dz);
@@ -276,13 +286,18 @@ export class FluidSim {
   }
 
   /**
-   * Un pas : traite au plus `maxCells` cellules actives (les plus basses d'abord) ; renvoie le nombre traité.
+   * Un pas : traite au plus `maxCells` cellules actives (celles qui attendent depuis le plus longtemps, dans l'ordre de bas en haut) ; renvoie le nombre traité.
    * Avec `viewers`, seules les cellules proches d'un joueur avancent ; les autres dorment jusqu'à son approche.
-   * Chaque pas a deux phases : chute verticale (cellule par cellule, de bas en haut), puis étalement horizontal
-   * calculé sur un instantané pour que tous les voisins reçoivent en même temps (pas de direction privilégiée).
+   * Chaque pas a trois phases : chute verticale (cellule par cellule, de bas en haut), puis étalement horizontal
+   * calculé sur un instantané pour que tous les voisins reçoivent en même temps (pas de direction privilégiée), et enfin
+   * la remontée par vases communicants des nappes finies.
    */
   step(maxCells = 2048, viewers?: readonly Viewer[]): number {
     this.tickCount++;
+    if (this.tickCount % 200 === 0) {
+      for (const [k, f] of this.flows) if (f.until <= this.tickCount) this.flows.delete(k);
+      for (const [k, f] of this.impacts) if (f.until <= this.tickCount) this.impacts.delete(k);
+    }
     let keys = [...this.active];
     if (viewers) {
       if (this.tickCount % REFRESH_EVERY === 1) this.refresh(viewers);
@@ -293,9 +308,17 @@ export class FluidSim {
         return false;
       });
     }
-    keys.sort((a, b) => a - b);
-    this.active = new Set(keys.slice(maxCells));
+    // `active` garde l'ordre d'arrivée : les cellules reportées au pas précédent passent avant celles qui viennent d'être réactivées
+    // (sinon les plus basses, réactivées sans cesse, prendraient toujours la place des plus hautes). Le lot est ensuite trié de bas en haut.
+    const deferred = keys.slice(maxCells);
+    this.active = new Set(deferred);
+    // Une chute reportée faute de budget n'est pas arrêtée : sans cela son délai repartirait de zéro à chaque tour et elle ne tomberait jamais.
+    for (const key of deferred) {
+      const stream = this.streams.get(key);
+      if (stream) stream.last = this.tickCount;
+    }
     const batch = keys.length > maxCells ? keys.slice(0, maxCells) : keys;
+    batch.sort((a, b) => a - b);
     this.applying = true;
     try {
       for (const key of batch) {
@@ -303,7 +326,8 @@ export class FluidSim {
         this.fall(x, y, z, key);
       }
       this.spread(batch, false);
-      for (let pass = 1; pass < CONFINED_PASSES; pass++) this.spread(batch, true);
+      for (let pass = 1; pass < FINITE_PASSES; pass++) this.spread(batch, true);
+      this.rise(batch);
     } finally {
       this.applying = false;
     }
@@ -362,64 +386,96 @@ export class FluidSim {
     return y + cell.v;
   }
 
-  /**
-   * Vrai si la zone de la cellule est « à remplir à plat » : fermée (au plus `REGION_MAX` cases) et soit alimentée par une source, soit
-   * assez petite pour que l'eau qu'elle contient la couvre à `COVER_DEPTH`. Mémorisé `REGION_TTL` pas pour toute la zone explorée.
-   */
-  private region(x: number, y: number, z: number): { fill: boolean; source: boolean; graced: boolean } {
-    const start = this.world.canon(x, z);
-    if (!start) return { fill: false, source: false, graced: false };
-    const startKey = keyOf(start.x, y, start.z);
-    const cached = this.confinedCache.get(startKey);
+  /** Origine de l'eau d'une cellule de fluide, mémorisée `NAPPE_TTL` pas pour toute la nappe. */
+  private flowAt(x: number, y: number, z: number): Flow {
+    const c = this.world.canon(x, z)!;
+    const cached = this.flows.get(keyOf(c.x, y, c.z));
     if (cached && cached.until > this.tickCount) return cached;
-    const seen = new Set<number>([startKey]);
-    const queue: { x: number; z: number }[] = [start];
-    let volume = 0;
-    let source = false;
-    let closed = true;
-    let graced = false;
-    let fedByFall = false;
-    let drop = false; // une case de la zone a du vide (ou une cellule non pleine) dessous : l'eau peut y tomber
-    for (let i = 0; i < queue.length && closed; i++) {
-      const node = queue[i]!;
-      if (!graced && this.graceUntil.size > 0 && (this.graceUntil.get(keyOf(node.x, y, node.z)) ?? 0) > this.tickCount) graced = true;
-      if (!fedByFall && this.fedUntil.size > 0 && (this.fedUntil.get(keyOf(node.x, y, node.z)) ?? 0) > this.tickCount) fedByFall = true;
-      // Alimentée par du fluide juste au-dessus (chute en cours) : la couche n'a pas encore reçu toute son eau, elle ne s'évapore pas.
-      if (!graced && this.read(node.x, y + 1, node.z).kind === "fluid") graced = true;
-      if (!drop) {
-        const under = this.read(node.x, y - 1, node.z);
-        drop = under.kind === "empty" || (under.kind === "fluid" && !under.source && under.v < FULL - 1e-9);
+    const start = this.read(c.x, y, c.z);
+    if (start.source) return SOURCE_FLOW;
+    return this.exploreNappe(c.x, y, c.z, start.fluid);
+  }
+
+  /** Les 6 voisines d'une cellule (4 horizontales d'abord, puis dessous et dessus), en coordonnées canoniques. */
+  private neighbors(x: number, y: number, z: number): [number, number, number][] {
+    const out: [number, number, number][] = [];
+    for (const [dx, dz] of HORIZONTAL) {
+      const c = this.world.canon(x + dx, z + dz);
+      if (c) out.push([c.x, y, c.z]);
+    }
+    out.push([x, y - 1, z], [x, y + 1, z]);
+    return out;
+  }
+
+  /**
+   * Explore la nappe (cellules du même fluide qui se touchent) et calcule la portée restante de chaque cellule. À partir des sources et des
+   * pieds de chute, la portée baisse d'une case à chaque pas horizontal ; passer un bord (sol dessous, puis vide) la remet au maximum.
+   * De l'eau qui redescend sur sa propre nappe garde sa portée : sinon un bassin plein s'élargirait sans fin.
+   */
+  private exploreNappe(x: number, y: number, z: number, fluid: string): Flow {
+    const until = this.tickCount + NAPPE_TTL;
+    const nappe = new Map<number, Flow>();
+    const cells: [number, number, number][] = [[x, y, z]];
+    nappe.set(keyOf(x, y, z), { reach: -1, natural: false, falling: false, until });
+    const queue: [number, number, number][] = [];
+    const feed = (px: number, py: number, pz: number, reach: number, falling: boolean) => {
+      const flow = nappe.get(keyOf(px, py, pz));
+      if (!flow || reach < flow.reach || (reach === flow.reach && (flow.falling || !falling))) return;
+      flow.reach = reach;
+      flow.falling = falling;
+      queue.push([px, py, pz]);
+    };
+    const onGround = (px: number, py: number, pz: number) => this.read(px, py - 1, pz).kind === "blocked";
+    let natural = false;
+    for (let i = 0; i < cells.length; i++) {
+      const [cx, cy, cz] = cells[i]!;
+      const impact = this.impacts.get(keyOf(cx, cy, cz));
+      if (impact && impact.until > this.tickCount) {
+        natural = true;
+        feed(cx, cy, cz, impact.reach, impact.falling);
       }
-      const cell = this.read(node.x, y, node.z);
-      if (cell.kind === "fluid") {
-        if (cell.source) source = true;
-        else volume += cell.v;
-      }
-      for (const [dx, dz] of HORIZONTAL) {
-        const c = this.world.canon(node.x + dx, node.z + dz);
-        if (!c) continue;
-        const k = keyOf(c.x, y, c.z);
-        if (seen.has(k)) continue;
-        seen.add(k);
-        if (this.read(c.x, y, c.z).kind === "blocked") continue;
-        if (queue.length >= REGION_MAX) {
-          closed = false;
-          break;
+      for (const [nx, ny, nz] of this.neighbors(cx, cy, cz)) {
+        const k = keyOf(nx, ny, nz);
+        if (nappe.has(k)) continue;
+        const cell = this.read(nx, ny, nz);
+        if (cell.kind !== "fluid" || cell.fluid !== fluid) continue;
+        if (cell.source) {
+          natural = true;
+          if (ny === cy) feed(cx, cy, cz, FED_REACH - 1, onGround(nx, ny, nz));
+          else if (ny > cy) feed(cx, cy, cz, FED_REACH, true);
+          continue;
         }
-        queue.push(c);
+        if (cells.length >= NAPPE_MAX) {
+          natural = true;
+          continue;
+        }
+        nappe.set(k, { reach: -1, natural: false, falling: false, until });
+        cells.push([nx, ny, nz]);
       }
     }
-    // Demi-case de tolérance : l'eau venue d'une source s'approche de 1 bloc par case sans l'atteindre (écart d'un millième) ; 2 blocs couvrent bien 18 cases.
-    // Une zone alimentée par une source ne se remplit à plat que si c'est un réservoir fermé sans chute ; dès qu'elle mène à un vide (cascade,
-    // fosse) ou qu'elle est ouverte, l'eau suit la pente libre : la même qu'en terrain ouvert.
-    const fill = closed && (source ? !drop : queue.length <= volume / COVER_DEPTH + COVER_SLACK);
-    // Les cases explorées forment une même zone : elles partagent le résultat.
-    const until = this.tickCount + REGION_TTL;
-    // Un bassin fermé qui reçoit une chute reste alimenté : il ne s'évapore pas tant que l'eau y tombe (en terrain ouvert, il s'évapore comme avant).
-    if (closed && fedByFall) graced = true;
-    const entry = { fill, source, graced, until };
-    for (const k of seen) this.confinedCache.set(k, entry);
-    return entry;
+    for (let i = 0; i < queue.length; i++) {
+      const [cx, cy, cz] = queue[i]!;
+      const { reach, falling } = nappe.get(keyOf(cx, cy, cz))!;
+      feed(cx, cy - 1, cz, falling ? FED_REACH : reach, falling);
+      if (reach === 0) continue;
+      const edge = onGround(cx, cy, cz);
+      for (const [dx, dz] of HORIZONTAL) {
+        const c = this.world.canon(cx + dx, cz + dz);
+        if (c) feed(c.x, cy, c.z, reach - 1, edge);
+      }
+    }
+    for (const [k, flow] of nappe) {
+      flow.natural = natural;
+      this.flows.set(k, flow);
+    }
+    return nappe.get(keyOf(x, y, z))!;
+  }
+
+  /** L'eau qui arrive dans une cellule pas encore explorée hérite de celle qui l'envoie, jusqu'à la prochaine exploration de la nappe. */
+  private inherit(key: number, from: Flow, reach: number, falling: boolean): void {
+    const known = this.flows.get(key);
+    if (known && known.until > this.tickCount && known.reach >= reach) return;
+    this.flows.set(key, { reach, natural: from.natural, falling, until: Math.min(from.until, this.tickCount + NAPPE_TTL) });
   }
 
   /**
@@ -465,15 +521,18 @@ export class FluidSim {
     const moved = Math.min(here.source ? FALL_RATE : here.v, room, here.source ? FALL_RATE : FALL_MAX);
     if (moved <= 0) return;
     this.write(x, y - 1, z, fluid, belowV + moved);
-    if (this.fedUntil.size > 256) for (const [k, t] of this.fedUntil) if (t <= this.tickCount) this.fedUntil.delete(k);
-    this.fedUntil.set(keyOf(x, y - 1, z), this.tickCount + FED_TICKS);
+    const flow = this.flowAt(x, y, z);
+    const target = keyOf(x, y - 1, z);
+    const falls = here.source || flow.falling;
+    this.inherit(target, flow, falls ? FED_REACH : flow.reach, falls);
+    if (flow.reach >= 0) this.impacts.set(target, { reach: falls ? FED_REACH : flow.reach, natural: true, falling: falls, until: this.tickCount + IMPACT_TICKS * def.viscosity });
     // Une source n'est jamais décrémentée : ce qui en sort est créé.
     if (!here.source) this.write(x, y, z, fluid, here.v - moved);
     this.active.add(key); // le rideau coule tant qu'il y a de quoi tomber
   }
 
   /** Phase horizontale : débits simultanés vers les 4 voisins (instantané), bornés puis appliqués dans un ordre fixe. */
-  private spread(batch: readonly number[], confinedOnly: boolean): void {
+  private spread(batch: readonly number[], finiteOnly: boolean): void {
     interface Transfer {
       from: number;
       to: number;
@@ -483,40 +542,45 @@ export class FluidSim {
       tz: number;
       y: number;
       flow: number;
-      /** Étalement hors zone à remplir à plat : le donneur ne cède que ce qui dépasse `COVER_DEPTH`. */
+      /** Eau finie : le donneur ne cède que ce qui dépasse `COVER_DEPTH`. */
       keep?: boolean;
     }
     const transfers: Transfer[] = [];
-    const vanish: { x: number; y: number; z: number; fluid: string }[] = [];
+    const vanish: { x: number; y: number; z: number; fluid: string; v: number }[] = [];
+    /** Distances aux trous, une carte par couche et par fluide, partagée par tous les films du lot (rien n'est écrit avant la fin de la boucle). */
+    const dropMaps = new Map<string, Map<number, number>>();
     for (const key of batch) {
       const [x, y, z] = decode(key);
       const here = this.read(x, y, z);
       if (here.kind !== "fluid") continue;
       const def = this.world.registry.fluidDef(here.fluid)!;
       const hereBelow = this.read(x, y - 1, z);
-      // Au-dessus d'un lac ou de la mer, plein jusqu'au niveau de la mer : l'eau en trop est absorbée au lieu de déborder.
-      if (!confinedOnly && !here.source && y === this.seaLevel + 1 && hereBelow.kind === "fluid" && hereBelow.fluid === here.fluid && (hereBelow.source || hereBelow.v >= FULL)) {
-        vanish.push({ x, y, z, fluid: here.fluid });
+      // Au-dessus d'un lac ou de la mer (une source, ou une case pleine alimentée par une source), l'eau en trop est absorbée au lieu de déborder.
+      // Un bassin creusé et rempli par un joueur à cette hauteur n'est pas la mer : il garde son eau.
+      if (!finiteOnly && !here.source && y === this.seaLevel + 1 && hereBelow.kind === "fluid" && hereBelow.fluid === here.fluid && (hereBelow.source || (hereBelow.v >= FULL && this.flowAt(x, y - 1, z).reach >= 0))) {
+        vanish.push({ x, y, z, fluid: here.fluid, v: 0 });
         continue;
       }
       if (this.accepts(hereBelow, here.fluid)) continue; // il va tomber : pas d'étalement
       // Posé sur du solide, le fluide peut couler par-dessus un bord ; posé sur du fluide (une colonne qui se remplit), il ne
       // s'écarte que vers des cases elles-mêmes soutenues : la couche du dessous se remplit d'abord, sans éclaboussures.
       const onSolid = hereBelow.kind === "blocked";
-      const zone = this.region(x, y, z);
-      const conf = zone.fill;
-      // Eau finie (sans source) : elle avance aussi vite qu'en zone remplie à plat, jusqu'à ce que la zone ne puisse plus la couvrir.
-      const fast = conf || !zone.source;
-      if (confinedOnly && !fast) continue;
+      const flow = this.flowAt(x, y, z);
+      const fed = flow.reach >= 0;
+      if (finiteOnly && fed) continue;
+      // Au bout de sa portée, l'eau alimentée n'avance plus : ce qui devrait déborder plus loin s'infiltre dans le sol.
+      const atLimit = fed && flow.reach === 0;
+      let overflow = false;
       const hereHead = this.head(x, y, z, here);
-      // Sol ouvert alimenté par une source : la pente de 2 niveaux borne l'étendue (sinon la source inonderait tout) ; sinon l'eau finie s'égalise.
-      const eps = fast ? EPS_CONFINED : EPS;
+      // L'eau alimentée garde une pente de 2 niveaux par case ; l'eau finie s'aplanit.
+      const eps = fed ? EPS + EPS_REST : EPS_FINITE;
       const options: { tx: number; tz: number; dh: number }[] = [];
       const drops: { tx: number; tz: number }[] = [];
       let waiting = false;
-      let dryFront = false;
+      let openSides = 0;
       for (const [dx, dz] of HORIZONTAL) {
         const side = this.read(x + dx, y, z + dz);
+        if (side.kind !== "blocked") openSides++;
         if (!this.accepts(side, here.fluid)) continue;
         const sideBelowAccepts = this.accepts(this.read(x + dx, y - 1, z + dz), here.fluid);
         if (!onSolid && sideBelowAccepts) {
@@ -525,44 +589,51 @@ export class FluidSim {
         }
         // Un vide au bord d'un trou : tout ce qui arrive là tombe aussitôt, donc le fluide s'y déverse même sans écart de charge.
         if (side.kind === "empty" && sideBelowAccepts) {
+          if (atLimit) {
+            overflow ||= here.v > EPS;
+            continue;
+          }
           const c = this.world.canon(x + dx, z + dz)!;
           drops.push({ tx: c.x, tz: c.z });
           continue;
         }
-        if (side.kind === "empty") dryFront = true;
         const dh = hereHead - this.head(x + dx, y, z + dz, side);
-        // Hors zone à remplir à plat, seule une couche d'au moins `COVER_DEPTH` de profondeur avance : l'eau finie ne s'étale pas en fond d'eau infime.
-        if (dh > eps && (conf || zone.source || here.v > COVER_DEPTH + 1e-9 || here.source)) {
+        // L'eau finie ne s'étale pas en fond d'eau infime : seule une couche plus profonde que `COVER_DEPTH` avance.
+        // L'eau alimentée n'entre dans une case sèche que si elle peut y tenir un niveau entier (sinon le filet s'évapore et revient sans fin).
+        const wanted = fed && side.kind === "empty" ? EPS + 1 / FLUID_LEVELS : eps;
+        if (dh > wanted && (fed || here.v > COVER_DEPTH + 1e-9)) {
+          if (atLimit && (side.kind === "empty" || this.flowAt(x + dx, y, z + dz).reach < 0)) {
+            overflow = true;
+            continue;
+          }
           const c = this.world.canon(x + dx, z + dz)!;
           options.push({ tx: c.x, tz: c.z, dh });
         }
       }
+      if (overflow && here.v > EPS) {
+        if (this.tickCount % def.viscosity === 0) vanish.push({ x, y, z, fluid: here.fluid, v: EPS });
+        else this.active.add(key);
+        continue;
+      }
       if (waiting) this.active.add(key);
       if (drops.length === 0 && (options.length === 0 || (!here.source && onSolid && here.v < FILM))) {
         // Film mince : s'il existe un trou à proximité, la cellule s'y dirige (elle ne s'étale pas en couche toujours plus fine).
-        // Pas pour une zone alimentée par une source : l'eau y suit la pente jusqu'au bord, sans palier de film puis marche vers la chute.
-        const dir = here.source || zone.source || !onSolid || here.v >= FILM ? null : this.towardDrop(x, y, z, here.fluid);
+        // Pas pour l'eau alimentée : elle suit la pente jusqu'au bord, sans palier de film puis marche vers la chute.
+        const dir = fed || !onSolid || here.v >= FILM ? null : this.towardDrop(x, y, z, here.fluid, batch, dropMaps);
         if (dir) drops.push(dir);
       }
-      // Couche trop mince pour exister, qui ne va pas vers un trou : si elle le reste (même alimentée), elle s'évapore. Étaler trop peu
-      // d'eau sur trop de surface la fait donc disparaître par le bord : l'eau ne couvre que ce qu'elle peut couvrir à épaisseur minimale.
-      // Une case ne compte son immobilité qu'aux pas où elle peut agir (un fluide visqueux avance plus lentement : il s'évapore aussi plus lentement).
-      const acts = this.tickCount % (def.viscosity * (fast || zone.source ? 1 : 2)) === 0;
-      if (!confinedOnly && !acts) {
-        if (this.thinTicks.has(key)) this.active.add(key);
-      } else if (!confinedOnly) {
-        // Hors zone à remplir à plat, une couche plus mince que `COVER_DEPTH` qui n'avance pas s'évapore aussi (sauf si elle continue de se remplir).
-        // Front de l'eau finie : une case au bord de la zone couverte, qui ne peut plus avancer, s'évapore ; la suivante devient le front.
-        const stuckThin = !conf && !zone.source && !waiting && options.length === 0 && (dryFront ? here.v <= COVER_DEPTH + 1e-9 : here.v < COVER_DEPTH - 1e-6);
-        if (!here.source && drops.length === 0 && (here.v < MIN_VOLUME || stuckThin) && zone.graced) {
-          this.thinTicks.delete(key);
-          this.active.add(key); // délai de grâce : l'évaporation reprendra à son terme
-        } else if (!here.source && drops.length === 0 && (here.v < MIN_VOLUME || stuckThin)) {
+      // Trace trop mince pour exister (moins d'un demi-niveau) : si elle le reste, elle s'évapore. Une case ne compte son immobilité
+      // qu'aux pas où elle peut agir (un fluide visqueux avance plus lentement).
+      const acts = this.tickCount % def.viscosity === 0;
+      if (!finiteOnly) {
+        if (!acts) {
+          if (this.thinTicks.has(key)) this.active.add(key);
+        } else if (!here.source && drops.length === 0 && here.v < MIN_VOLUME) {
           const prev = this.thinTicks.get(key);
           const n = prev && here.v <= prev.v + 1e-9 ? prev.n + 1 : 1;
           if (n >= EVAPORATE_AFTER) {
             this.thinTicks.delete(key);
-            vanish.push({ x, y, z, fluid: here.fluid });
+            vanish.push({ x, y, z, fluid: here.fluid, v: 0 });
             continue;
           }
           this.thinTicks.set(key, { n, v: here.v });
@@ -570,8 +641,7 @@ export class FluidSim {
         } else if (this.thinTicks.size > 0) this.thinTicks.delete(key);
       }
       if (options.length === 0 && drops.length === 0) continue;
-      // L'étalement va deux fois moins vite que la chute (et la viscosité le ralentit encore).
-      if (this.tickCount % (def.viscosity * (fast || zone.source ? 1 : 2)) !== 0) {
+      if (!acts) {
         this.active.add(key);
         continue;
       }
@@ -581,9 +651,10 @@ export class FluidSim {
         for (const o of drops) transfers.push({ from: key, to: keyOf(o.tx, y, o.tz), fx: x, fz: z, tx: o.tx, tz: o.tz, y, flow: per });
         continue;
       }
-      for (const o of options) transfers.push({ from: key, to: keyOf(o.tx, y, o.tz), fx: x, fz: z, tx: o.tx, tz: o.tz, y, flow: (zone.source ? K_SOURCE : K) * o.dh, ...(conf || zone.source || here.source ? {} : { keep: true }) });
+      // Eau alimentée : le débit part de zéro au seuil (dh − EPS) ; sinon il saute de zéro à plein et l'eau scintille, ce qui charge le réseau.
+      for (const o of options) transfers.push({ from: key, to: keyOf(o.tx, y, o.tz), fx: x, fz: z, tx: o.tx, tz: o.tz, y, flow: stableK(fed ? K_SOURCE : K, openSides) * (fed ? o.dh - EPS : o.dh), ...(fed ? {} : { keep: true }) });
     }
-    for (const c of vanish) this.write(c.x, c.y, c.z, c.fluid, 0);
+    for (const c of vanish) this.write(c.x, c.y, c.z, c.fluid, c.v);
     if (transfers.length === 0) return;
     transfers.sort((a, b) => a.to - b.to || a.from - b.from);
 
@@ -611,6 +682,8 @@ export class FluidSim {
       const dst = stateOf(t.tx, t.y, t.tz);
       if (src.kind !== "fluid" || !this.accepts(dst, src.fluid)) continue;
       usable.push({ src, dst, flow: t.flow });
+      const flow = this.flowAt(t.fx, t.y, t.fz);
+      this.inherit(t.to, flow, Math.max(-1, flow.reach - 1), this.read(t.fx, t.y - 1, t.fz).kind === "blocked");
       if (t.keep) src.keep = true;
       src.out += t.flow;
       dst.inn += t.flow;
@@ -648,11 +721,101 @@ export class FluidSim {
     }
   }
 
+  /**
+   * Vases communicants : dans une nappe finie (qui ne touche aucune source), les cellules pleines transmettent la pression. L'eau passe de la
+   * surface la plus haute à la plus basse, y compris vers le haut, tant que l'écart dépasse `EPS`. Le volume est seulement déplacé : rien n'est
+   * créé, donc rien ne peut inonder le monde. Une fois par nappe et par pas.
+   */
+  private rise(batch: readonly number[]): void {
+    const done = new Set<number>();
+    for (const key of batch) {
+      if (done.has(key)) continue;
+      const [x, y, z] = decode(key);
+      const start = this.read(x, y, z);
+      if (start.kind !== "fluid" || start.source) continue;
+      const fluid = start.fluid;
+      if (this.tickCount % this.world.registry.fluidDef(fluid)!.viscosity !== 0 || this.flowAt(x, y, z).natural) continue;
+      type Surface = { x: number; y: number; z: number; head: number };
+      let high: Surface | null = null;
+      let low: Surface | null = null;
+      const cells: [number, number, number][] = [[x, y, z]];
+      done.add(key);
+      for (let i = 0; i < cells.length; i++) {
+        const [cx, cy, cz] = cells[i]!;
+        const cell = this.read(cx, cy, cz);
+        const full = cell.v >= PRESSURE_FULL;
+        const above = this.read(cx, cy + 1, cz);
+        if (!(above.kind === "fluid" && above.fluid === fluid)) {
+          const head = cy + cell.v;
+          if (!high || head > high.head) high = { x: cx, y: cy, z: cz, head };
+          // Une surface pleine reçoit dans la case du dessus ; une surface partielle, posée sur une case pleine, en elle-même.
+          if (!full) {
+            if (!low || head < low.head) low = { x: cx, y: cy, z: cz, head };
+          } else if (above.kind === "empty" && (!low || cy + 1 < low.head)) low = { x: cx, y: cy + 1, z: cz, head: cy + 1 };
+        }
+        for (const [nx, ny, nz] of this.neighbors(cx, cy, cz)) {
+          const k = keyOf(nx, ny, nz);
+          if (done.has(k)) continue;
+          const next = this.read(nx, ny, nz);
+          if (next.kind !== "fluid" || next.fluid !== fluid || next.source) continue;
+          // La pression passe par les cellules pleines ; une cellule partielle n'est reliée qu'à la pleine qui la porte.
+          if (ny < cy ? next.v < PRESSURE_FULL : ny > cy ? !full : !full || next.v < PRESSURE_FULL) continue;
+          done.add(k);
+          cells.push([nx, ny, nz]);
+        }
+      }
+      if (!high || !low || high.head - low.head <= EPS) continue;
+      const from = this.read(high.x, high.y, high.z);
+      const to = this.read(low.x, low.y, low.z);
+      const moved = Math.min(from.v, 1 - to.v, (high.head - low.head) / 2, FALL_MAX);
+      if (moved <= 0) continue;
+      this.write(high.x, high.y, high.z, fluid, from.v - moved);
+      this.write(low.x, low.y, low.z, fluid, to.v + moved);
+    }
+  }
+
   /** Premier pas (case voisine) du plus court chemin horizontal vers une case qui surplombe un vide (rayon limité), ou null. */
-  private towardDrop(x: number, y: number, z: number, fluid: string): { tx: number; tz: number } | null {
-    const start = this.world.canon(x, z)!;
-    const seen = new Set<number>([keyOf(start.x, y, start.z)]);
-    let frontier: { x: number; z: number; first: { tx: number; tz: number } | null }[] = [{ x: start.x, z: start.z, first: null }];
+  private towardDrop(x: number, y: number, z: number, fluid: string, batch: readonly number[], maps: Map<string, Map<number, number>>): { tx: number; tz: number } | null {
+    const id = `${y},${fluid}`;
+    let distances = maps.get(id);
+    if (!distances) maps.set(id, (distances = this.dropDistances(y, fluid, batch)));
+    let best: { tx: number; tz: number } | null = null;
+    let bestDistance = DROP_RADIUS; // la case voisine est à un pas : elle doit être à moins de DROP_RADIUS du trou
+    for (const [dx, dz] of HORIZONTAL) {
+      const c = this.world.canon(x + dx, z + dz);
+      if (!c) continue;
+      const d = distances.get(keyOf(c.x, y, c.z));
+      if (d === undefined || d >= bestDistance) continue;
+      bestDistance = d;
+      best = { tx: c.x, tz: c.z };
+    }
+    return best && this.accepts(this.read(best.tx, y, best.tz), fluid) ? best : null;
+  }
+
+  /**
+   * Distance (en cases) au trou le plus proche, pour toutes les cases à portée des films du lot dans la couche `y`. Une seule exploration pour
+   * toute la nappe : on part de tous les films à la fois pour trouver les trous, puis de tous les trous à la fois pour remplir les distances.
+   */
+  private dropDistances(y: number, fluid: string, batch: readonly number[]): Map<number, number> {
+    const seen = new Set<number>();
+    let frontier: { x: number; z: number }[] = [];
+    for (const key of batch) {
+      const [x, cy, z] = decode(key);
+      if (cy !== y) continue;
+      const cell = this.read(x, y, z);
+      if (cell.kind !== "fluid" || cell.fluid !== fluid || cell.source || cell.v >= FILM) continue;
+      seen.add(key);
+      frontier.push({ x, z });
+    }
+    const distances = new Map<number, number>();
+    let holes: { x: number; z: number }[] = [];
+    const isHole = (x: number, z: number) => this.accepts(this.read(x, y - 1, z), fluid);
+    const mark = (n: { x: number; z: number }) => {
+      if (!isHole(n.x, n.z)) return;
+      distances.set(keyOf(n.x, y, n.z), 0);
+      holes.push(n);
+    };
+    for (const n of frontier) mark(n);
     for (let depth = 0; depth < DROP_RADIUS && frontier.length > 0; depth++) {
       const next: typeof frontier = [];
       for (const node of frontier) {
@@ -661,20 +824,30 @@ export class FluidSim {
           if (!c) continue;
           const k = keyOf(c.x, y, c.z);
           if (seen.has(k)) continue;
-          seen.add(k);
           const cell = this.read(c.x, y, c.z);
           if (!(cell.kind === "empty" || (cell.kind === "fluid" && cell.fluid === fluid))) continue;
-          const first = node.first ?? { tx: c.x, tz: c.z };
-          if (this.accepts(this.read(c.x, y - 1, c.z), fluid)) {
-            const step = this.read(first.tx, y, first.tz);
-            return this.accepts(step, fluid) ? first : null;
-          }
-          next.push({ x: c.x, z: c.z, first });
+          seen.add(k);
+          next.push(c);
+          mark(c);
         }
       }
       frontier = next;
     }
-    return null;
+    for (let d = 1; d < DROP_RADIUS && holes.length > 0; d++) {
+      const next: typeof holes = [];
+      for (const node of holes) {
+        for (const [dx, dz] of HORIZONTAL) {
+          const c = this.world.canon(node.x + dx, node.z + dz);
+          if (!c) continue;
+          const k = keyOf(c.x, y, c.z);
+          if (!seen.has(k) || distances.has(k)) continue;
+          distances.set(k, d);
+          next.push(c);
+        }
+      }
+      holes = next;
+    }
+    return distances;
   }
 
   /** Lave au contact de l'eau : la cellule de lave devient de l'obsidienne, l'eau voisine perd 1/16 de volume. */
