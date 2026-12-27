@@ -42,14 +42,20 @@ interface Entry {
   place: Placement;
 }
 
-interface Wanted {
+/** Chunk du champ de vision : clé canonique, placement dans le repère du joueur et distance (en chunks) au chunk du joueur. */
+interface Visible {
   cx: number;
   cy: number;
   cz: number;
   key: string;
   place: Placement;
-  score: number;
+  dist: number;
 }
+
+/** Poids d'une nouvelle mesure dans les moyennes glissantes de coût (génération, maillage). */
+const COST_WEIGHT = 0.2;
+/** Le chunk lui-même et ses 6 voisins par face (le maillage lit les bords des voisins). */
+const NEIGHBORS: readonly (readonly [number, number, number])[] = [[0, 0, 0], [1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
 
 export class ChunkRenderer {
   private entries = new Map<string, Entry>();
@@ -57,6 +63,15 @@ export class ChunkRenderer {
   private fluidMaterial: THREE.MeshLambertMaterial;
   private remesh = new Set<string>();
   private fluidUniforms = { uTime: { value: 0 } };
+  /** Champ de vision (sphère de rayon vue + 1), recalculé seulement quand le joueur change de chunk ou de distance de vue. */
+  private visible = new Map<string, Visible>();
+  private center: { cx: number; cy: number; cz: number; vd: number } | null = null;
+  /** Chunks à construire pour la première fois, du plus proche au plus lointain ; `cursor` avance à mesure. */
+  private pending: Visible[] = [];
+  private cursor = 0;
+  /** Coûts moyens mesurés (ms) : génération d'un chunk, maillage + envoi d'un chunk. Servent à ne pas dépasser le budget de l'image. */
+  private genMs = 1;
+  private meshMs = 1;
 
   constructor(
     private scene: THREE.Scene,
@@ -105,27 +120,71 @@ export class ChunkRenderer {
 
   /** À appeler à chaque frame avec la position du point de vue (coordonnées du repère du joueur). */
   update(px: number, py: number, pz: number): void {
-    this.fluidUniforms.uTime.value = performance.now() / 1000;
+    // Le budget de l'image court dès maintenant : le recalcul du champ de vision (changement de chunk) en fait partie.
+    const start = performance.now();
+    this.fluidUniforms.uTime.value = start / 1000;
     const pcx = Math.floor(px / CHUNK_SIZE);
     const pcy = Math.floor(py / CHUNK_SIZE);
     const pcz = Math.floor(pz / CHUNK_SIZE);
     const vd = this.options.viewDistance;
+    const c = this.center;
+    if (!c || c.cx !== pcx || c.cy !== pcy || c.cz !== pcz || c.vd !== vd) this.recompute(pcx, pcy, pcz, vd);
+
+    // Un chunk modifié n'est à refaire que s'il est affiché ou dans le champ de vision ; les autres seront construits à leur entrée.
+    for (const key of this.world.takeDirty()) if (this.visible.has(key)) this.remesh.add(key);
+
+    // D'abord les chunks modifiés (les plus proches en premier ; ceux de la marge attendent d'être à portée), puis les nouveaux.
+    const dirty: Visible[] = [];
+    for (const key of this.remesh) {
+      const v = this.visible.get(key)!;
+      if (v.dist <= vd) dirty.push(v);
+    }
+    dirty.sort((a, b) => a.dist - b.dist);
+
+    // Budget de l'image : au plus `meshBudget` chunks, et on ne lance un chunk que si son coût estimé tient dans le temps restant
+    // (sinon un chunk coûteux, lancé juste avant la limite, fait déborder l'image). Au moins un chunk par image.
+    const maxMs = this.options.meshBudgetMs ?? Infinity;
+    let built = 0;
+    const tryBuild = (v: Visible): boolean => {
+      if (built >= this.options.meshBudget) return false;
+      if (built > 0 && performance.now() - start + this.estimate(v) > maxMs) return false;
+      this.build(v);
+      this.remesh.delete(v.key);
+      built++;
+      return true;
+    };
+    for (const v of dirty) if (!tryBuild(v)) return;
+    while (this.cursor < this.pending.length) {
+      const v = this.pending[this.cursor]!;
+      if (this.entries.has(v.key)) {
+        this.cursor++; // déjà construit (modifié entre-temps)
+        continue;
+      }
+      if (!tryBuild(v)) return;
+      this.cursor++;
+    }
+  }
+
+  /**
+   * Recalcule le champ de vision autour du chunk du joueur : sphère limitée aux couches du monde (marge de 1 pour éviter les va-et-vient),
+   * placements dans le repère du joueur, déchargement de ce qui en sort et liste des chunks à construire.
+   */
+  private recompute(pcx: number, pcy: number, pcz: number, vd: number): void {
+    this.center = { cx: pcx, cy: pcy, cz: pcz, vd };
     const topology = this.world.topology;
-    // Sphère de chunks autour du joueur, limitée aux couches du monde (le sous-sol profond n'est chargé qu'à proximité).
-    const distance = (dx: number, dy: number, dz: number) => Math.hypot(dx, dy, dz);
-
-    for (const key of this.world.takeDirty()) this.remesh.add(key);
-
     const minCy = Math.max(pcy - vd - 1, Math.floor(this.world.yMin / CHUNK_SIZE));
     const maxCy = Math.min(pcy + vd + 1, Math.ceil(this.world.yMax / CHUNK_SIZE) - 1);
-    // Chunks du champ de vision (marge de 1 pour éviter les va-et-vient) : clé canonique et placement dans le repère du joueur.
-    const keep = new Set<string>();
-    const queue: Wanted[] = [];
+    const visible = new Map<string, Visible>();
+    const r2 = (vd + 1) * (vd + 1);
     for (let cy = minCy; cy <= maxCy; cy++) {
+      const dy2 = (cy - pcy) * (cy - pcy);
       for (let dz = -vd - 1; dz <= vd + 1; dz++) {
+        const dyz2 = dy2 + dz * dz;
+        if (dyz2 > r2) continue;
         for (let dx = -vd - 1; dx <= vd + 1; dx++) {
-          const dist = distance(dx, cy - pcy, dz);
-          if (dist > vd + 1) continue;
+          const d2 = dyz2 + dx * dx;
+          if (d2 > r2) continue;
+          const dist = Math.sqrt(d2);
           let cx = pcx + dx;
           let cz = pcz + dz;
           let place = IDENTITY;
@@ -137,39 +196,51 @@ export class ChunkRenderer {
             place = ref.place;
           }
           const key = chunkKey(cx, cy, cz);
-          keep.add(key);
-          const entry = this.entries.get(key);
-          const dirty = this.remesh.has(key);
-          if (entry && !dirty) {
-            if (entry.place.id !== place.id) this.setPlacement(entry, place);
-            continue;
-          }
-          if (dist > vd) continue;
-          queue.push({ cx, cy, cz, key, place, score: dirty ? dist - 1000 : dist });
+          // Petit tore : un même chunk peut être vu deux fois ; on garde la copie la plus proche.
+          const known = visible.get(key);
+          if (!known || dist < known.dist) visible.set(key, { cx, cy, cz, key, place, dist });
         }
       }
     }
+    this.visible = visible;
 
-    // Décharge ce qui est sorti du champ de vision.
+    // Décharge ce qui est sorti du champ de vision ; replace ce qui reste (tore : la copie la plus proche change près d'un bord).
     for (const [key, e] of this.entries) {
-      if (!keep.has(key)) {
+      const v = visible.get(key);
+      if (!v) {
         this.dispose(key, e);
         this.world.unloadChunk(e.cx, e.cy, e.cz);
-        this.remesh.delete(key);
-      }
+      } else if (e.place.id !== v.place.id) this.setPlacement(e, v.place);
     }
+    for (const key of this.remesh) if (!visible.has(key)) this.remesh.delete(key);
 
-    // Les chunks à (re)mailler, les plus proches d'abord ; les dirty visibles en priorité.
-    queue.sort((a, b) => a.score - b.score);
-    const start = performance.now();
-    const maxMs = this.options.meshBudgetMs ?? Infinity;
-    let built = 0;
-    for (const w of queue) {
-      if (built >= this.options.meshBudget || (built > 0 && performance.now() - start > maxMs)) break;
-      this.build(w);
-      this.remesh.delete(w.key);
-      built++;
+    this.pending = [...visible.values()].filter((v) => v.dist <= vd && !this.entries.has(v.key)).sort((a, b) => a.dist - b.dist);
+    this.cursor = 0;
+  }
+
+  /** Chunks à générer (le chunk et ses 6 voisins, que le maillage lit) pour construire `v`, en coordonnées canoniques. */
+  private missing(v: Visible): [number, number, number][] {
+    const out: [number, number, number][] = [];
+    const topology = this.world.topology;
+    for (const [dx, dy, dz] of NEIGHBORS) {
+      const cy = v.cy + dy;
+      if (!this.world.contains(cy * CHUNK_SIZE)) continue;
+      let cx = v.cx + dx;
+      let cz = v.cz + dz;
+      if (topology) {
+        const ref = topology.chunk(cx, cz);
+        if (!ref) continue;
+        cx = ref.cx;
+        cz = ref.cz;
+      }
+      if (!this.world.hasChunk(cx, cy, cz)) out.push([cx, cy, cz]);
     }
+    return out;
+  }
+
+  /** Coût estimé (ms) de la construction de `v` : chunks à générer + maillage et envoi. */
+  private estimate(v: Visible): number {
+    return this.missing(v).length * this.genMs + this.meshMs;
   }
 
   private setPlacement(e: Entry, place: Placement): void {
@@ -186,7 +257,19 @@ export class ChunkRenderer {
     mesh.matrixWorldNeedsUpdate = true;
   }
 
-  private build({ cx, cy, cz, key, place }: Wanted): void {
+  private build(v: Visible): void {
+    const { cx, cy, cz, key, place } = v;
+    // Génère d'abord ce qui manque (mesuré à part : le coût de génération varie selon le nombre de voisins nouveaux).
+    const t0 = performance.now();
+    const missing = this.missing(v);
+    for (const [x, y, z] of missing) this.world.getChunk(x, y, z);
+    const t1 = performance.now();
+    if (missing.length > 0) this.genMs += COST_WEIGHT * ((t1 - t0) / missing.length - this.genMs);
+    this.mesh(cx, cy, cz, key, place);
+    this.meshMs += COST_WEIGHT * (performance.now() - t1 - this.meshMs);
+  }
+
+  private mesh(cx: number, cy: number, cz: number, key: string, place: Placement): void {
     const old = this.entries.get(key);
     const data = meshChunk(this.world, this.world.getChunk(cx, cy, cz), undefined);
     const previous = old?.tops;
