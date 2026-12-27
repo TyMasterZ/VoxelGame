@@ -153,7 +153,7 @@ export function findRoute(water: Water, y: number, fluid: string, start: Dir, pu
     // Petite vasque au pied de la chute.
     for (const n of queue) {
       if (n.d > 2) break;
-      if (n.d > 0) add(n, n.d, 2 * n.d - 1);
+      if (n.d > 0 && Math.abs(n.dx) <= 1 && Math.abs(n.dz) <= 1) add(n, n.d, 2 * n.d - 1);
     }
   }
   const away = Math.hypot(best.dx, best.dz) || 1;

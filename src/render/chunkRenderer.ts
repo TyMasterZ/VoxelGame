@@ -78,6 +78,47 @@ const COST_WEIGHT = 0.2;
 /** Le chunk lui-même et ses 6 voisins par face (le maillage lit les bords des voisins). */
 const NEIGHBORS: readonly (readonly [number, number, number])[] = [[0, 0, 0], [1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
 
+/**
+ * Rides, filets et écume, calculés dans le shader à partir du courant de chaque sommet. Les rides glissent dans le sens du courant : deux copies
+ * décalées d'une demi-période se relaient, pour que le motif ne s'étire jamais là où le courant tourne. Une eau sans courant reste calme.
+ */
+const CURRENT_GLSL = `
+varying vec3 vFlow;
+varying vec3 vWater;
+uniform float uTime;
+float waterHash(vec2 p) {
+  return fract(sin(dot(mod(p, 64.0), vec2(12.9898, 78.233))) * 43758.5453);
+}
+float waterNoise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = p - i;
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(waterHash(i), waterHash(i + vec2(1.0, 0.0)), f.x), mix(waterHash(i + vec2(0.0, 1.0)), waterHash(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+// Bruit étiré dans le sens du courant.
+float waterStreak(vec2 p, vec2 dir) {
+  return (waterNoise((p - dir * 0.22) * 5.0) + waterNoise(p * 5.0) + waterNoise((p + dir * 0.22) * 5.0)) / 3.0;
+}
+vec4 withCurrent(vec4 color) {
+  float light = 0.0;
+  if (vFlow.z < -0.5) {
+    light = 0.4 * smoothstep(0.5, 0.9, waterNoise(vec2((vWater.x + vWater.z) * 6.0, vWater.y * 1.2 + uTime * 5.0)));
+  } else {
+    float speed = length(vFlow.xy);
+    if (speed > 0.02) {
+      vec2 dir = vFlow.xy / speed;
+      float a = fract(uTime * 0.6);
+      float b = fract(uTime * 0.6 + 0.5);
+      float ripple = mix(waterStreak(vWater.xz - vFlow.xy * a * 2.0, dir), waterStreak(vWater.xz - vFlow.xy * b * 2.0 + 7.3, dir), abs(1.0 - 2.0 * a));
+      light = 0.36 * speed * smoothstep(0.5, 0.75, ripple);
+    }
+    float foam = vFlow.z * vFlow.z;
+    if (foam > 0.01) light = max(light, 0.75 * foam * smoothstep(0.3, 0.7, waterNoise(vWater.xz * 7.0 + vec2(sin(uTime * 1.1), uTime * 0.9))));
+  }
+  return vec4(mix(color.rgb, vec3(0.9, 0.96, 1.0), light), mix(color.a, 1.0, light * 0.6));
+}
+`;
+
 export class ChunkRenderer {
   private entries = new Map<Key, Entry>();
   private material: THREE.MeshLambertMaterial;
@@ -117,10 +158,12 @@ export class ChunkRenderer {
     this.fluidMaterial.onBeforeCompile = (shader) => {
       shader.uniforms.uTime = this.fluidUniforms.uTime;
       shader.vertexShader = shader.vertexShader
-        .replace("#include <common>", "#include <common>\nattribute float aPrev;\nattribute float aBirth;\nattribute float aTop;\nuniform float uTime;")
+        .replace("#include <common>", "#include <common>\nattribute float aPrev;\nattribute float aBirth;\nattribute float aTop;\nattribute vec3 aFlow;\nvarying vec3 vFlow;\nvarying vec3 vWater;\nuniform float uTime;")
         .replace(
           "#include <begin_vertex>",
           `#include <begin_vertex>
+          vFlow = aFlow;
+          vWater = (modelMatrix * vec4(transformed, 1.0)).xyz;
           if (aTop > 0.5) {
             float k = clamp((uTime - aBirth) / ${MORPH_SECONDS.toFixed(2)}, 0.0, 1.0);
             transformed.y = mix(aPrev, transformed.y, k * k * (3.0 - 2.0 * k));
@@ -133,6 +176,7 @@ export class ChunkRenderer {
             }
           }`,
         );
+      shader.fragmentShader = shader.fragmentShader.replace("#include <common>", `#include <common>\n${CURRENT_GLSL}`).replace("#include <color_fragment>", "#include <color_fragment>\ndiffuseColor = withCurrent(diffuseColor);");
     };
   }
 
@@ -465,6 +509,7 @@ export class ChunkRenderer {
       fg.setAttribute("aPrev", new THREE.BufferAttribute(aPrev, 1));
       fg.setAttribute("aBirth", new THREE.BufferAttribute(aBirth, 1));
       fg.setAttribute("aTop", new THREE.BufferAttribute(aTop, 1));
+      fg.setAttribute("aFlow", new THREE.BufferAttribute(data.fluid.flows, 3));
       fg.setIndex(new THREE.BufferAttribute(data.fluid.indices, 1));
       fg.computeBoundingSphere();
       fluid = new THREE.Mesh(fg, this.fluidMaterial);
