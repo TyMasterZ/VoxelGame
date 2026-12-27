@@ -1,6 +1,7 @@
 import type { BlockRegistry } from "./blocks";
 import { Bounded } from "./bounded";
 import type { WorldProfile } from "./profile";
+import { createMapOverlay, type TestMap } from "./testMap";
 import { createTestGenerator } from "./testWorld";
 import { Torus } from "./torus";
 import { createTorusGenerator } from "./torusGen";
@@ -16,6 +17,8 @@ export interface TerrainSpec {
   profile: WorldProfile;
   /** Minerais résolus (ids du registre), dans l'ordre des mods. */
   ores: OreRule[];
+  /** Carte de l'éditeur, posée sur le monde de test (sans effet sur les autres mondes). */
+  map?: TestMap;
 }
 
 /** Générateur et topologie d'un monde décrit par `spec` (registre déjà complété par les mods). */
@@ -26,7 +29,13 @@ export function createTerrain(spec: TerrainSpec, registry: BlockRegistry): { gen
   }
   if (profile.kind === "test") {
     const bounded = new Bounded(profile.faceChunks);
-    return { generate: withBedrockFloor(registry, createTestGenerator(registry, bounded.half, bounded.half)), topology: bounded };
+    const ground = createTestGenerator(registry, bounded.half, bounded.half);
+    const overlay = spec.map ? createMapOverlay(spec.map, registry, bounded.half, bounded.half) : null;
+    const generate: ChunkGenerator = (chunk) => {
+      ground(chunk);
+      overlay?.(chunk);
+    };
+    return { generate: withBedrockFloor(registry, generate), topology: bounded };
   }
   if (profile.kind === "torus") {
     const torus = new Torus(profile.faceChunks);
