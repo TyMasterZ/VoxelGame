@@ -47,8 +47,12 @@ export interface FluidChange {
 const DROP_RADIUS = 8;
 /** Volume (fraction de cellule) qu'une cellule déverse au plus vers le bas à chaque pas : une cellule se remplit en 16 pas (0,8 s). */
 const FALL_RATE = 1 / FLUID_LEVELS;
-/** Débit maximal de chute de l'eau libre (non source) par pas. */
-const FALL_MAX = 4 / FLUID_LEVELS;
+/** Débit maximal de chute de l'eau libre (non source) par pas : plus que ce qu'un canal apporte, sinon l'eau s'accumule au bord et le niveau du canal oscille. */
+const FALL_MAX = 6 / FLUID_LEVELS;
+/** Débit maximal du front d'une chute quand il franchit un bloc : il n'éclate pas en bloc plein. */
+const FRONT_MAX = 4 / FLUID_LEVELS;
+/** Volume gardé au pied d'une chute qui arrive sur la mer ou un lac : le rideau reste continu au lieu de clignoter. */
+const SPLASH = 1 / FLUID_LEVELS;
 /** Le front d'une chute descend d'un bloc tous les 5 pas (4 blocs par seconde à 20 Hz, comme Minecraft). */
 const FALL_FRONT_TICKS = 5;
 /** Un filet qui n'a pas voulu tomber depuis plus de STREAM_GAP pas est considéré comme arrêté. */
@@ -345,6 +349,7 @@ export class FluidSim {
     if (this.tickCount % 200 === 0) {
       for (const [k, f] of this.flows) if (f.until <= this.tickCount) this.flows.delete(k);
       for (const [k, f] of this.impacts) if (f.until <= this.tickCount) this.impacts.delete(k);
+      for (const [k, s] of this.streams) if (this.tickCount - s.last > STREAM_GAP * 8) this.streams.delete(k);
     }
     let keys = [...this.active];
     if (viewers) {
@@ -559,18 +564,19 @@ export class FluidSim {
 
   /**
    * Une chute qui démarre (rien ne coulait de cette cellule depuis STREAM_GAP pas) attend FALL_FRONT_TICKS pas (× viscosité) avant de
-   * franchir le bloc suivant ; un filet déjà établi continue sans délai, même si l'eau du dessous s'étale aussitôt.
+   * franchir le bloc suivant ; un filet déjà établi continue sans délai, même si l'eau du dessous s'étale aussitôt. À appeler à chaque pas où
+   * l'eau tombe, y compris dans une cellule déjà mouillée (`wet`, sans délai) : sinon le filet passerait pour arrêté et la colonne se bloquerait.
+   * Renvoie le débit maximal de ce pas (0 : le front attend).
    */
-  private streamReady(key: number, viscosity: number): boolean {
+  private streamRate(key: number, viscosity: number, wet: boolean): number {
     const now = this.tickCount;
     let s = this.streams.get(key);
     if (!s || now - s.last > STREAM_GAP * viscosity) {
-      if (this.streams.size > 512) for (const [k, v] of this.streams) if (now - v.last > STREAM_GAP * 8) this.streams.delete(k);
-      s = { readyAt: now + FALL_FRONT_TICKS * viscosity, last: now };
+      s = { readyAt: wet ? now - 1 : now + FALL_FRONT_TICKS * viscosity, last: now };
       this.streams.set(key, s);
     }
     s.last = now;
-    return now >= s.readyAt;
+    return now < s.readyAt ? 0 : now === s.readyAt ? FRONT_MAX : FALL_MAX;
   }
 
   /** Phase verticale : réaction lave/eau, puis chute dans la cellule du dessous. */
@@ -590,14 +596,15 @@ export class FluidSim {
     // Seul le front, la cellule dont le dessous est vide, avance d'un bloc tous les FALL_FRONT_TICKS pas, comme une
     // cascade de Minecraft ; il attend son tour en gardant ce qu'il reçoit (le stock se vide avec le débit).
     const belowV = below.kind === "fluid" ? below.v : 0;
-    if (belowV === 0 && !this.streamReady(key, def.viscosity)) {
+    const rate = this.streamRate(key, def.viscosity, belowV > 0);
+    if (rate === 0) {
       this.active.add(key);
       return;
     }
     const room = 1 - belowV;
-    // Une source ne verse qu'un filet (1/16 par pas) ; l'eau libre passe jusqu'à 4/16 par pas, plus que ce qu'un canal apporte :
+    // Une source ne verse qu'un filet (1/16 par pas) ; l'eau libre passe jusqu'à `FALL_MAX` par pas, plus que ce qu'un canal apporte :
     // la colonne ne se remplit pas jusqu'à pulser, le débit est celui de l'amont.
-    const moved = Math.min(here.source ? FALL_RATE : here.v, room, here.source ? FALL_RATE : FALL_MAX);
+    const moved = Math.min(here.source ? FALL_RATE : here.v, room, here.source ? FALL_RATE : rate);
     if (moved <= 0) return;
     this.write(x, y - 1, z, fluid, belowV + moved);
     const flow = this.flowAt(x, y, z);
@@ -645,7 +652,9 @@ export class FluidSim {
       // Au-dessus d'un lac ou de la mer (une source, ou une case pleine alimentée par une source), l'eau en trop est absorbée au lieu de déborder.
       // Un bassin creusé et rempli par un joueur à cette hauteur n'est pas la mer : il garde son eau.
       if (!extra && !here.source && y === this.seaLevel + 1 && hereBelow.kind === "fluid" && hereBelow.fluid === here.fluid && (hereBelow.source || (hereBelow.v >= FULL && this.flowAt(x, y - 1, z).reach >= 0))) {
-        vanish.push({ x, y, z, fluid: here.fluid, v: 0 });
+        const above = this.read(x, y + 1, z);
+        const left = above.kind === "fluid" && above.fluid === here.fluid ? Math.min(here.v, SPLASH) : 0; // la fin de la chute réveille cette case
+        if (left !== here.v) vanish.push({ x, y, z, fluid: here.fluid, v: left });
         continue;
       }
       if (this.accepts(hereBelow, here.fluid)) continue; // il va tomber : pas d'étalement
