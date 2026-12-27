@@ -58,17 +58,23 @@ const SURVEY = 10;
 /** Au-delà de ce nombre de cases libres dans ce rayon, ou de ce nombre de bords, le terrain est ouvert. */
 const OPEN_CELLS = 80;
 const OPEN_EDGES = 8;
+/** Au-delà de ce nombre de cases en tout, aussi : une tranchée étroite peut déboucher sur une plaine. */
+const OPEN_TOTAL = 200;
 /** Niveaux (sur 16) du lit au pied de la chute et à la sortie. */
 const OPEN_LEVELS = [10, 4] as const;
 const DUG_LEVELS = [16, 6] as const;
 /** L'élan de la chute : une sortie de côté compte pour 2,5 fois sa distance, une sortie en arrière pour 7 fois. */
 const TURN_COST = 1.5;
+/** Un cours d'eau établi garde sa sortie tant qu'une autre n'est pas une fois et demie plus proche. */
+const KEEP_COST = 2 / 3;
 
 /**
  * Cherche la sortie depuis `start` (pied de la chute). `push` : sens d'arrivée de l'eau, vecteur unitaire ou nul. Renvoie null s'il n'y a pas
- * de sortie à portée sur un terrain qui, lui, continue : les règles ordinaires d'étalement s'appliquent.
+ * de sortie à portée sur un terrain qui, lui, continue : les règles ordinaires d'étalement s'appliquent. `breach` : l'eau sort d'un lac ou d'une
+ * rivière par une brèche ; l'eau inépuisable à la même hauteur n'est alors pas une sortie, c'est d'elle que vient le courant.
+ * `kept` : sortie actuelle du cours d'eau ; il n'en change que pour une sortie nettement meilleure.
  */
-export function findRoute(water: Water, y: number, fluid: string, start: Dir, push: Dir): Route | null {
+export function findRoute(water: Water, y: number, fluid: string, start: Dir, push: Dir, breach = false, kept: Dir | null = null): Route | null {
   /** Position relative au pied : le chemin peut traverser la jonction du tore. */
   type Node = { dx: number; dz: number; d: number };
   const origin: Node = { dx: 0, dz: 0, d: 0 };
@@ -94,26 +100,26 @@ export function findRoute(water: Water, y: number, fluid: string, start: Dir, pu
       const key = keyOf(c.x, y, c.z);
       if (seen.has(key)) continue;
       const kind = water.ground(c.x, y, c.z, fluid);
-      if (kind === "wall") continue;
+      if (kind === "wall" || (breach && kind === "level")) continue;
       if (kind === "floor") {
         const next = { dx, dz, d: node.d + 1 };
         seen.set(key, next);
         queue.push(next);
         continue;
       }
-      if (kind === "drop") edges++;
+      edges++;
       const away = Math.hypot(dx, dz) || 1;
       const turn = push.x || push.z ? 1 - (dx * push.x + dz * push.z) / away : 0; // 0 : tout droit, 1 : de côté, 2 : demi-tour
-      const cost = (node.d + 1) * (1 + TURN_COST * turn * turn) + away / 1000;
+      const cost = ((node.d + 1) * (1 + TURN_COST * turn * turn) + away / 1000) * (kept && c.x === kept.x && c.z === kept.z ? KEEP_COST : 1);
       if (!best || cost < best.cost) best = { node, dx, dz, kind, cost };
     }
   }
   if (!best) {
-    if (!whole) return null;
+    if (!whole || breach) return null; // un canal fermé alimenté par une source garde la portée ordinaire
     return { kind: "basin", open: false, length: queue[queue.length - 1]!.d, outlet: null, dir: { x: 0, z: 0 }, cells: queue.map((n) => ({ ...at(n.dx, n.dz)!, d: n.d, goal: 1 })) };
   }
 
-  const open = near > OPEN_CELLS || edges > OPEN_EDGES;
+  const open = near > OPEN_CELLS || edges > OPEN_EDGES || queue.length > OPEN_TOTAL;
   const end = best.node;
   const length = end.d;
   const [high, low] = open ? OPEN_LEVELS : DUG_LEVELS;
@@ -181,6 +187,8 @@ const CARRY_MAX = 6 / FLUID_LEVELS;
 const JOIN_RANGE = 3;
 /** Un lit abandonné perd un seizième tous les 4 pas, de l'amont vers l'aval. */
 const DRAIN_TICKS = 4;
+/** Passé ce délai, le pied principal d'un cours d'eau ne change plus tant qu'il est alimenté : le cours ne saute pas d'un côté à l'autre. */
+const SETTLE_TICKS = 40;
 /** Taille maximale du bassin où l'on cherche de la place pour l'eau en trop. */
 const POND_MAX = 1024;
 
@@ -194,6 +202,8 @@ interface Foot {
   top: number;
   /** Sens d'arrivée de l'eau ; calculé au premier tracé, une fois connus les cours d'eau du dessus. */
   push: Dir | null;
+  /** Brèche dans une eau inépuisable : elle coule tant qu'elle est ouverte, même si l'eau y est au repos. */
+  breach: boolean;
 }
 
 interface Bed {
@@ -206,15 +216,18 @@ interface Bed {
   route: Route;
   /** Distance atteinte par le courant. */
   front: number;
+  since: number;
 }
 
 export class Currents {
   private feet = new Map<number, Foot>();
   private beds: Bed[] = [];
   /** Cases des lits. Au-delà de `until`, un lit ouvert se vide (`fluid` y est retiré peu à peu). */
-  private cells = new Map<number, { x: number; y: number; z: number; fluid: string; open: boolean; until: number }>();
+  private cells = new Map<number, { x: number; y: number; z: number; fluid: string; open: boolean; until: number; plan: number }>();
   private tick = 0;
   private nextPlan = 0;
+  /** Numéro du dernier tracé. */
+  private planned = 0;
 
   constructor(private water: Water) {}
 
@@ -225,16 +238,17 @@ export class Currents {
   }
 
   /** De l'eau alimentée tombe dans la case (x, y, z), posée sur le sol. */
-  land(x: number, y: number, z: number, fluid: string): void {
+  land(x: number, y: number, z: number, fluid: string, breach = false): void {
     const key = keyOf(x, y, z);
     const known = this.feet.get(key);
     if (known && known.fluid === fluid) {
       known.last = this.tick;
+      if (!breach) known.breach = false;
       return;
     }
     let top = y;
     while (top - y < 64 && (this.water.volume(x, top + 1, z, fluid) ?? 0) > 0) top++;
-    this.feet.set(key, { x, y, z, fluid, last: this.tick, top, push: null });
+    this.feet.set(key, { x, y, z, fluid, last: this.tick, top, push: null, breach });
     this.nextPlan = 0; // sans attendre : l'eau s'étalerait hors du lit
   }
 
@@ -255,11 +269,21 @@ export class Currents {
     for (const [dx, dz] of HORIZONTAL) {
       const c = this.water.canon(x - dx, z - dz);
       const v = c && this.water.volume(c.x, top, c.z, fluid);
-      if (!c || !v || v <= most || this.water.ground(c.x, top, c.z, fluid) !== "floor") continue;
+      if (!c || !v || v <= most || this.water.ground(c.x, top, c.z, fluid) !== "floor") {
+        if (c && top === y && this.water.ground(c.x, y, c.z, fluid) === "level") return { x: dx, z: dz };
+        continue;
+      }
       most = v;
       push = { x: dx, z: dz };
     }
     return push;
+  }
+
+  private besideSource(f: Foot): boolean {
+    return HORIZONTAL.some(([dx, dz]) => {
+      const c = this.water.canon(f.x + dx, f.z + dz);
+      return c !== null && this.water.ground(c.x, f.y, c.z, f.fluid) === "level";
+    });
   }
 
   private apart(a: Dir, x: number, z: number): number {
@@ -276,15 +300,23 @@ export class Currents {
     for (const bed of this.beds) {
       if (bed.front < bed.route.length && tick % FRONT_TICKS === 0) bed.front++;
       if (bed.route.open) for (const foot of bed.feet) this.carry(bed, foot);
+      else {
+        // Tranchée ouverte dans un lac ou une rivière : l'eau, inépuisable, y coule jusqu'au bout, jamais plus haut qu'à la brèche.
+        const spring = bed.feet.find((f) => f.breach);
+        const height = spring && this.water.volume(spring.x, bed.y, spring.z, bed.fluid);
+        if (height) this.pour(bed, GAIN_MAX, height);
+      }
     }
     if (tick % DRAIN_TICKS === 0) this.drain();
   }
 
   private plan(asleep?: (x: number, y: number, z: number) => boolean): void {
     this.nextPlan = this.tick + PLAN_EVERY;
+    this.planned++;
     const groups: Foot[][] = [];
     for (const [key, foot] of this.feet) {
       if (asleep?.(foot.x, foot.y, foot.z)) foot.last = this.tick;
+      else if (foot.breach) foot.last = this.water.volume(foot.x, foot.y, foot.z, foot.fluid) && this.besideSource(foot) ? this.tick : -Infinity; // source coupée : aussitôt
       if (this.tick - foot.last > FOOT_TICKS) {
         this.feet.delete(key);
         continue;
@@ -302,17 +334,20 @@ export class Currents {
       const pushes = feet.map((f) => (f.push ??= this.pushAt(f)));
       const push = pushes.find((p) => p.x || p.z) ?? pushes[0]!;
       const ahead = (f: Foot) => nearest(f.x - feet[0]!.x, this.water.period) * push.x + nearest(f.z - feet[0]!.z, this.water.period) * push.z;
-      const main = feet.reduce((a, b) => (ahead(b) > ahead(a) + 1e-9 || (Math.abs(ahead(b) - ahead(a)) <= 1e-9 && keyOf(b.x, y, b.z) < keyOf(a.x, y, a.z)) ? b : a));
-      const route = findRoute(this.water, y, fluid, main, push);
+      const old = before.find((b) => b.y === y && b.fluid === fluid && feet.some((f) => this.apart(b, f.x, f.z) <= JOIN_RANGE));
+      const settled = old && this.tick - old.since > SETTLE_TICKS ? feet.find((f) => f.x === old.x && f.z === old.z) : undefined;
+      const main = settled ?? feet.reduce((a, b) => (ahead(b) > ahead(a) + 1e-9 || (Math.abs(ahead(b) - ahead(a)) <= 1e-9 && keyOf(b.x, y, b.z) < keyOf(a.x, y, a.z)) ? b : a));
+      const route = findRoute(this.water, y, fluid, main, push, feet.every((f) => f.breach), old?.route.outlet);
       if (!route) continue;
       const had = new Set(route.cells.map((c) => keyOf(c.x, y, c.z)));
       if (route.open) for (const f of feet) if (!had.has(keyOf(f.x, y, f.z))) route.cells.unshift({ x: f.x, z: f.z, d: 0, goal: (OPEN_LEVELS[0] - 2) / FLUID_LEVELS });
-      const old = before.find((b) => b.y === y && b.fluid === fluid && this.apart(b, main.x, main.z) <= JOIN_RANGE);
-      this.beds.push({ y, fluid, x: main.x, z: main.z, feet, route, front: Math.min(old?.front ?? 0, route.length) });
+      this.beds.push({ y, fluid, x: main.x, z: main.z, feet, route, front: Math.min(old?.front ?? 0, route.length), since: old?.since ?? this.tick });
       const until = this.tick + 2 * PLAN_EVERY;
       for (const c of route.cells) this.claim(c.x, y, c.z, fluid, route.open, until + FRONT_TICKS * c.d);
       if (route.outlet && route.kind !== "level") this.claim(route.outlet.x, y, route.outlet.z, fluid, route.open, until + FRONT_TICKS * route.length);
     }
+    // Un terrain creusé que rien n'alimente plus retrouve aussitôt les règles de l'eau finie : elle s'y aplanit. Un lit ouvert, lui, se vide.
+    for (const [key, c] of this.cells) if (!c.open && c.plan !== this.planned) this.cells.delete(key);
     for (const bed of this.beds) if (bed.route.open) this.gather(bed);
   }
 
@@ -338,7 +373,8 @@ export class Currents {
       if (old.until <= this.tick) old.open = open;
       else old.open &&= open;
       old.until = Math.max(old.until, until);
-    } else this.cells.set(key, { x, y, z, fluid, open, until });
+      old.plan = this.planned;
+    } else this.cells.set(key, { x, y, z, fluid, open, until, plan: this.planned });
   }
 
   /** Emporte vers l'aval ce qui dépasse au pied de la chute. */
@@ -353,14 +389,14 @@ export class Currents {
   }
 
   /** Verse `rest` le long du lit, puis dans la sortie ; renvoie ce qui n'a pas trouvé de place. */
-  private pour(bed: Bed, rest: number): number {
+  private pour(bed: Bed, rest: number, height = 1): number {
     const { y, fluid, route } = bed;
     for (const c of route.cells) {
       if (rest <= 1e-9) return 0;
       if (c.d > bed.front) break;
       const v = this.water.volume(c.x, y, c.z, fluid);
       if (v === null) continue;
-      const give = Math.min(c.goal - v, rest, GAIN_MAX);
+      const give = Math.min(Math.min(c.goal, height) - v, rest, GAIN_MAX);
       if (give <= 1e-9) continue;
       this.water.setVolume(c.x, y, c.z, fluid, v + give);
       rest -= give;

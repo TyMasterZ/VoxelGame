@@ -86,6 +86,7 @@ export class BlockRegistry {
   private fluidDefs = new Map<string, FluidDef>();
   private fluidIds = new Map<string, number[]>();
   private sourceIds = new Map<string, number>();
+  private riverIds = new Map<string, readonly number[]>();
 
   constructor() {
     this.register({ name: "base:air", solid: false, transparent: true, top: 0, side: 0, bottom: 0 });
@@ -139,17 +140,23 @@ export class BlockRegistry {
     this.ops.push({ fluid: def });
     this.inFluid = true;
     let source: number;
+    const rivers: number[] = [];
     try {
       for (let level = 1; level <= FLUID_LEVELS; level++) {
         ids.push(this.register({ name: `${def.name}_${level}`, solid: false, transparent: true, top: def.color, side: def.color, bottom: def.color, fluid: { fluid: def.name, level } }));
       }
       source = this.register({ name: `${def.name}_source`, solid: false, transparent: true, top: def.color, side: def.color, bottom: def.color, fluid: { fluid: def.name, level: FLUID_LEVELS, source: true } });
+      // Sources de rivière : inépuisables aussi, mais moins hautes ; une suite de niveaux dessine une rivière en pente.
+      for (let level = 1; level < FLUID_LEVELS; level++) {
+        rivers.push(this.register({ name: `${def.name}_river_${level}`, solid: false, transparent: true, top: def.color, side: def.color, bottom: def.color, fluid: { fluid: def.name, level, source: true } }));
+      }
     } finally {
       this.inFluid = false;
     }
     this.fluidDefs.set(def.name, def);
     this.fluidIds.set(def.name, ids);
     this.sourceIds.set(def.name, source);
+    this.riverIds.set(def.name, [...rivers, source]);
     return ids;
   }
 
@@ -165,6 +172,13 @@ export class BlockRegistry {
   fluidBlock(name: string, level: number | "source"): number {
     const id = level === "source" ? this.sourceIds.get(name) : this.fluidIds.get(name)?.[level - 1];
     if (id === undefined) throw new Error(`Fluide ou niveau inconnu : ${name} ${level}`);
+    return id;
+  }
+
+  /** Id de la source de rivière de ce fluide, haute de `level` seizièmes (1..FLUID_LEVELS ; la plus haute est la source ordinaire). */
+  riverBlock(name: string, level: number): number {
+    const id = this.riverIds.get(name)?.[level - 1];
+    if (id === undefined) throw new Error(`Fluide ou niveau inconnu : ${name} rivière ${level}`);
     return id;
   }
 

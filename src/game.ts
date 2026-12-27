@@ -1,5 +1,5 @@
 import { AIR } from "./world/blocks";
-import { FLAT_HEIGHT } from "./world/chunk";
+import { LAND_TOP } from "./world/rivers";
 import type { World } from "./world/world";
 import { type MoveInput, Player } from "./player/controller";
 import { raycast, type RayHit } from "./player/raycast";
@@ -35,12 +35,23 @@ export class Game {
 
   /** Hauteur des pieds posés sur le dessus de la colonne (x,z). */
   static surfaceY(world: World, x: number, z: number): number {
-    const top = Math.min(world.yMax, FLAT_HEIGHT); // le relief généré ne dépasse pas FLAT_HEIGHT
+    const top = Math.min(world.yMax, LAND_TOP + 1); // le relief généré ne dépasse pas LAND_TOP
     for (let y = top - 1; y >= world.yMin; y--) {
       const def = world.registry.get(world.getBlock(Math.floor(x), y, Math.floor(z)));
       if (def.solid || def.fluid) return y + 1; // l'eau compte comme sol : on apparaît à sa surface
     }
     return world.yMin;
+  }
+
+  /** Colonne sèche la plus proche de (x, z), par anneaux de 8 blocs ; (x, z) si tout est sous l'eau à la ronde. */
+  static dryNear(world: World, x: number, z: number): [number, number] {
+    for (let ring = 0; ring <= 12; ring++) for (let k = -ring; k <= ring; k++) for (let i = -ring; i <= ring; i++) {
+      if (Math.max(Math.abs(i), Math.abs(k)) !== ring) continue;
+      const px = x + i * 8;
+      const pz = z + k * 8;
+      if (world.canon(Math.floor(px), Math.floor(pz)) && world.registry.get(world.getBlock(Math.floor(px), Game.surfaceY(world, px, pz) - 1, Math.floor(pz))).solid) return [px, pz];
+    }
+    return [x, z];
   }
 
   update(dt: number, input: MoveInput): void {

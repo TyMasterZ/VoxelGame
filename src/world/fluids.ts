@@ -12,7 +12,7 @@ interface Cell {
   readonly fluid: string;
   /** Volume en fraction de la cellule (0..1). */
   readonly v: number;
-  /** Source naturelle : inépuisable, jamais écrasée. */
+  /** Source naturelle : inépuisable, jamais écrasée. Pleine, ou moins haute (`v` < 1) dans le lit d'une rivière. */
   readonly source: boolean;
 }
 const BLOCKED: Cell = { kind: "blocked", fluid: "", v: 0, source: false };
@@ -445,7 +445,7 @@ export class FluidSim {
     if (id === 0) return precise && precise.v > 0 ? { kind: "fluid", fluid: precise.fluid, v: precise.v, source: false } : EMPTY;
     const fluid = this.world.registry.get(id).fluid;
     if (fluid) {
-      if (fluid.source === true) return { kind: "fluid", fluid: fluid.fluid, v: 1, source: true };
+      if (fluid.source === true) return { kind: "fluid", fluid: fluid.fluid, v: fluid.level / FLUID_LEVELS, source: true };
       const v = precise && precise.fluid === fluid.fluid ? precise.v : fluid.level / FLUID_LEVELS;
       return { kind: "fluid", fluid: fluid.fluid, v, source: false };
     }
@@ -490,7 +490,7 @@ export class FluidSim {
   /** Charge hydraulique : altitude + volume ; une cellule pleine sous du même fluide prend la charge de la colonne au-dessus. */
   private head(x: number, y: number, z: number, cell: Cell, depth = 0): number {
     if (cell.kind !== "fluid") return y;
-    if (cell.source) return y + 1;
+    if (cell.source) return y + cell.v;
     if (cell.v >= FULL && depth < 64) {
       const above = this.read(x, y + 1, z);
       if (above.kind === "fluid" && above.fluid === cell.fluid) return this.head(x, y + 1, z, above, depth + 1);
@@ -624,6 +624,18 @@ export class FluidSim {
     return at === undefined || this.tickCount - at >= YOUNG_TICKS ? Infinity : this.tickCount - at;
   }
 
+  /** Case entre des sources : `closed` si elle ne donne que sur elles, `open` si elle touche au moins deux sources et donne aussi ailleurs ; null sinon. */
+  private holeAt(x: number, y: number, z: number, fluid: string): "closed" | "open" | null {
+    let sources = 0;
+    let others = 0;
+    for (const [dx, dz] of HORIZONTAL) {
+      const cell = this.read(x + dx, y, z + dz);
+      if (cell.source && cell.fluid === fluid) sources++;
+      else if (cell.kind !== "blocked") others++;
+    }
+    return others === 0 ? "closed" : sources >= 2 ? "open" : null;
+  }
+
   /** L'eau alimentée qui tombe de (x, y, z) atteint-elle le sol, directement ou à travers une ou deux cases d'eau ? Son cours d'eau part de là. */
   private landing(x: number, y: number, z: number, fluid: string): void {
     let foot = y - 1;
@@ -708,9 +720,9 @@ export class FluidSim {
       if (here.kind !== "fluid") continue;
       const def = this.world.registry.fluidDef(here.fluid)!;
       const hereBelow = this.read(x, y - 1, z);
-      // Au-dessus d'un lac ou de la mer (une source, ou une case pleine alimentée par une source), l'eau en trop est absorbée au lieu de déborder.
+      // Au-dessus d'un lac, d'une rivière ou de la mer (une source ; au niveau de la mer, aussi une case pleine alimentée par une source), l'eau en trop est absorbée au lieu de déborder.
       // Un bassin creusé et rempli par un joueur à cette hauteur n'est pas la mer : il garde son eau.
-      if (!extra && !here.source && y === this.seaLevel + 1 && hereBelow.kind === "fluid" && hereBelow.fluid === here.fluid && (hereBelow.source || (hereBelow.v >= FULL && (this.flowAt(x, y - 1, z).reach >= 0 || this.currents.bedAt(keyOf(x, y - 1, z)))))) {
+      if (!extra && !here.source && hereBelow.kind === "fluid" && hereBelow.fluid === here.fluid && (hereBelow.source || (y === this.seaLevel + 1 && hereBelow.v >= FULL && (this.flowAt(x, y - 1, z).reach >= 0 || this.currents.bedAt(keyOf(x, y - 1, z)))))) {
         const above = this.read(x, y + 1, z);
         const left = above.kind === "fluid" && above.fluid === here.fluid ? Math.min(here.v, SPLASH) : 0; // la fin de la chute réveille cette case
         if (left !== here.v) {
@@ -748,6 +760,11 @@ export class FluidSim {
           this.world.canonInto(x + dx, z + dz, c);
           if (!this.currents.bedAt(keyOf(c.x, y, c.z))) continue;
         }
+        // D'une eau inépuisable à une autre juste en contrebas (rivière en marches, mer) : rien à verser.
+        if (here.source && side.kind === "empty") {
+          const under = this.read(x + dx, y - 1, z + dz);
+          if (under.source && under.fluid === here.fluid) continue;
+        }
         const sideBelowAccepts = this.accepts(this.read(x + dx, y - 1, z + dz), here.fluid);
         if (!onSolid && sideBelowAccepts) {
           waiting = true; // case voisine pas encore soutenue : on attend (et on revient voir au pas suivant)
@@ -766,6 +783,15 @@ export class FluidSim {
           continue;
         }
         const dh = hereHead - this.head(x + dx, y, z + dz, side);
+        // Un trou entre deux eaux inépuisables (rivière ou lac bouché, puis rouvert) se remplit jusqu'à leur hauteur : ni pente, ni creux.
+        const hole = here.source && dh > 1e-10 ? this.holeAt(x + dx, y, z + dz, here.fluid) : null;
+        if (hole) {
+          const c = this.atSide;
+          this.world.canonInto(x + dx, z + dz, c);
+          options.push({ tx: c.x, tz: c.z, dh: dh + slope });
+          if (hole === "open" && def.viscosity === 1 && this.read(x + dx, y - 1, z + dz).kind === "blocked") this.currents.land(c.x, y, c.z, here.fluid, true);
+          continue;
+        }
         // L'eau finie ne s'étale pas en fond d'eau infime : seule une couche plus profonde que `COVER_DEPTH` avance.
         // L'eau alimentée n'entre dans une case sèche que si elle peut y tenir un niveau entier (sinon le filet s'évapore et revient sans fin).
         const wanted = fed && side.kind === "empty" ? slope + 1 / FLUID_LEVELS : eps;
@@ -782,6 +808,8 @@ export class FluidSim {
           const c = this.atSide;
           this.world.canonInto(x + dx, z + dz, c);
           options.push({ tx: c.x, tz: c.z, dh });
+          // L'eau d'un lac ou d'une rivière qui sort par une brèche cherche aussi son chemin.
+          if (here.source && def.viscosity === 1 && this.read(x + dx, y - 1, z + dz).kind === "blocked") this.currents.land(c.x, y, c.z, here.fluid, true);
         }
       }
       if (overflow && here.v > EPS) {

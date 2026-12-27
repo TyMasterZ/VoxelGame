@@ -49,6 +49,13 @@ describe("recherche de la sortie", () => {
     expect(findRoute(water, 0, "eau", { x: 9, z: 20 }, STILL)!.outlet!.x).toBe(1);
   });
 
+  it("tranchée étroite qui débouche sur une plaine : un lit, pas toute la plaine", () => {
+    const rows = Array.from({ length: 41 }, (_, z) => (z === 20 ? "#" + ".".repeat(11) : "#".repeat(12)) + ".".repeat(14) + (z === 20 ? "v" : "."));
+    const r = findRoute(layer(rows), 0, "eau", { x: 1, z: 20 }, { x: 1, z: 0 })!;
+    expect(r).toMatchObject({ kind: "drop", open: true });
+    expect(r.cells.length).toBeLessThan(80);
+  });
+
   it("plaine sans sortie à portée : pas de cours d'eau", () => {
     expect(findRoute(layer([]), 0, "eau", { x: 0, z: 0 }, STILL)).toBeNull();
   });

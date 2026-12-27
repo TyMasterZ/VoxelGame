@@ -1,4 +1,4 @@
-import { DEFAULT_FACE_CHUNKS, MAX_FACE_CHUNKS, MIN_FACE_CHUNKS, type WorldProfile } from "../world/profile";
+import { DEFAULT_FACE_CHUNKS, MAX_FACE_CHUNKS, MIN_FACE_CHUNKS, newProfile, type WorldProfile } from "../world/profile";
 
 export type MenuChoice =
   | { kind: "solo"; name: string; profile: WorldProfile }
@@ -138,7 +138,7 @@ export function showMenu(onChoose: (choice: MenuChoice) => Promise<string | null
       const kind = typeSelect.value === "torus" ? "torus" : typeSelect.value === "test" ? "test" : "bounded";
       localStorage.setItem(SIZE_KEY, String(n));
       localStorage.setItem(TYPE_KEY, kind);
-      return { kind, faceChunks: n };
+      return newProfile(kind, n);
     };
     $("m-mods").addEventListener("click", () => onMods?.());
     root.querySelector("#m-continue")?.addEventListener("click", () => void go((name) => ({ kind: "continue", name })));

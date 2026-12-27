@@ -1,6 +1,7 @@
 import type { BlockRegistry } from "./blocks";
 import { Bounded } from "./bounded";
 import type { WorldProfile } from "./profile";
+import { createLandscape } from "./landscape";
 import { createMapOverlay, type TestMap } from "./testMap";
 import { createTestGenerator } from "./testWorld";
 import { Torus } from "./torus";
@@ -25,7 +26,8 @@ export interface TerrainSpec {
 export function createTerrain(spec: TerrainSpec, registry: BlockRegistry): { generate: ChunkGenerator; topology: Bounded | Torus } {
   const { seed, profile, ores } = spec;
   if (profile.kind === "bounded") {
-    return { generate: withBedrockFloor(registry, createGenerator(seed, registry, ores)), topology: new Bounded(profile.faceChunks) };
+    const land = profile.relief ? createLandscape(seed, registry, ores) : createGenerator(seed, registry, ores);
+    return { generate: withBedrockFloor(registry, land), topology: new Bounded(profile.faceChunks) };
   }
   if (profile.kind === "test") {
     const bounded = new Bounded(profile.faceChunks);
