@@ -21,6 +21,9 @@ Bac à sable type Minecraft dans le navigateur : monde en chunks, solo ou multij
 
 Les règles d'architecture et de sécurité sont dans la skill `project-conventions`.
 
+## Pages web
+- Toute page web créée dans le projet a une favicon (`<link rel="icon">`) : SVG dans `public/`, ou intégrée en `data:` pour une page ouverte directement depuis le disque.
+
 ## Flux de travail
 - Une branche par étape, créée depuis `main` ; commits en français ; **ne pousser et ne fusionner qu'à la demande** (`/ship-pr` ou demande explicite). Un hook bloque `git commit` si typecheck ou tests échouent.
 - Un hook lance `tsc --noEmit` après chaque modification de fichier `.ts`.
@@ -28,4 +31,4 @@ Les règles d'architecture et de sécurité sont dans la skill `project-conventi
 - Vitest utilise son propre cache (`node_modules/.vite-vitest`, voir `vite.config.ts`). Lancé depuis un dossier courant en minuscule (`d:\Games\AGAF`), il échoue avec « reading 'config' » : toujours démarrer depuis `D:\Games\AGAF` (le hook pré-commit normalise la lettre).
 
 ## Graphe de connaissances (graphify)
-`graphify-out/` (ignoré par git) contient `graph.json`, `graph.html` et `GRAPH_REPORT.md`. Pour une question de structure (qui appelle quoi, quel fichier définit quoi), préférer `graphify query "…"`, `graphify callers NOM`, `graphify def NOM` à une lecture de tous les fichiers. Après des changements importants : `/graphify . --update`.
+`graphify-out/` (ignoré par git) contient `graph.json`, `graph.html` et `GRAPH_REPORT.md`. Pour une question de structure (qui appelle quoi, quel fichier définit quoi), préférer `graphify query "…"`, `graphify callers NOM`, `graphify def NOM` à une lecture de tous les fichiers. Après des changements importants : `/graphify . --update`, puis `node scripts/graphify-favicon.mjs` (la régénération efface la favicon de `graph.html`).
