@@ -161,6 +161,30 @@ describe("mesher", () => {
     expect(meshChunk(w, w.getChunk(1, 0, 0)).faceCount).toBe(5);
   });
 
+  test("le maillage ne lit (et ne génère) que les chunks voisins par face qu'il touche", () => {
+    const w = emptyWorld();
+    const stone = w.registry.require("base:stone");
+    w.setBlock(15, 15, 15, stone); // coin du chunk : touche les voisins +x, +y, +z
+    expect(meshChunk(w, w.getChunk(0, 0, 0)).faceCount).toBe(6);
+    expect([w.hasChunk(1, 0, 0), w.hasChunk(0, 1, 0), w.hasChunk(0, 0, 1)]).toEqual([true, true, true]);
+    // Ni les côtés vides (−x, −y, −z), ni les diagonales.
+    for (const [cx, cy, cz] of [[-1, 0, 0], [0, -1, 0], [0, 0, -1], [1, 1, 0], [1, 0, 1], [0, 1, 1], [1, 1, 1]] as const) expect(w.hasChunk(cx, cy, cz), `${cx},${cy},${cz}`).toBe(false);
+    // Un chunk vide ne lit aucun voisin.
+    meshChunk(w, w.getChunk(5, 0, 5));
+    expect(w.hasChunk(6, 0, 5)).toBe(false);
+  });
+
+  test("deux maillages de suite ne se mélangent pas (tableau de lecture réutilisé)", () => {
+    const w = emptyWorld();
+    const stone = w.registry.require("base:stone");
+    w.setBlock(15, 5, 5, stone);
+    const first = meshChunk(w, w.getChunk(0, 0, 0));
+    expect(meshChunk(w, w.getChunk(1, 0, 0)).faceCount).toBe(0); // le chunk voisin est vide, même juste après celui qui a un bloc au bord
+    w.setBlock(16, 5, 5, stone);
+    expect(meshChunk(w, w.getChunk(1, 0, 0)).faceCount).toBe(5);
+    expect(meshChunk(w, w.getChunk(0, 0, 0)).faceCount).toBe(first.faceCount - 1);
+  });
+
   test("le dessous du monde n'est jamais maillé", () => {
     const w = emptyWorld();
     w.setBlock(2, WORLD_MIN_Y, 2, w.registry.require("base:stone"));

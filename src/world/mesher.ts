@@ -5,9 +5,9 @@ import type { World } from "./world";
 
 /** Fluide présent dans une cellule : nom, niveau (1..FLUID_LEVELS) et source naturelle. */
 interface ShownFluid {
-  fluid: string;
-  level: number;
-  source: boolean;
+  readonly fluid: string;
+  readonly level: number;
+  readonly source?: boolean;
 }
 
 export interface MeshData {
@@ -45,42 +45,187 @@ export const FOLLOW_KEY = 1 << 20;
 
 const srgbToLinear = (c: number) => Math.pow(c / 255, 2.2);
 
+/** Tableau de flottants qui grandit par doublement (au lieu d'un `number[]` recopié à la fin). */
+class Floats {
+  a: Float32Array;
+  n = 0;
+  constructor(capacity: number) {
+    this.a = new Float32Array(capacity);
+  }
+  /** Garantit la place pour `k` valeurs de plus. */
+  room(k: number): void {
+    if (this.n + k <= this.a.length) return;
+    let size = this.a.length * 2;
+    while (size < this.n + k) size *= 2;
+    const next = new Float32Array(size);
+    next.set(this.a.subarray(0, this.n));
+    this.a = next;
+  }
+  push3(x: number, y: number, z: number): void {
+    this.room(3);
+    const a = this.a;
+    const n = this.n;
+    a[n] = x;
+    a[n + 1] = y;
+    a[n + 2] = z;
+    this.n = n + 3;
+  }
+  push(v: number): void {
+    this.room(1);
+    this.a[this.n++] = v;
+  }
+  done(): Float32Array {
+    return this.a.slice(0, this.n);
+  }
+}
+
+class Indices {
+  a: Uint32Array;
+  n = 0;
+  constructor(capacity: number) {
+    this.a = new Uint32Array(capacity);
+  }
+  /** Les deux triangles d'une face carrée dont le premier sommet est `base`. */
+  quad(base: number): void {
+    if (this.n + 6 > this.a.length) {
+      const next = new Uint32Array(this.a.length * 2);
+      next.set(this.a);
+      this.a = next;
+    }
+    const a = this.a;
+    const n = this.n;
+    a[n] = base;
+    a[n + 1] = base + 1;
+    a[n + 2] = base + 2;
+    a[n + 3] = base;
+    a[n + 4] = base + 2;
+    a[n + 5] = base + 3;
+    this.n = n + 6;
+  }
+  done(): Uint32Array {
+    return this.a.slice(0, this.n);
+  }
+}
+
+/** Côté du tableau de lecture : le chunk et une couche de chaque voisin. */
+const PAD = CHUNK_SIZE + 2;
+const padIndex = (x: number, y: number, z: number): number => ((y + 1) * PAD + z + 1) * PAD + x + 1;
+/** Tableau de lecture, réutilisé d'un maillage à l'autre (le maillage est synchrone). */
+const pad = new Float64Array(PAD * PAD * PAD);
+/** Faces voisines : axe (0 x, 1 y, 2 z) et côté. */
+const SLABS: [number, number][] = [[0, -1], [0, 1], [1, -1], [1, 1], [2, -1], [2, 1]];
+/** Décalage, dans le tableau de lecture, du voisin de chaque face (ordre de FACES). */
+const FACE_STEP = [1, -1, PAD * PAD, -PAD * PAD, PAD, -PAD];
+
+/** Ce que le maillage doit savoir d'un bloc, calculé une fois par bloc et par chunk : couleurs et UV de chaque face. */
+interface Look {
+  /** Par face (ordre de FACES) : r, g, b déjà ombrés. */
+  rgb: Float64Array;
+  /** Par face : u, v des 4 coins (bas-gauche, bas-droite, haut-droite, haut-gauche). */
+  uv: Float64Array;
+}
+
 /**
  * Maille un chunk avec suppression des faces cachées. Les positions sont locales
  * au chunk (le mesh est placé à l'origine du chunk). Les chunks voisins sont lus
  * via le monde pour décider des faces de bordure.
  */
 export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = world.registry): MeshData {
-  const positions: number[] = [];
-  const normals: number[] = [];
-  const colors: number[] = [];
-  const uvs: number[] = [];
+  const positions = new Floats(3072);
+  const normals = new Floats(3072);
+  const colors = new Floats(3072);
+  const uvs = new Floats(2048);
   const cols = atlasCols(registry.textureCount);
   const rows = atlasRows(registry.textureCount);
-  const indices: number[] = [];
-  const fPositions: number[] = [];
-  const fNormals: number[] = [];
-  const fColors: number[] = [];
-  const fIndices: number[] = [];
-  const fTops: number[] = [];
+  const indices = new Indices(1536);
+  const fPositions = new Floats(384);
+  const fNormals = new Floats(384);
+  const fColors = new Floats(512);
+  const fIndices = new Indices(192);
+  const fTops = new Floats(128);
   let fluidFaces = 0;
+
+  /** Couleurs et UV par face d'un bloc : calculés à la première rencontre du bloc dans ce chunk. */
+  const looks: Look[] = []; // indexé par id, comme le registre
+  const lookOf = (id: number): Look => {
+    let look = looks[id];
+    if (look) return look;
+    const def = registry.get(id);
+    const tiles = registry.tilesOf(id);
+    const rgb = new Float64Array(FACES.length * 3);
+    const uv = new Float64Array(FACES.length * 8);
+    for (let f = 0; f < FACES.length; f++) {
+      const face = FACES[f]!;
+      // Face texturée : la teinte est neutre (la texture porte la couleur) ; sinon couleur unie sur la tuile blanche.
+      const tile = tiles[face.part];
+      const color = tile === 0 ? def[face.part] : 0xffffff;
+      rgb[f * 3] = srgbToLinear((color >> 16) & 255) * face.shade;
+      rgb[f * 3 + 1] = srgbToLinear((color >> 8) & 255) * face.shade;
+      rgb[f * 3 + 2] = srgbToLinear(color & 255) * face.shade;
+      for (let c = 0; c < 4; c++) {
+        const [u, v] = tileUv(tile, cols, rows, c === 1 || c === 2 ? 1 : 0, c >= 2 ? 1 : 0);
+        uv[f * 8 + c * 2] = u;
+        uv[f * 8 + c * 2 + 1] = v;
+      }
+    }
+    looks[id] = look = { rgb, uv };
+    return look;
+  };
   const baseX = chunk.cx * CHUNK_SIZE;
   const baseY = chunk.cy * CHUNK_SIZE;
   const baseZ = chunk.cz * CHUNK_SIZE;
   let faceCount = 0;
 
   const ghosts = world.ghostCount > 0;
-  /** Bloc tel qu'il est dessiné : une cellule de rideau qui se vide un instant reste un filet (persistance visuelle). */
-  const blockAt = (x: number, y: number, z: number): number => {
+  /** Bloc tel qu'il est dessiné, lu dans le monde : une cellule de rideau qui se vide un instant reste un filet (persistance visuelle). */
+  const shown = (x: number, y: number, z: number): number => {
     const id = x >= 0 && x < CHUNK_SIZE && y >= 0 && y < CHUNK_SIZE && z >= 0 && z < CHUNK_SIZE ? chunk.get(x, y, z) : world.getBlock(baseX + x, baseY + y, baseZ + z);
     return ghosts ? world.ghostOver(baseX + x, baseY + y, baseZ + z, id) : id;
   };
 
-  /** Fluide présent dans une cellule (coordonnées locales au chunk, voisins compris), d'après le monde. */
-  const fluidAt = (x: number, y: number, z: number): ShownFluid | undefined => {
-    const f = registry.get(blockAt(x, y, z)).fluid;
-    return f ? { fluid: f.fluid, level: f.level, source: f.source === true } : undefined;
+  // Copie du chunk et des faces de ses 6 voisins (bordure d'un bloc) dans un tableau 18³ : chaque lecture devient un accès indexé.
+  // Une face voisine n'est copiée que si la couche du chunk qui la touche n'est pas vide (sinon elle n'est jamais lue et son chunk n'a
+  // pas à être généré) ; les arêtes, les coins et le reste (NaN) sont lus à la demande, comme avant.
+  pad.fill(NaN);
+  let solid = false;
+  for (let y = 0, i = 0; y < CHUNK_SIZE; y++)
+    for (let z = 0; z < CHUNK_SIZE; z++) {
+      let p = padIndex(0, y, z);
+      for (let x = 0; x < CHUNK_SIZE; x++, i++, p++) {
+        let id = chunk.getIndex(i); // même ordre que blockIndex
+        if (ghosts) id = world.ghostOver(baseX + x, baseY + y, baseZ + z, id);
+        pad[p] = id;
+        if (id !== AIR) solid = true;
+      }
+    }
+  if (!solid) return { positions: new Float32Array(0), normals: new Float32Array(0), colors: new Float32Array(0), uvs: new Float32Array(0), indices: new Uint32Array(0), faceCount: 0 };
+  for (const [axis, side] of SLABS) {
+    const inner = side < 0 ? 0 : CHUNK_SIZE - 1;
+    const outer = side < 0 ? -1 : CHUNK_SIZE;
+    // Cellule (a, b) de la couche `at` le long de l'axe.
+    const cell = (at: number, a: number, b: number): number => (axis === 0 ? padIndex(at, a, b) : axis === 1 ? padIndex(a, at, b) : padIndex(a, b, at));
+    let used = false;
+    for (let a = 0; a < CHUNK_SIZE && !used; a++) for (let b = 0; b < CHUNK_SIZE && !used; b++) used = pad[cell(inner, a, b)] !== AIR;
+    if (!used) continue;
+    for (let a = 0; a < CHUNK_SIZE; a++)
+      for (let b = 0; b < CHUNK_SIZE; b++) {
+        if (axis === 0) pad[cell(outer, a, b)] = shown(outer, a, b);
+        else if (axis === 1) pad[cell(outer, a, b)] = shown(a, outer, b);
+        else pad[cell(outer, a, b)] = shown(a, b, outer);
+      }
+  }
+  const blockAt = (x: number, y: number, z: number): number => {
+    if (x >= -1 && x <= CHUNK_SIZE && y >= -1 && y <= CHUNK_SIZE && z >= -1 && z <= CHUNK_SIZE) {
+      const i = padIndex(x, y, z);
+      const id = pad[i]!;
+      if (id === id) return id;
+      return (pad[i] = shown(x, y, z));
+    }
+    return shown(x, y, z);
   };
+
+  /** Fluide présent dans une cellule (coordonnées locales au chunk, voisins compris), d'après le monde. */
+  const fluidAt = (x: number, y: number, z: number): ShownFluid | undefined => registry.get(blockAt(x, y, z)).fluid;
 
   /**
    * Niveau dessiné d'une cellule. Le haut d'une chute (rien au-dessus, pas de sol dessous) n'est jamais plus haut que la cellule amont qui
@@ -105,8 +250,18 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
    * Hauteur de la surface d'un fluide au coin (x, z) de la couche y : moyenne des cellules qui touchent ce coin
    * (les cellules vides et les solides ne comptent pas : une cellule isolée garde sa hauteur) ; 1 si du même fluide se trouve au-dessus d'une d'elles. Deux cellules voisines
    * partagent donc la même hauteur sur leur coin commun : la surface est continue, sans marches.
+   * Mémorisée par fluide : la même hauteur est demandée par chaque face et chaque cellule qui touchent ce coin.
    */
+  const corners = new Map<string, Float64Array>();
   const cornerHeight = (x: number, y: number, z: number, fluid: string): number => {
+    let memo = corners.get(fluid);
+    if (!memo) corners.set(fluid, (memo = new Float64Array(CHUNK_SIZE * 17 * 17).fill(NaN)));
+    const at = (y * 17 + z) * 17 + x;
+    const known = memo[at]!;
+    if (known === known) return known; // déjà calculée (NaN : pas encore)
+    return (memo[at] = cornerHeightOf(x, y, z, fluid));
+  };
+  const cornerHeightOf = (x: number, y: number, z: number, fluid: string): number => {
     let sum = 0;
     let n = 0;
     for (let k = 0; k < 4; k++) {
@@ -125,11 +280,12 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
 
   for (let y = 0; y < CHUNK_SIZE; y++) {
     for (let z = 0; z < CHUNK_SIZE; z++) {
+      const row = padIndex(0, y, z);
       for (let x = 0; x < CHUNK_SIZE; x++) {
-        const id = blockAt(x, y, z);
-        const fl = fluidAt(x, y, z);
-        if (!fl && id === AIR) continue;
-        const def = registry.get(id);
+        const p = row + x;
+        const id = pad[p]!;
+        if (id === AIR) continue;
+        const fl = registry.get(id).fluid;
         if (fl) {
           const fdef = registry.fluidDef(fl.fluid)!;
           const aboveSame = fluidAt(x, y + 1, z)?.fluid === fl.fluid;
@@ -150,7 +306,7 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
             const openTop = dy === 1 && !sameSide && face.corners.some(([cx, , cz]) => cornerHeight(x + cx, y, z + cz, fl.fluid) < 1 - 1e-3);
             if (!exposed && !openTop && (sameSide || !nd.transparent || nd.barrier)) continue;
             if (exposed && face.corners.every(([cx, cy, cz]) => cy === 1 || cornerHeight(x + cx, y, z + cz, fl.fluid) >= 1 - 1e-3)) continue;
-            const base = fPositions.length / 3;
+            const base = fPositions.n / 3;
             const shade = face.shade;
             const r = srgbToLinear((fdef.color >> 16) & 255) * shade;
             const g = srgbToLinear((fdef.color >> 8) & 255) * shade;
@@ -160,11 +316,11 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
               if (exposed) {
                 // Bande de paroi : du niveau de la surface voisine (coin partagé) jusqu'au plafond de la case.
                 const low = cornerHeight(x + cx, y, z + cz, fl.fluid);
-                fPositions.push(x + cx, y + (cy ? 1 : Math.min(1, low)), z + cz);
+                fPositions.push3(x + cx, y + (cy ? 1 : Math.min(1, low)), z + cz);
                 // Le bas de la bande suit le coin de la surface voisine (même clé) : sans cela il resterait fixe pendant que la surface bouge, d'où des interstices.
                 fTops.push(cy ? -1 : corner);
               } else {
-                fPositions.push(x + cx, y + (cy ? (aboveSame ? 1 : cornerHeight(x + cx, y, z + cz, fl.fluid)) : 0), z + cz);
+                fPositions.push3(x + cx, y + (cy ? (aboveSame ? 1 : cornerHeight(x + cx, y, z + cz, fl.fluid)) : 0), z + cz);
                 if (cy) {
                   // Sommet de paroi au plafond d'une cellule sous du fluide : il suit le coin de surface voisin au lieu de sauter.
                   fTops.push(aboveSame ? FOLLOW_KEY + corner : corner);
@@ -173,39 +329,40 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
                   fTops.push(FOLLOW_KEY + ((y - 1) * 17 + z + cz) * 17 + x + cx);
                 } else fTops.push(-1);
               }
-              fNormals.push(dx, dy, dz);
-              fColors.push(r, g, b, fdef.alpha);
+              fNormals.push3(dx, dy, dz);
+              fColors.push3(r, g, b);
+              fColors.push(fdef.alpha);
             }
-            fIndices.push(base, base + 1, base + 2, base, base + 2, base + 3);
+            fIndices.quad(base);
             fluidFaces++;
           }
           continue;
         }
-        for (const face of FACES) {
+        const look = lookOf(id);
+        for (let f = 0; f < FACES.length; f++) {
+          const face = FACES[f]!;
           const [dx, dy, dz] = face.dir;
           const ny = y + dy;
           // Sous le monde : jamais visible.
           if (baseY + ny < world.yMin) continue;
-          const neighbor = blockAt(x + dx, ny, z + dz);
+          let neighbor = pad[p + FACE_STEP[f]!]!;
+          if (neighbor !== neighbor) neighbor = blockAt(x + dx, ny, z + dz); // face voisine non copiée
           if (neighbor === id || !registry.get(neighbor).transparent) continue;
 
-          // Face texturée : la teinte est neutre (la texture porte la couleur) ; sinon couleur unie sur la tuile blanche.
-          const tile = registry.tilesOf(id)[face.part];
-          const color = tile === 0 ? def[face.part] : 0xffffff;
-          const shade = face.shade;
-          const r = srgbToLinear((color >> 16) & 255) * shade;
-          const g = srgbToLinear((color >> 8) & 255) * shade;
-          const b = srgbToLinear(color & 255) * shade;
-          const first = positions.length / 3;
+          const first = positions.n / 3;
+          const r = look.rgb[f * 3]!;
+          const g = look.rgb[f * 3 + 1]!;
+          const b = look.rgb[f * 3 + 2]!;
           for (let c = 0; c < 4; c++) {
             const [cx, cy, cz] = face.corners[c]!;
-            positions.push(x + cx, y + cy, z + cz); // local au chunk : le maillage est placé à son origine
-            normals.push(dx, dy, dz);
-            colors.push(r, g, b);
-            // Coins dans l'ordre bas-gauche, bas-droite, haut-droite, haut-gauche.
-            uvs.push(...tileUv(tile, cols, rows, c === 1 || c === 2 ? 1 : 0, c >= 2 ? 1 : 0));
+            positions.push3(x + cx, y + cy, z + cz); // local au chunk : le maillage est placé à son origine
+            normals.push3(dx, dy, dz);
+            colors.push3(r, g, b);
+            // Coins dans l'ordre bas-gauche, bas-droite, haut-droite, haut-gauche (UV de la tuile, calculés une fois par bloc).
+            uvs.push(look.uv[f * 8 + c * 2]!);
+            uvs.push(look.uv[f * 8 + c * 2 + 1]!);
           }
-          indices.push(first, first + 1, first + 2, first, first + 2, first + 3);
+          indices.quad(first);
           faceCount++;
         }
       }
@@ -213,14 +370,14 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
   }
 
   return {
-    positions: new Float32Array(positions),
-    normals: new Float32Array(normals),
-    colors: new Float32Array(colors),
-    uvs: new Float32Array(uvs),
-    indices: new Uint32Array(indices),
+    positions: positions.done(),
+    normals: normals.done(),
+    colors: colors.done(),
+    uvs: uvs.done(),
+    indices: indices.done(),
     faceCount,
     ...(fluidFaces > 0
-      ? { fluid: { positions: new Float32Array(fPositions), normals: new Float32Array(fNormals), colors: new Float32Array(fColors), indices: new Uint32Array(fIndices), faceCount: fluidFaces, tops: new Float32Array(fTops) } }
+      ? { fluid: { positions: fPositions.done(), normals: fNormals.done(), colors: fColors.done(), indices: fIndices.done(), faceCount: fluidFaces, tops: fTops.done() } }
       : {}),
   };
 }
