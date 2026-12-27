@@ -1,0 +1,133 @@
+import * as THREE from "three";
+import { beforeEach, describe, expect, test, vi } from "vitest";
+import { ChunkRenderer, type ChunkRendererOptions } from "../src/render/chunkRenderer";
+import { createDefaultRegistry } from "../src/world/blocks";
+import { CHUNK_SIZE } from "../src/world/chunk";
+import { meshChunk } from "../src/world/mesher";
+import { Torus } from "../src/world/torus";
+import { World } from "../src/world/world";
+
+vi.mock("../src/world/mesher", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../src/world/mesher")>();
+  return { ...original, meshChunk: vi.fn(original.meshChunk) };
+});
+const meshed = vi.mocked(meshChunk);
+
+/** Monde : une dalle de pierre en y = 0 dans chaque chunk de la couche 0 (chaque chunk de cette couche a des faces), le reste est de l'air. */
+function setup(options: Partial<ChunkRendererOptions> = {}, torus?: Torus) {
+  const registry = createDefaultRegistry();
+  const stone = registry.require("base:stone");
+  const world = new World(registry, (chunk) => {
+    if (chunk.cy !== 0) return;
+    for (let z = 0; z < CHUNK_SIZE; z++) for (let x = 0; x < CHUNK_SIZE; x++) chunk.set(x, 0, z, stone);
+  });
+  if (torus) world.topology = torus;
+  const scene = new THREE.Scene();
+  const renderer = new ChunkRenderer(scene, world, { viewDistance: 3, meshBudget: 10_000, ...options });
+  /** Chunks affichés, d'après la translation de leur maillage (repère du joueur), en coordonnées de chunk. */
+  const shown = () =>
+    scene.children
+      .filter((o): o is THREE.Mesh => o instanceof THREE.Mesh)
+      .map((m) => `${m.matrix.elements[12]! / CHUNK_SIZE},${m.matrix.elements[14]! / CHUNK_SIZE}`)
+      .sort();
+  /** Appelle update jusqu'à ce qu'il n'y ait plus rien à construire. */
+  const settle = (x: number, z: number) => {
+    for (let i = 0; i < 2000; i++) {
+      meshed.mockClear();
+      renderer.update(x, 8, z);
+      if (meshed.mock.calls.length === 0) return;
+    }
+    throw new Error("le rendu ne se stabilise pas");
+  };
+  return { world, scene, renderer, shown, settle, stone };
+}
+
+/** Disque de chunks (couche du joueur) à distance ≤ r de (cx, cz). */
+const disk = (cx: number, cz: number, r: number) => {
+  const out: string[] = [];
+  for (let dz = -r; dz <= r; dz++) for (let dx = -r; dx <= r; dx++) if (Math.hypot(dx, dz) <= r) out.push(`${cx + dx},${cz + dz}`);
+  return out.sort();
+};
+
+// Accolades nécessaires : une fonction renvoyée par beforeEach serait appelée comme nettoyage (et mockClear renvoie l'espion).
+beforeEach(() => {
+  meshed.mockClear();
+});
+
+describe("rendu des chunks", () => {
+  test("construit exactement la sphère de vue", () => {
+    const t = setup();
+    t.settle(8, 8);
+    expect(t.shown()).toEqual(disk(0, 0, 3));
+  });
+
+  test("en avançant : construit le nouveau front, décharge ce qui sort de la marge", () => {
+    const t = setup();
+    t.settle(8, 8);
+    expect(t.world.hasChunk(-3, 0, 0)).toBe(true);
+    t.settle(2 * CHUNK_SIZE + 8, 8);
+    // Tout le disque autour du joueur, plus les anciens chunks restés dans la marge (vue + 1) : ils ne sont déchargés qu'au-delà.
+    const margin = new Set(disk(2, 0, 4));
+    expect(t.shown()).toEqual([...new Set([...disk(2, 0, 3), ...disk(0, 0, 3).filter((k) => margin.has(k))])].sort());
+    expect(t.world.hasChunk(-3, 0, 0)).toBe(false); // à 5 chunks du joueur : au-delà de la marge
+  });
+
+  test("rester dans le même chunk ne reconstruit rien", () => {
+    const t = setup();
+    t.settle(8, 8);
+    meshed.mockClear();
+    for (let i = 0; i < 10; i++) t.renderer.update(1 + i, 8, 15 - i);
+    expect(meshed).not.toHaveBeenCalled();
+  });
+
+  test("budget en nombre : au plus meshBudget chunks par image", () => {
+    const t = setup({ meshBudget: 2 });
+    t.renderer.update(8, 8, 8);
+    expect(meshed).toHaveBeenCalledTimes(2);
+    meshed.mockClear();
+    t.renderer.update(8, 8, 8);
+    expect(meshed).toHaveBeenCalledTimes(2);
+  });
+
+  test("budget en temps : un chunk qui ne tient pas dans le temps restant attend l'image suivante (au moins un par image)", () => {
+    const t = setup({ meshBudgetMs: 0 });
+    t.renderer.update(8, 8, 8); // recalcul du champ de vision : il a pris le budget, aucun chunk imposé
+    expect(meshed).not.toHaveBeenCalled();
+    for (let i = 0; i < 3; i++) {
+      meshed.mockClear();
+      t.renderer.update(8, 8, 8);
+      expect(meshed).toHaveBeenCalledTimes(1);
+    }
+    meshed.mockClear();
+    t.renderer.update(CHUNK_SIZE + 8, 8, 8); // nouveau chunk : nouveau recalcul, rien de plus dans cette image
+    expect(meshed).not.toHaveBeenCalled();
+  });
+
+  test("avec du temps restant, l'image du recalcul construit quand même", () => {
+    const t = setup({ meshBudgetMs: 1_000 });
+    t.renderer.update(8, 8, 8);
+    expect(meshed.mock.calls.length).toBeGreaterThan(1);
+  });
+
+  test("un chunk modifié est refait, les plus proches d'abord ; une modification hors de vue ne coûte rien", () => {
+    const t = setup();
+    t.settle(8, 8);
+    t.world.setBlock(2 * CHUNK_SIZE + 5, 3, 5, t.stone); // chunk (2, 0, 0)
+    t.world.setBlock(CHUNK_SIZE + 5, 3, 5, t.stone); // chunk (1, 0, 0)
+    t.world.setBlock(100 * CHUNK_SIZE, 3, 0, t.stone); // très loin
+    meshed.mockClear();
+    t.renderer.update(8, 8, 8);
+    expect(meshed.mock.calls.map(([, chunk]) => `${chunk.cx},${chunk.cy},${chunk.cz}`)).toEqual(["1,0,0", "2,0,0"]);
+    expect(t.shown()).toEqual(disk(0, 0, 3));
+  });
+
+  test("tore : chaque chunk n'est affiché qu'une fois, à sa copie la plus proche", () => {
+    const t = setup({ viewDistance: 2 }, new Torus(4));
+    t.settle(8, 8);
+    const shown = t.shown();
+    expect(shown).toContain("-1,0"); // le chunk 3 vu à l'ouest, collé au joueur
+    expect(shown).not.toContain("3,0");
+    expect(new Set(shown).size).toBe(shown.length);
+    expect(shown.length).toBe(11); // 13 cases du disque, dont 2 paires qui sont le même chunk du tore
+  });
+});
