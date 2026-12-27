@@ -2,6 +2,8 @@
 name: ship-pr
 description: Pousse la branche courante et ouvre la pull request vers main, après typecheck, tests et build
 disable-model-invocation: true
+model: sonnet
+disallowed-tools: Edit Write NotebookEdit
 ---
 
 Pousse la branche courante et ouvre une pull request vers `main`. L'utilisateur qui tape `/ship-pr` demande explicitement ce push.
