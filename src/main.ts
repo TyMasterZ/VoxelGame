@@ -13,11 +13,9 @@ import { type MenuChoice, savedViewDistance, showMenu } from "./ui/menu";
 import { showModsScreen } from "./ui/modsScreen";
 import { createDefaultRegistry } from "./world/blocks";
 import { World } from "./world/world";
-import { createGenerator, withBedrockFloor } from "./world/worldgen";
-import { Bounded } from "./world/bounded";
+import { createTerrain, type TerrainSpec } from "./world/terrain";
 import { Torus } from "./world/torus";
-import { createTestGenerator } from "./world/testWorld";
-import { createTorusGenerator, SAFE_FLOOR, SAFE_SIZE, torusSafeCube } from "./world/torusGen";
+import { SAFE_FLOOR, SAFE_SIZE, torusSafeCube } from "./world/torusGen";
 import { DEFAULT_FACE_CHUNKS, parseProfile, type WorldProfile } from "./world/profile";
 
 const MSG_KEY = "agaf.msg";
@@ -29,32 +27,23 @@ const chosenSeed = () => (params.has("seed") ? Number(params.get("seed")) | 0 : 
 async function createWorld(seed: number, active: ActiveMods, profile: WorldProfile) {
   const registry = createDefaultRegistry();
   active.registerBlocks(registry);
-  const ores = active.oreRules(registry);
-  let world: World;
+  const ores = active.oreRules(registry).map(({ block, minY, maxY, chance }) => ({ block, minY, maxY, chance }));
+  const terrain: TerrainSpec = { seed, profile, ores };
+  const { generate, topology } = createTerrain(terrain, registry);
+  const world = new World(registry, generate);
+  world.profile = profile;
+  world.topology = topology;
+  world.terrain = terrain;
   let game: Game;
-  if (profile.kind === "bounded") {
-    const bounded = new Bounded(profile.faceChunks);
-    world = new World(registry, withBedrockFloor(registry, createGenerator(seed, registry, ores)));
-    world.profile = profile;
-    world.topology = bounded;
-    game = new Game(world, bounded.half + 0.5, bounded.half + 0.5);
-  } else if (profile.kind === "test") {
-    const bounded = new Bounded(profile.faceChunks);
-    world = new World(registry, withBedrockFloor(registry, createTestGenerator(registry, bounded.half, bounded.half)));
-    world.profile = profile;
-    world.topology = bounded;
-    game = new Game(world, bounded.half + 0.5, bounded.half + 10.5); // à côté du bassin, pas dedans
-  } else if (profile.kind === "torus") {
-    const torus = new Torus(profile.faceChunks);
-    world = new World(registry, createTorusGenerator(seed, registry, torus, ores));
-    world.profile = profile;
-    world.topology = torus;
-    game = new Game(world, torus.half + 0.5, torus.half + 0.5);
-    const c = torusSafeCube(torus);
+  if (topology instanceof Torus) {
+    game = new Game(world, topology.half + 0.5, topology.half + 0.5);
+    const c = torusSafeCube(topology);
     const inner = SAFE_SIZE - 2;
     game.rescue = (x, y, z) => x >= c.x0 + 1 && x < c.x0 + 1 + inner && z >= c.z0 + 1 && z < c.z0 + 1 + inner && y >= SAFE_FLOOR + 1 && y < SAFE_FLOOR + 1 + inner;
+  } else if (profile.kind === "test") {
+    game = new Game(world, topology.half + 0.5, topology.half + 10.5); // à côté du bassin, pas dedans
   } else {
-    throw new Error("Monde inconnu");
+    game = new Game(world, topology.half + 0.5, topology.half + 0.5);
   }
   const atlas = createAtlas(registry, active.textureData());
   const missing = await atlas.ready;
