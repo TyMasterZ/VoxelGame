@@ -70,7 +70,9 @@ function giveFluid(world: World, game: Game, wanted: string, count: number): str
 export function runGame({ world, game, session, seed, active, notices = [], roomCode, cleanup, viewDistance = 7, saver, atlas }: RunOptions): void {
   if (world.profile?.kind === "test") applyTestKit(game);
   const view = createRenderer(document.body);
-  const chunks = new ChunkRenderer(view.scene, world, { viewDistance, meshBudget: 12, meshBudgetMs: 6, atlas: atlas?.texture });
+  // Budget de chargement : 12 ms par image (assez pour un déplacement plus rapide que la course, vol compris) ; le plafond de 32 chunks
+  // ne sert que de garde-fou, c'est le temps qui limite (environ 1 ms par chunk).
+  const chunks = new ChunkRenderer(view.scene, world, { viewDistance, meshBudget: 32, meshBudgetMs: 12, atlas: atlas?.texture });
   const avatars = new Avatars(view.scene);
   // Les fluides sont simulés par l'hôte (et en solo) ; un client reçoit les changements.
   const fluids = session.mode === "client" ? null : new FluidSim(world);

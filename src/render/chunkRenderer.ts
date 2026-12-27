@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { CHUNK_SIZE, chunkKey } from "../world/chunk";
-import { IDENTITY, type Placement } from "../world/topology";
+import { IDENTITY, type ChunkRef, type Placement } from "../world/topology";
 import { FOLLOW_KEY, HANG_KEY, meshChunk } from "../world/mesher";
 import type { World } from "../world/world";
 
@@ -42,13 +42,30 @@ interface Entry {
   place: Placement;
 }
 
+/** Clé d'un chunk dans le rendu : numérique (|cx|, |cz| < 2^20, |cy| < 2^9), texte au-delà (monde plat infini, très loin de l'origine). */
+type Key = number | string;
+const KEY_XZ = 1 << 20;
+const KEY_Y = 1 << 9;
+const renderKey = (cx: number, cy: number, cz: number): Key =>
+  cx >= -KEY_XZ && cx < KEY_XZ && cz >= -KEY_XZ && cz < KEY_XZ && cy >= -KEY_Y && cy < KEY_Y
+    ? ((cx + KEY_XZ) * (2 * KEY_XZ) + (cz + KEY_XZ)) * (2 * KEY_Y) + (cy + KEY_Y)
+    : chunkKey(cx, cy, cz);
+
 /** Chunk du champ de vision : clé canonique, placement dans le repère du joueur et distance (en chunks) au chunk du joueur. */
 interface Visible {
   cx: number;
   cy: number;
   cz: number;
-  key: string;
+  key: Key;
   place: Placement;
+  dist: number;
+}
+
+/** Décalage (en chunks) depuis le chunk du joueur, dans la sphère de rayon vue + 1. */
+interface Offset {
+  dx: number;
+  dy: number;
+  dz: number;
   dist: number;
 }
 
@@ -58,14 +75,17 @@ const COST_WEIGHT = 0.2;
 const NEIGHBORS: readonly (readonly [number, number, number])[] = [[0, 0, 0], [1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
 
 export class ChunkRenderer {
-  private entries = new Map<string, Entry>();
+  private entries = new Map<Key, Entry>();
   private material: THREE.MeshLambertMaterial;
   private fluidMaterial: THREE.MeshLambertMaterial;
-  private remesh = new Set<string>();
+  private remesh = new Set<Key>();
   private fluidUniforms = { uTime: { value: 0 } };
   /** Champ de vision (sphère de rayon vue + 1), recalculé seulement quand le joueur change de chunk ou de distance de vue. */
-  private visible = new Map<string, Visible>();
+  private visible = new Map<Key, Visible>();
   private center: { cx: number; cy: number; cz: number; vd: number } | null = null;
+  /** Décalages de la sphère de vue, du plus proche au plus lointain ; recalculés seulement quand la distance de vue change. */
+  private offsets: Offset[] = [];
+  private offsetsVd = -1;
   /** Chunks à construire pour la première fois, du plus proche au plus lointain ; `cursor` avance à mesure. */
   private pending: Visible[] = [];
   private cursor = 0;
@@ -128,10 +148,15 @@ export class ChunkRenderer {
     const pcz = Math.floor(pz / CHUNK_SIZE);
     const vd = this.options.viewDistance;
     const c = this.center;
-    if (!c || c.cx !== pcx || c.cy !== pcy || c.cz !== pcz || c.vd !== vd) this.recompute(pcx, pcy, pcz, vd);
+    const recomputed = !c || c.cx !== pcx || c.cy !== pcy || c.cz !== pcz || c.vd !== vd;
+    if (recomputed) this.recompute(pcx, pcy, pcz, vd);
 
     // Un chunk modifié n'est à refaire que s'il est affiché ou dans le champ de vision ; les autres seront construits à leur entrée.
-    for (const key of this.world.takeDirty()) if (this.visible.has(key)) this.remesh.add(key);
+    for (const name of this.world.takeDirty()) {
+      const [x, y, z] = name.split(",").map(Number) as [number, number, number];
+      const key = renderKey(x, y, z);
+      if (this.visible.has(key)) this.remesh.add(key);
+    }
 
     // D'abord les chunks modifiés (les plus proches en premier ; ceux de la marge attendent d'être à portée), puis les nouveaux.
     const dirty: Visible[] = [];
@@ -142,12 +167,13 @@ export class ChunkRenderer {
     dirty.sort((a, b) => a.dist - b.dist);
 
     // Budget de l'image : au plus `meshBudget` chunks, et on ne lance un chunk que si son coût estimé tient dans le temps restant
-    // (sinon un chunk coûteux, lancé juste avant la limite, fait déborder l'image). Au moins un chunk par image.
+    // (sinon un chunk coûteux, lancé juste avant la limite, fait déborder l'image). Au moins un chunk par image pour que le chargement
+    // avance, sauf dans l'image où le recalcul du champ de vision a déjà pris le temps : le chunk attend alors l'image suivante.
     const maxMs = this.options.meshBudgetMs ?? Infinity;
     let built = 0;
     const tryBuild = (v: Visible): boolean => {
       if (built >= this.options.meshBudget) return false;
-      if (built > 0 && performance.now() - start + this.estimate(v) > maxMs) return false;
+      if ((built > 0 || recomputed) && performance.now() - start + this.estimate(v) > maxMs) return false;
       this.build(v);
       this.remesh.delete(v.key);
       built++;
@@ -171,36 +197,46 @@ export class ChunkRenderer {
    */
   private recompute(pcx: number, pcy: number, pcz: number, vd: number): void {
     this.center = { cx: pcx, cy: pcy, cz: pcz, vd };
-    const topology = this.world.topology;
-    const minCy = Math.max(pcy - vd - 1, Math.floor(this.world.yMin / CHUNK_SIZE));
-    const maxCy = Math.min(pcy + vd + 1, Math.ceil(this.world.yMax / CHUNK_SIZE) - 1);
-    const visible = new Map<string, Visible>();
-    const r2 = (vd + 1) * (vd + 1);
-    for (let cy = minCy; cy <= maxCy; cy++) {
-      const dy2 = (cy - pcy) * (cy - pcy);
-      for (let dz = -vd - 1; dz <= vd + 1; dz++) {
-        const dyz2 = dy2 + dz * dz;
-        if (dyz2 > r2) continue;
-        for (let dx = -vd - 1; dx <= vd + 1; dx++) {
-          const d2 = dyz2 + dx * dx;
-          if (d2 > r2) continue;
-          const dist = Math.sqrt(d2);
-          let cx = pcx + dx;
-          let cz = pcz + dz;
-          let place = IDENTITY;
-          if (topology) {
-            const ref = topology.chunk(cx, cz);
-            if (!ref) continue; // hors du monde borné : rien à voir
-            cx = ref.cx;
-            cz = ref.cz;
-            place = ref.place;
-          }
-          const key = chunkKey(cx, cy, cz);
-          // Petit tore : un même chunk peut être vu deux fois ; on garde la copie la plus proche.
-          const known = visible.get(key);
-          if (!known || dist < known.dist) visible.set(key, { cx, cy, cz, key, place, dist });
-        }
+    const R = vd + 1;
+    if (this.offsetsVd !== vd) {
+      // Sphère de rayon vue + 1 (marge pour éviter les va-et-vient), triée une fois pour toutes : plus de tri à chaque changement de chunk.
+      const offsets: Offset[] = [];
+      for (let dy = -R; dy <= R; dy++) for (let dz = -R; dz <= R; dz++) for (let dx = -R; dx <= R; dx++) {
+        const d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 <= R * R) offsets.push({ dx, dy, dz, dist: Math.sqrt(d2) });
       }
+      offsets.sort((a, b) => a.dist - b.dist);
+      this.offsets = offsets;
+      this.offsetsVd = vd;
+    }
+    // Tore ou monde borné : la cellule canonique ne dépend que de la colonne (x, z), résolue une seule fois par colonne.
+    const topology = this.world.topology;
+    const W = 2 * R + 1;
+    const columns: (ChunkRef | null)[] | null = topology ? new Array<ChunkRef | null>(W * W) : null;
+    if (topology && columns) for (let dz = -R; dz <= R; dz++) for (let dx = -R; dx <= R; dx++) columns[(dz + R) * W + dx + R] = topology.chunk(pcx + dx, pcz + dz);
+    const minCy = Math.floor(this.world.yMin / CHUNK_SIZE);
+    const maxCy = Math.ceil(this.world.yMax / CHUNK_SIZE) - 1;
+    const visible = new Map<Key, Visible>();
+    const pending: Visible[] = [];
+    for (const o of this.offsets) {
+      const cy = pcy + o.dy;
+      if (cy < minCy || cy > maxCy) continue; // limité aux couches du monde
+      let cx = pcx + o.dx;
+      let cz = pcz + o.dz;
+      let place = IDENTITY;
+      if (columns) {
+        const ref = columns[(o.dz + R) * W + o.dx + R];
+        if (!ref) continue; // hors du monde borné : rien à voir
+        cx = ref.cx;
+        cz = ref.cz;
+        place = ref.place;
+      }
+      const key = renderKey(cx, cy, cz);
+      // Petit tore : un même chunk peut être vu deux fois ; les décalages étant triés, la première copie est la plus proche.
+      if (visible.has(key)) continue;
+      const v: Visible = { cx, cy, cz, key, place, dist: o.dist };
+      visible.set(key, v);
+      if (o.dist <= vd && !this.entries.has(key)) pending.push(v);
     }
     this.visible = visible;
 
@@ -214,7 +250,7 @@ export class ChunkRenderer {
     }
     for (const key of this.remesh) if (!visible.has(key)) this.remesh.delete(key);
 
-    this.pending = [...visible.values()].filter((v) => v.dist <= vd && !this.entries.has(v.key)).sort((a, b) => a.dist - b.dist);
+    this.pending = pending; // déjà dans l'ordre des distances
     this.cursor = 0;
   }
 
@@ -269,7 +305,7 @@ export class ChunkRenderer {
     this.meshMs += COST_WEIGHT * (performance.now() - t1 - this.meshMs);
   }
 
-  private mesh(cx: number, cy: number, cz: number, key: string, place: Placement): void {
+  private mesh(cx: number, cy: number, cz: number, key: Key, place: Placement): void {
     const old = this.entries.get(key);
     const data = meshChunk(this.world, this.world.getChunk(cx, cy, cz), undefined);
     const previous = old?.tops;
@@ -353,7 +389,7 @@ export class ChunkRenderer {
     this.entries.set(key, { cx, cy, cz, mesh, ...(fluid ? { fluid } : {}), ...(tops ? { tops } : {}), place });
   }
 
-  private dispose(key: string, e: Entry): void {
+  private dispose(key: Key, e: Entry): void {
     if (e.mesh) {
       this.scene.remove(e.mesh);
       e.mesh.geometry.dispose();

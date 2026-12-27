@@ -91,11 +91,22 @@ describe("rendu des chunks", () => {
 
   test("budget en temps : un chunk qui ne tient pas dans le temps restant attend l'image suivante (au moins un par image)", () => {
     const t = setup({ meshBudgetMs: 0 });
-    t.renderer.update(8, 8, 8);
-    expect(meshed).toHaveBeenCalledTimes(1);
+    t.renderer.update(8, 8, 8); // recalcul du champ de vision : il a pris le budget, aucun chunk imposé
+    expect(meshed).not.toHaveBeenCalled();
+    for (let i = 0; i < 3; i++) {
+      meshed.mockClear();
+      t.renderer.update(8, 8, 8);
+      expect(meshed).toHaveBeenCalledTimes(1);
+    }
     meshed.mockClear();
+    t.renderer.update(CHUNK_SIZE + 8, 8, 8); // nouveau chunk : nouveau recalcul, rien de plus dans cette image
+    expect(meshed).not.toHaveBeenCalled();
+  });
+
+  test("avec du temps restant, l'image du recalcul construit quand même", () => {
+    const t = setup({ meshBudgetMs: 1_000 });
     t.renderer.update(8, 8, 8);
-    expect(meshed).toHaveBeenCalledTimes(1);
+    expect(meshed.mock.calls.length).toBeGreaterThan(1);
   });
 
   test("un chunk modifié est refait, les plus proches d'abord ; une modification hors de vue ne coûte rien", () => {
