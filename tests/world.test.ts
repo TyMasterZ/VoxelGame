@@ -3,6 +3,8 @@ import { AIR, BlockRegistry, createDefaultRegistry } from "../src/world/blocks";
 import { CHUNK_SIZE, Chunk, FLAT_HEIGHT, WORLD_MAX_Y, WORLD_MIN_Y } from "../src/world/chunk";
 import { meshChunk } from "../src/world/mesher";
 import { fbm2 } from "../src/world/noise";
+import { Bounded } from "../src/world/bounded";
+import { Torus } from "../src/world/torus";
 import { World } from "../src/world/world";
 import { createGenerator, terrainHeight } from "../src/world/worldgen";
 
@@ -72,6 +74,57 @@ describe("monde", () => {
     expect(w.hasChunk(0, 3, 0)).toBe(false);
     expect(w.getBlock(3, 50, 4)).toBe(wood);
     expect([...w.allEdits()]).toEqual([{ x: 3, y: 50, z: 4, id: wood }]);
+  });
+
+  test("très loin de l'origine (au-delà des clés numériques), les chunks restent distincts", () => {
+    const r = createDefaultRegistry();
+    const w = new World(r, createGenerator(5, r));
+    const wood = r.require("base:wood");
+    const stone = r.require("base:stone");
+    const far = 2 ** 24 + 3; // chunk 2^20 : hors de la portée des clés numériques
+    w.setBlock(far, 80, -far, wood);
+    w.setBlock(3, 80, -3, stone);
+    expect(w.getBlock(far, 80, -far)).toBe(wood);
+    expect(w.getBlock(3, 80, -3)).toBe(stone);
+    const cx = Math.floor(far / CHUNK_SIZE);
+    const cz = Math.floor(-far / CHUNK_SIZE);
+    expect(w.hasChunk(cx, 5, cz)).toBe(true);
+    w.unloadChunk(cx, 5, cz);
+    expect(w.hasChunk(cx, 5, cz)).toBe(false);
+    expect(w.getBlock(far, 80, -far)).toBe(wood); // régénéré, journal appliqué
+  });
+
+  test("lectures alternées entre deux chunks : le cache du dernier chunk ne mélange rien", () => {
+    const w = emptyWorld();
+    const stone = w.registry.require("base:stone");
+    const wood = w.registry.require("base:wood");
+    w.setBlock(15, 2, 0, stone);
+    w.setBlock(16, 2, 0, wood);
+    for (let i = 0; i < 3; i++) {
+      expect(w.getBlock(15, 2, 0)).toBe(stone);
+      expect(w.getBlock(16, 2, 0)).toBe(wood);
+      expect(w.getBlock(-1, 2, 0)).toBe(AIR);
+    }
+    w.unloadChunk(1, 0, 0);
+    expect(w.hasChunk(1, 0, 0)).toBe(false);
+    expect(w.getBlock(16, 2, 0)).toBe(wood);
+  });
+
+  test("canonInto donne la même cellule que canon (plat, tore, borné)", () => {
+    const w = emptyWorld();
+    const out = { x: 0, z: 0 };
+    const check = () => {
+      for (const [x, z] of [[3, 4], [-1, -1], [130, -7], [64, 64], [127, 0]] as const) {
+        const c = w.canon(x, z);
+        expect(w.canonInto(x, z, out)).toBe(c !== null);
+        if (c) expect(out).toEqual(c);
+      }
+    };
+    check();
+    w.topology = new Torus(8);
+    check();
+    w.topology = new Bounded(8);
+    check();
   });
 
   test("un bloc de bordure marque aussi le chunk voisin", () => {

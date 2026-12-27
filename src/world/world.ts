@@ -17,12 +17,23 @@ export interface BlockEdit {
 const floorDiv = (a: number, b: number) => Math.floor(a / b);
 const mod = (a: number, b: number) => ((a % b) + b) % b;
 
+/** Clé numérique d'un chunk chargé : exacte pour |cx|, |cz| < 2^20 et |cy| < 2^9 (16 millions de blocs) ; au-delà, clé texte (`far`). */
+const KEY_XZ = 1 << 20;
+const KEY_Y = 1 << 9;
+const nearKey = (cx: number, cy: number, cz: number): number => ((cx + KEY_XZ) * (2 * KEY_XZ) + (cz + KEY_XZ)) * (2 * KEY_Y) + (cy + KEY_Y);
+const isNear = (cx: number, cy: number, cz: number): boolean => cx >= -KEY_XZ && cx < KEY_XZ && cz >= -KEY_XZ && cz < KEY_XZ && cy >= -KEY_Y && cy < KEY_Y;
+
 /** Durée pendant laquelle une cellule de rideau qui se vide un instant reste dessinée comme un filet (ms). */
 export const GHOST_MS = 500;
 const ghostKey = (x: number, y: number, z: number) => ((x + 1048576) * 2097152 + (z + 1048576)) * 1024 + (y + 512);
 
 export class World {
-  private chunks = new Map<string, Chunk>();
+  /** Chunks chargés, par clé numérique (sans chaîne à fabriquer à chaque lecture de bloc). */
+  private chunks = new Map<number, Chunk>();
+  /** Chunks chargés au-delà de la portée des clés numériques (monde plat infini, très loin de l'origine). */
+  private far = new Map<string, Chunk>();
+  /** Dernier chunk lu : les lectures successives tombent presque toujours dans le même chunk. */
+  private last: Chunk | null = null;
   /** Journal des modifications par chunk : survit au déchargement, seul état à synchroniser. */
   private edits = new Map<string, EditLog>();
   /** Chunks dont le journal a changé depuis le dernier `takeEditedChunks` (sauvegarde incrémentale). */
@@ -73,24 +84,37 @@ export class World {
 
   /** Charge (génère + applique le journal) le chunk s'il n'est pas en mémoire. */
   getChunk(cx: number, cy: number, cz: number): Chunk {
-    const key = chunkKey(cx, cy, cz);
-    let chunk = this.chunks.get(key);
+    let chunk = this.loaded(cx, cy, cz);
     if (!chunk) {
       chunk = new Chunk(cx, cy, cz);
       this.generate(chunk);
-      const edits = this.edits.get(key);
+      const edits = this.edits.get(chunkKey(cx, cy, cz));
       if (edits) for (const [index, id] of edits) chunk.setIndex(index, id);
-      this.chunks.set(key, chunk);
+      if (isNear(cx, cy, cz)) this.chunks.set(nearKey(cx, cy, cz), chunk);
+      else this.far.set(chunkKey(cx, cy, cz), chunk);
+      this.last = chunk;
     }
     return chunk;
   }
 
+  /** Chunk déjà en mémoire, ou undefined (ne génère rien). */
+  private loaded(cx: number, cy: number, cz: number): Chunk | undefined {
+    const last = this.last;
+    if (last !== null && last.cx === cx && last.cy === cy && last.cz === cz) return last;
+    const chunk = isNear(cx, cy, cz) ? this.chunks.get(nearKey(cx, cy, cz)) : this.far.get(chunkKey(cx, cy, cz));
+    if (chunk) this.last = chunk;
+    return chunk;
+  }
+
   hasChunk(cx: number, cy: number, cz: number): boolean {
-    return this.chunks.has(chunkKey(cx, cy, cz));
+    return this.loaded(cx, cy, cz) !== undefined;
   }
 
   unloadChunk(cx: number, cy: number, cz: number): void {
-    this.chunks.delete(chunkKey(cx, cy, cz));
+    if (isNear(cx, cy, cz)) this.chunks.delete(nearKey(cx, cy, cz));
+    else this.far.delete(chunkKey(cx, cy, cz));
+    const last = this.last;
+    if (last !== null && last.cx === cx && last.cy === cy && last.cz === cz) this.last = null;
   }
 
   /** Résout (x, z) vers la cellule canonique ; faux hors d'un monde borné, où l'on trouve une barrière invisible. */
@@ -108,6 +132,16 @@ export class World {
     return this.resolve(x, z) ? { x: this.scratch.x, z: this.scratch.z } : null;
   }
 
+  /** Comme `canon`, sans allocation : écrit la cellule canonique dans `out` ; faux hors d'un monde borné (`out` n'est alors pas fiable). */
+  canonInto(x: number, z: number, out: { x: number; z: number }): boolean {
+    if (!this.topology) {
+      out.x = x;
+      out.z = z;
+      return true;
+    }
+    return this.topology.canonical(x, z, out);
+  }
+
   getBlock(x: number, y: number, z: number): number {
     if (!this.contains(y)) {
       // Plafond du monde : une barrière invisible infranchissable (comme le mur latéral du monde borné).
@@ -119,8 +153,13 @@ export class World {
       x = this.scratch.x;
       z = this.scratch.z;
     }
-    const chunk = this.getChunk(floorDiv(x, CHUNK_SIZE), floorDiv(y, CHUNK_SIZE), floorDiv(z, CHUNK_SIZE));
-    return chunk.get(mod(x, CHUNK_SIZE), mod(y, CHUNK_SIZE), mod(z, CHUNK_SIZE));
+    const cx = floorDiv(x, CHUNK_SIZE);
+    const cy = floorDiv(y, CHUNK_SIZE);
+    const cz = floorDiv(z, CHUNK_SIZE);
+    // Chemin rapide : même chunk que la lecture précédente. x − cx·16 vaut mod(x, 16) pour un entier, sans les deux restes.
+    const last = this.last;
+    const chunk = last !== null && last.cx === cx && last.cy === cy && last.cz === cz ? last : this.getChunk(cx, cy, cz);
+    return chunk.get(x - cx * CHUNK_SIZE, y - cy * CHUNK_SIZE, z - cz * CHUNK_SIZE);
   }
 
   /** Modifie un bloc, l'inscrit au journal et marque les chunks à remailler. */
@@ -292,7 +331,7 @@ export class World {
     const key = chunkKey(cx, cy, cz);
     let log = this.edits.get(key);
     if (!log) this.edits.set(key, (log = new EditLog()));
-    const chunk = this.chunks.get(key);
+    const chunk = this.loaded(cx, cy, cz);
     let any = false;
     for (const [index, id] of cells) {
       if (index < 0 || index >= CHUNK_SIZE ** 3) continue;
@@ -308,8 +347,7 @@ export class World {
     if (!chunk) return;
     this.dirty.add(key);
     for (const [dx, dy, dz] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]] as const) {
-      const k = chunkKey(cx + dx, cy + dy, cz + dz);
-      if (this.chunks.has(k)) this.dirty.add(k);
+      if (this.loaded(cx + dx, cy + dy, cz + dz)) this.dirty.add(chunkKey(cx + dx, cy + dy, cz + dz));
     }
   }
 
@@ -322,7 +360,7 @@ export class World {
     const cx = floorDiv(this.scratch.x, CHUNK_SIZE);
     const cy = floorDiv(y, CHUNK_SIZE);
     const cz = floorDiv(this.scratch.z, CHUNK_SIZE);
-    if (this.chunks.has(chunkKey(cx, cy, cz))) {
+    if (this.loaded(cx, cy, cz)) {
       this.setBlock(x, y, z, id);
       return;
     }
