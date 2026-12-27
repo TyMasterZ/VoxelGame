@@ -13,15 +13,20 @@ const decode = (key: number): [number, number, number] => {
   return [(key % B) - BIAS, Math.floor(rest / B) + WORLD_MIN_Y, (rest % B) - BIAS];
 };
 
-/** Cellule vue par la simulation : vide, fluide (nom + volume, 1 = cellule pleine) ou obstacle. */
+/** Cellule vue par la simulation : vide, fluide (nom + volume, 1 = cellule pleine) ou obstacle. Partagée (mémo de lecture) : jamais modifiée. */
 interface Cell {
-  kind: "empty" | "fluid" | "blocked";
-  fluid: string;
+  readonly kind: "empty" | "fluid" | "blocked";
+  readonly fluid: string;
   /** Volume en fraction de la cellule (0..1). */
-  v: number;
+  readonly v: number;
   /** Source naturelle : inépuisable, jamais écrasée. */
-  source: boolean;
+  readonly source: boolean;
 }
+const BLOCKED: Cell = { kind: "blocked", fluid: "", v: 0, source: false };
+/** Cases du mémo de lecture (puissance de 2). */
+const MEMO_SIZE = 1 << 14;
+const memoSlot = (x: number, y: number, z: number): number => (Math.imul(x, 73856093) ^ Math.imul(y, 19349663) ^ Math.imul(z, 83492791)) & (MEMO_SIZE - 1);
+const EMPTY: Cell = { kind: "empty", fluid: "", v: 0, source: false };
 
 /** Position d'un joueur (x, y, z) : la simulation n'avance qu'autour d'eux. */
 export type Viewer = readonly [number, number, number];
@@ -78,8 +83,18 @@ const PRESSURE_FULL = 1 - 1 / (2 * FLUID_LEVELS);
 const MIN_VOLUME = 1 / (2 * FLUID_LEVELS);
 /** Nombre de pas d'immobilité avant qu'une case du front s'évapore : l'évaporation recule d'une case au rythme dont l'eau avance. */
 const EVAPORATE_AFTER = 2;
-/** Passes d'étalement par pas pour l'eau finie : l'égalisation sur de longues distances est sinon trop lente. */
+/**
+ * Passes d'étalement horizontal par pas. Chaque passe reste stable (débit ≤ 1/(voisines + 1)) : en milieu ouvert comme en canal,
+ * plusieurs passes multiplient le débit sans l'oscillation en damier qu'un coefficient plus fort provoquerait.
+ * Eau finie : l'égalisation sur de longues distances est sinon trop lente.
+ * Eau alimentée : le débit d'un canal est à peu près proportionnel au nombre de passes ; à 8, un canal de 4 cases remplit une fosse
+ * de 3 × 3 × 3 en 14 s environ (70 s avec une seule passe). Au-delà, la pente de repos de l'eau (`EPS` par case) limite le gain.
+ */
 const FINITE_PASSES = 3;
+const FED_PASSES = 8;
+const SPREAD_PASSES = Math.max(FINITE_PASSES, FED_PASSES);
+/** Un fluide visqueux garde sa lenteur : les passes de l'eau alimentée sont divisées par sa viscosité (lave : 1, comme avant). */
+const fedPasses = (viscosity: number): number => Math.max(1, Math.round(FED_PASSES / viscosity));
 const FULL = 1 - 1e-9;
 
 /** Ce que la simulation sait de l'eau d'une cellule : est-elle alimentée par une source, et jusqu'où peut-elle encore aller ? */
@@ -99,6 +114,8 @@ const HORIZONTAL: readonly (readonly [number, number])[] = [
   [0, 1],
   [-1, 0],
 ];
+/** Les 6 voisines (dessus, dessous, puis les 4 horizontales), dans l'ordre où la réaction lave/eau les examine. */
+const AROUND: readonly (readonly [number, number, number])[] = [[0, 1, 0], [0, -1, 0], ...HORIZONTAL.map(([dx, dz]) => [dx, 0, dz] as const)];
 
 /**
  * Simulation de fluides à volume conservé (déterministe, pas fixe) selon un modèle hydraulique simplifié : chaque cellule contient
@@ -120,6 +137,25 @@ export class FluidSim {
   /** Chunks modifiés dont les fluides ont déjà été réveillés (et qui sont encore proches). */
   private awake = new Set<string>();
   private changes = new Map<number, number>();
+  /**
+   * Mémo des lectures : chaque cellule est lue par elle-même, ses voisines, les charges des colonnes et chaque passe d'étalement.
+   * Table à adressage direct (une case par empreinte de x, y, z, la dernière lue l'emporte) : ni clé de 46 bits à hacher, ni allocation.
+   * Une case ne vaut que pour le pas en cours (`memoTick`) et elle est effacée dès que sa cellule change (simulation, joueur ou mod).
+   */
+  private readonly memoX = new Int32Array(MEMO_SIZE);
+  private readonly memoY = new Int32Array(MEMO_SIZE);
+  private readonly memoZ = new Int32Array(MEMO_SIZE);
+  private readonly memoTick = new Int32Array(MEMO_SIZE).fill(-1);
+  private readonly memoCell: Cell[] = new Array<Cell>(MEMO_SIZE).fill(BLOCKED);
+  /**
+   * Cellules écrites dont les voisines sont déjà dans l'ensemble actif courant (même adressage direct) : une cellule écrite à chaque passe
+   * n'y réinscrit pas ses 7 voisines (un ajout en double ne change rien à l'ensemble, ni à son ordre). Vaut pour un ensemble (`activeEpoch`).
+   */
+  private readonly wroteX = new Int32Array(MEMO_SIZE);
+  private readonly wroteY = new Int32Array(MEMO_SIZE);
+  private readonly wroteZ = new Int32Array(MEMO_SIZE);
+  private readonly wroteEpoch = new Int32Array(MEMO_SIZE).fill(-1);
+  private activeEpoch = 0;
   /** Volume précis des cellules dont le volume n'est pas exactement niveau/16 (y compris les films trop minces pour un bloc). */
   private precise = new Map<number, { fluid: string; v: number }>();
   private applying = false;
@@ -150,6 +186,7 @@ export class FluidSim {
    */
   constructor(private world: World, private seaLevel: number = SEA_LEVEL) {
     world.addChangeListener((x, y, z, previous, next) => {
+      this.forget(x, y, z);
       if (this.applying) return;
       this.flows.clear();
       const key = keyOf(x, y, z);
@@ -323,6 +360,7 @@ export class FluidSim {
     // (sinon les plus basses, réactivées sans cesse, prendraient toujours la place des plus hautes). Le lot est ensuite trié de bas en haut.
     const deferred = keys.slice(maxCells);
     this.active = new Set(deferred);
+    this.activeEpoch++;
     // Une chute reportée faute de budget n'est pas arrêtée : sans cela son délai repartirait de zéro à chaque tour et elle ne tomberait jamais.
     for (const key of deferred) {
       const stream = this.streams.get(key);
@@ -330,14 +368,19 @@ export class FluidSim {
     }
     const batch = keys.length > maxCells ? keys.slice(0, maxCells) : keys;
     batch.sort((a, b) => a - b);
+    // Coordonnées du lot, décodées une fois pour la chute et toutes les passes d'étalement.
+    const at = new Int32Array(batch.length * 3);
+    for (let i = 0; i < batch.length; i++) {
+      const [x, y, z] = decode(batch[i]!);
+      at[i * 3] = x;
+      at[i * 3 + 1] = y;
+      at[i * 3 + 2] = z;
+    }
     this.applying = true;
     try {
-      for (const key of batch) {
-        const [x, y, z] = decode(key);
-        this.fall(x, y, z, key);
-      }
-      this.spread(batch, false);
-      for (let pass = 1; pass < FINITE_PASSES; pass++) this.spread(batch, true);
+      for (let i = 0; i < batch.length; i++) this.fall(at[i * 3]!, at[i * 3 + 1]!, at[i * 3 + 2]!, batch[i]!);
+      // Une passe sans aucun effet laisse l'état intact : les suivantes, qui ne font qu'étaler, n'en auraient pas davantage.
+      for (let pass = 0; pass < SPREAD_PASSES; pass++) if (!this.spread(batch, at, pass)) break;
       this.rise(batch);
     } finally {
       this.applying = false;
@@ -347,19 +390,38 @@ export class FluidSim {
 
   private read(x: number, y: number, z: number): Cell {
     const world = this.world;
-    if (!world.contains(y)) return { kind: "blocked", fluid: "", v: 0, source: false };
+    if (!world.contains(y)) return BLOCKED;
     const c = this.atRead;
-    if (!world.canonInto(x, z, c)) return { kind: "blocked", fluid: "", v: 0, source: false };
-    const id = world.getBlock(c.x, y, c.z);
-    const precise = this.precise.get(keyOf(c.x, y, c.z));
-    if (id === 0) return precise && precise.v > 0 ? { kind: "fluid", fluid: precise.fluid, v: precise.v, source: false } : { kind: "empty", fluid: "", v: 0, source: false };
-    const fluid = world.registry.get(id).fluid;
+    if (!world.canonInto(x, z, c)) return BLOCKED;
+    const slot = memoSlot(c.x, y, c.z);
+    if (this.memoTick[slot] === this.tickCount && this.memoX[slot] === c.x && this.memoY[slot] === y && this.memoZ[slot] === c.z) return this.memoCell[slot]!;
+    const cell = this.readWorld(c.x, y, c.z, keyOf(c.x, y, c.z));
+    this.memoTick[slot] = this.tickCount;
+    this.memoX[slot] = c.x;
+    this.memoY[slot] = y;
+    this.memoZ[slot] = c.z;
+    this.memoCell[slot] = cell;
+    return cell;
+  }
+
+  /** Retire du mémo une cellule qui change (coordonnées canoniques). */
+  private forget(x: number, y: number, z: number): void {
+    const slot = memoSlot(x, y, z);
+    if (this.memoX[slot] === x && this.memoY[slot] === y && this.memoZ[slot] === z) this.memoTick[slot] = -1;
+  }
+
+  /** Lecture du monde, sans mémo (coordonnées canoniques). */
+  private readWorld(x: number, y: number, z: number, key: number): Cell {
+    const id = this.world.getBlock(x, y, z);
+    const precise = this.precise.get(key);
+    if (id === 0) return precise && precise.v > 0 ? { kind: "fluid", fluid: precise.fluid, v: precise.v, source: false } : EMPTY;
+    const fluid = this.world.registry.get(id).fluid;
     if (fluid) {
       if (fluid.source === true) return { kind: "fluid", fluid: fluid.fluid, v: 1, source: true };
       const v = precise && precise.fluid === fluid.fluid ? precise.v : fluid.level / FLUID_LEVELS;
       return { kind: "fluid", fluid: fluid.fluid, v, source: false };
     }
-    return { kind: "blocked", fluid: "", v: 0, source: false };
+    return BLOCKED;
   }
 
   /** Écrit le volume d'une cellule : le bloc en est l'arrondi à 16 niveaux, le volume précis est gardé à part. */
@@ -367,6 +429,7 @@ export class FluidSim {
     const c = this.atWrite;
     this.world.canonInto(x, z, c);
     const key = keyOf(c.x, y, c.z);
+    this.forget(c.x, y, c.z);
     if (v <= 0) {
       this.precise.delete(key);
       v = 0;
@@ -379,6 +442,12 @@ export class FluidSim {
     const level = Math.round(v * FLUID_LEVELS);
     const id = level <= 0 ? 0 : this.world.registry.fluidBlock(fluid, level);
     if (this.world.getBlock(c.x, y, c.z) !== id && this.world.setBlock(c.x, y, c.z, id)) this.changes.set(key, id);
+    const slot = memoSlot(c.x, y, c.z);
+    if (this.wroteEpoch[slot] === this.activeEpoch && this.wroteX[slot] === c.x && this.wroteY[slot] === y && this.wroteZ[slot] === c.z) return;
+    this.wroteEpoch[slot] = this.activeEpoch;
+    this.wroteX[slot] = c.x;
+    this.wroteY[slot] = y;
+    this.wroteZ[slot] = c.z;
     this.activateAround(c.x, y, c.z);
   }
 
@@ -481,10 +550,11 @@ export class FluidSim {
   }
 
   /** L'eau qui arrive dans une cellule pas encore explorée hérite de celle qui l'envoie, jusqu'à la prochaine exploration de la nappe. */
-  private inherit(key: number, from: Flow, reach: number, falling: boolean): void {
+  private inherit(key: number, from: Flow, reach: number, falling: boolean): boolean {
     const known = this.flows.get(key);
-    if (known && known.until > this.tickCount && known.reach >= reach) return;
+    if (known && known.until > this.tickCount && known.reach >= reach) return false;
     this.flows.set(key, { reach, natural: from.natural, falling, until: Math.min(from.until, this.tickCount + NAPPE_TTL) });
+    return true;
   }
 
   /**
@@ -541,7 +611,9 @@ export class FluidSim {
   }
 
   /** Phase horizontale : débits simultanés vers les 4 voisins (instantané), bornés puis appliqués dans un ordre fixe. */
-  private spread(batch: readonly number[], finiteOnly: boolean): void {
+  private spread(batch: readonly number[], at: Int32Array, pass: number): boolean {
+    /** Passes suivantes : étalement seul (pas d'absorption, d'infiltration ni d'évaporation, une fois par pas suffit). */
+    const extra = pass > 0;
     interface Transfer {
       from: number;
       to: number;
@@ -558,15 +630,21 @@ export class FluidSim {
     const vanish: { x: number; y: number; z: number; fluid: string; v: number }[] = [];
     /** Distances aux trous, une carte par couche et par fluide, partagée par tous les films du lot (rien n'est écrit avant la fin de la boucle). */
     const dropMaps = new Map<string, Map<number, number>>();
-    for (const key of batch) {
-      const [x, y, z] = decode(key);
+    let changed = false;
+    const options: { tx: number; tz: number; dh: number }[] = [];
+    const drops: { tx: number; tz: number }[] = [];
+    for (let i = 0; i < batch.length; i++) {
+      const key = batch[i]!;
+      const x = at[i * 3]!;
+      const y = at[i * 3 + 1]!;
+      const z = at[i * 3 + 2]!;
       const here = this.read(x, y, z);
       if (here.kind !== "fluid") continue;
       const def = this.world.registry.fluidDef(here.fluid)!;
       const hereBelow = this.read(x, y - 1, z);
       // Au-dessus d'un lac ou de la mer (une source, ou une case pleine alimentée par une source), l'eau en trop est absorbée au lieu de déborder.
       // Un bassin creusé et rempli par un joueur à cette hauteur n'est pas la mer : il garde son eau.
-      if (!finiteOnly && !here.source && y === this.seaLevel + 1 && hereBelow.kind === "fluid" && hereBelow.fluid === here.fluid && (hereBelow.source || (hereBelow.v >= FULL && this.flowAt(x, y - 1, z).reach >= 0))) {
+      if (!extra && !here.source && y === this.seaLevel + 1 && hereBelow.kind === "fluid" && hereBelow.fluid === here.fluid && (hereBelow.source || (hereBelow.v >= FULL && this.flowAt(x, y - 1, z).reach >= 0))) {
         vanish.push({ x, y, z, fluid: here.fluid, v: 0 });
         continue;
       }
@@ -576,15 +654,15 @@ export class FluidSim {
       const onSolid = hereBelow.kind === "blocked";
       const flow = this.flowAt(x, y, z);
       const fed = flow.reach >= 0;
-      if (finiteOnly && fed) continue;
+      if (pass >= (fed ? fedPasses(def.viscosity) : FINITE_PASSES)) continue;
       // Au bout de sa portée, l'eau alimentée n'avance plus : ce qui devrait déborder plus loin s'infiltre dans le sol.
       const atLimit = fed && flow.reach === 0;
       let overflow = false;
       const hereHead = this.head(x, y, z, here);
       // L'eau alimentée garde une pente de 2 niveaux par case ; l'eau finie s'aplanit.
       const eps = fed ? EPS + EPS_REST : EPS_FINITE;
-      const options: { tx: number; tz: number; dh: number }[] = [];
-      const drops: { tx: number; tz: number }[] = [];
+      options.length = 0;
+      drops.length = 0;
       let waiting = false;
       let openSides = 0;
       for (const [dx, dz] of HORIZONTAL) {
@@ -622,6 +700,7 @@ export class FluidSim {
         }
       }
       if (overflow && here.v > EPS) {
+        if (extra) continue;
         if (this.tickCount % def.viscosity === 0) vanish.push({ x, y, z, fluid: here.fluid, v: EPS });
         else this.active.add(key);
         continue;
@@ -636,7 +715,7 @@ export class FluidSim {
       // Trace trop mince pour exister (moins d'un demi-niveau) : si elle le reste, elle s'évapore. Une case ne compte son immobilité
       // qu'aux pas où elle peut agir (un fluide visqueux avance plus lentement).
       const acts = this.tickCount % def.viscosity === 0;
-      if (!finiteOnly) {
+      if (!extra) {
         if (!acts) {
           if (this.thinTicks.has(key)) this.active.add(key);
         } else if (!here.source && drops.length === 0 && here.v < MIN_VOLUME) {
@@ -666,12 +745,17 @@ export class FluidSim {
       for (const o of options) transfers.push({ from: key, to: keyOf(o.tx, y, o.tz), fx: x, fz: z, tx: o.tx, tz: o.tz, y, flow: stableK(fed ? K_SOURCE : K, openSides) * (fed ? o.dh - EPS : o.dh), ...(fed ? {} : { keep: true }) });
     }
     for (const c of vanish) this.write(c.x, c.y, c.z, c.fluid, c.v);
-    if (transfers.length === 0) return;
+    if (vanish.length > 0) changed = true;
+    if (transfers.length === 0) return changed;
     transfers.sort((a, b) => a.to - b.to || a.from - b.from);
 
     // Bornage (instantané) : une cellule ne donne pas plus qu'elle n'a, ne reçoit pas plus que sa place ; chaque transfert est réduit
     // par le plus contraignant des deux, ce qui garde la conservation exacte.
-    interface State extends Cell {
+    interface State {
+      kind: Cell["kind"];
+      fluid: string;
+      v: number;
+      source: boolean;
       x: number;
       y: number;
       z: number;
@@ -694,7 +778,7 @@ export class FluidSim {
       if (src.kind !== "fluid" || !this.accepts(dst, src.fluid)) continue;
       usable.push({ src, dst, flow: t.flow });
       const flow = this.flowAt(t.fx, t.y, t.fz);
-      this.inherit(t.to, flow, Math.max(-1, flow.reach - 1), this.read(t.fx, t.y - 1, t.fz).kind === "blocked");
+      if (this.inherit(t.to, flow, Math.max(-1, flow.reach - 1), this.read(t.fx, t.y - 1, t.fz).kind === "blocked")) changed = true;
       if (t.keep) src.keep = true;
       src.out += t.flow;
       dst.inn += t.flow;
@@ -729,7 +813,9 @@ export class FluidSim {
       if (!st.dirty) continue;
       if (st.kind === "fluid" && st.v < 1e-12) st.v = 0;
       this.write(st.x, st.y, st.z, st.fluid, st.kind === "fluid" ? st.v : 0);
+      changed = true;
     }
+    return changed;
   }
 
   /**
@@ -863,8 +949,10 @@ export class FluidSim {
 
   /** Lave au contact de l'eau : la cellule de lave devient de l'obsidienne, l'eau voisine perd 1/16 de volume. */
   private react(x: number, y: number, z: number, here: Cell, hot: boolean): boolean {
-    const neighbors: [number, number, number][] = [[x, y + 1, z], [x, y - 1, z], ...HORIZONTAL.map(([dx, dz]): [number, number, number] => [x + dx, y, z + dz])];
-    for (const [nx, ny, nz] of neighbors) {
+    for (const [dx, dy, dz] of AROUND) {
+      const nx = x + dx;
+      const ny = y + dy;
+      const nz = z + dz;
       const cell = this.read(nx, ny, nz);
       if (cell.kind !== "fluid" || cell.fluid === here.fluid) continue;
       const other = this.world.registry.fluidDef(cell.fluid)!;
@@ -876,6 +964,7 @@ export class FluidSim {
       this.world.canonInto(lavaCell[0]!, lavaCell[2]!, c);
       const obsidian = this.world.registry.require("base:obsidian");
       this.precise.delete(keyOf(c.x, lavaCell[1]!, c.z));
+      this.forget(c.x, lavaCell[1]!, c.z);
       if (this.world.setBlock(c.x, lavaCell[1]!, c.z, obsidian)) {
         this.changes.set(keyOf(c.x, lavaCell[1]!, c.z), obsidian);
         this.activateAround(c.x, lavaCell[1]!, c.z);

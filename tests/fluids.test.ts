@@ -6,7 +6,9 @@ import { describe, expect, it } from "vitest";
 import { Bounded } from "../src/world/bounded";
 import { createDefaultRegistry, FLUID_LEVELS } from "../src/world/blocks";
 import { CHUNK_SIZE } from "../src/world/chunk";
-import { FluidSim } from "../src/world/fluids";
+import { FED_REACH, FluidSim } from "../src/world/fluids";
+import { createTerrain } from "../src/world/terrain";
+import { TEST_GROUND } from "../src/world/testWorld";
 import { Torus } from "../src/world/torus";
 import { World } from "../src/world/world";
 
@@ -648,5 +650,52 @@ describe("joint vertical", () => {
     const joint = idx.filter((i) => f.positions[i * 3] === 3);
     expect(joint.length).toBeGreaterThan(0);
     for (const i of joint) expect(keys.has(f.tops[i]! - FOLLOW_KEY)).toBe(true);
+  });
+});
+
+describe("débit de l'eau alimentée", () => {
+  it("monde de test : le canal de 4 cases remplit les 3 couches du fond de la fosse en moins de 20 s", () => {
+    const registry = createDefaultRegistry();
+    const { generate, topology } = createTerrain({ seed: 1, profile: { kind: "test", faceChunks: 8 }, ores: [] }, registry);
+    const world = new World(registry, generate);
+    world.topology = topology;
+    const sim = new FluidSim(world);
+    const c = topology.half;
+    world.setBlock(c + 5, TEST_GROUND, c, 0); // la vanne entre le bassin de sources et le canal
+    const pit = () => sim.totalVolume(c + 10, c + 12, TEST_GROUND - 3, TEST_GROUND - 1, c - 1, c + 1, "base:water");
+    let steps = 0;
+    while (pit() < 27 * FLUID_LEVELS - 9 && steps < 400) {
+      sim.step();
+      steps++;
+    }
+    expect(steps).toBeLessThan(400); // 20 pas par seconde : moins de 20 s (une seule passe d'étalement : 70 s)
+  });
+
+  it("en terrain ouvert, une source s'étale en figure symétrique, sans damier, à pentes douces et dans sa portée", () => {
+    const t = make();
+    t.world.setBlock(0, 0, 0, t.registry.fluidBlock("base:water", "source"));
+    t.run(3000);
+    for (let dx = -FED_REACH - 2; dx <= FED_REACH + 2; dx++) {
+      for (let dz = -FED_REACH - 2; dz <= FED_REACH + 2; dz++) {
+        const a = t.level(dx, 0, dz);
+        expect(t.level(-dx, 0, dz)).toBe(a);
+        expect(t.level(dz, 0, dx)).toBe(a);
+        if (Math.abs(dx) + Math.abs(dz) > FED_REACH) expect(a).toBe(0);
+        const b = t.level(dx + 1, 0, dz);
+        if (a > 0 && b > 0) expect(Math.abs(a - b)).toBeLessThanOrEqual(2); // pas de cases pleines et vides en alternance
+      }
+    }
+    expect(t.level(1, 0, 0)).toBeGreaterThan(t.level(4, 0, 0)); // la pente descend depuis la source
+  });
+
+  it("une modification extérieure entre deux pas est vue aussitôt malgré le mémo de lecture", () => {
+    const t = make();
+    t.put("base:water", 0, 0, 0, 8);
+    t.sim.step();
+    expect(t.sim.volumeAt(0, 0, 0)).toBeGreaterThan(0); // lu (et mémorisé) pendant ce pas
+    t.world.setBlock(0, 0, 0, t.stone);
+    expect(t.sim.volumeAt(0, 0, 0)).toBe(0);
+    t.world.setBlock(0, 0, 0, t.registry.fluidBlock("base:water", 5));
+    expect(t.sim.volumeAt(0, 0, 0)).toBe(5);
   });
 });
