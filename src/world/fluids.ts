@@ -542,6 +542,8 @@ export class FluidSim {
       const [cx, cy, cz] = queue[i]!;
       const { reach, falling } = nappe.get(keyOf(cx, cy, cz))!;
       feed(cx, cy - 1, cz, falling ? FED_REACH : reach, falling);
+      // Une couche posée sur un bassin alimenté va aussi loin que lui (jamais plus) : sa surface plane couvre tout le bassin, sans marche au milieu.
+      feed(cx, cy + 1, cz, reach, false);
       if (reach === 0) continue;
       const edge = onGround(cx, cy, cz);
       const c = this.atSide;
@@ -668,8 +670,9 @@ export class FluidSim {
       const atLimit = fed && flow.reach === 0;
       let overflow = false;
       const hereHead = this.head(x, y, z, here);
-      // L'eau alimentée garde une pente de 2 niveaux par case ; l'eau finie s'aplanit.
-      const eps = fed ? EPS + EPS_REST : EPS_FINITE;
+      // L'eau alimentée garde une pente de 2 niveaux par case sur le sol ; sur de l'eau (bassin plein) et pour l'eau finie, la surface s'aplanit.
+      const slope = !here.source && hereBelow.kind === "fluid" && hereBelow.fluid === here.fluid ? 0 : EPS;
+      const eps = fed ? slope + EPS_REST : EPS_FINITE;
       options.length = 0;
       drops.length = 0;
       let waiting = false;
@@ -697,7 +700,7 @@ export class FluidSim {
         const dh = hereHead - this.head(x + dx, y, z + dz, side);
         // L'eau finie ne s'étale pas en fond d'eau infime : seule une couche plus profonde que `COVER_DEPTH` avance.
         // L'eau alimentée n'entre dans une case sèche que si elle peut y tenir un niveau entier (sinon le filet s'évapore et revient sans fin).
-        const wanted = fed && side.kind === "empty" ? EPS + 1 / FLUID_LEVELS : eps;
+        const wanted = fed && side.kind === "empty" ? slope + 1 / FLUID_LEVELS : eps;
         if (dh > wanted && (fed || here.v > COVER_DEPTH + 1e-9)) {
           if (atLimit && (side.kind === "empty" || this.flowAt(x + dx, y, z + dz).reach < 0)) {
             overflow = true;
@@ -750,8 +753,8 @@ export class FluidSim {
         for (const o of drops) transfers.push({ from: key, to: keyOf(o.tx, y, o.tz), fx: x, fz: z, tx: o.tx, tz: o.tz, y, flow: per });
         continue;
       }
-      // Eau alimentée : le débit part de zéro au seuil (dh − EPS) ; sinon il saute de zéro à plein et l'eau scintille, ce qui charge le réseau.
-      for (const o of options) transfers.push({ from: key, to: keyOf(o.tx, y, o.tz), fx: x, fz: z, tx: o.tx, tz: o.tz, y, flow: stableK(fed ? K_SOURCE : K, openSides) * (fed ? o.dh - EPS : o.dh), ...(fed ? {} : { keep: true }) });
+      // Eau alimentée : le débit part de zéro au seuil (dh − pente) ; sinon il saute de zéro à plein et l'eau scintille, ce qui charge le réseau.
+      for (const o of options) transfers.push({ from: key, to: keyOf(o.tx, y, o.tz), fx: x, fz: z, tx: o.tx, tz: o.tz, y, flow: stableK(fed ? K_SOURCE : K, openSides) * (fed ? o.dh - slope : o.dh), ...(fed ? {} : { keep: true }) });
     }
     for (const c of vanish) this.write(c.x, c.y, c.z, c.fluid, c.v);
     if (vanish.length > 0) changed = true;

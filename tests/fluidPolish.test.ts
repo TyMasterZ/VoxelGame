@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { createDefaultRegistry } from "../src/world/blocks";
+import { createDefaultRegistry, FLUID_LEVELS } from "../src/world/blocks";
 import { FluidSim } from "../src/world/fluids";
 import { createTerrain } from "../src/world/terrain";
+import { TEST_GROUND } from "../src/world/testWorld";
 import { World } from "../src/world/world";
 
 /** Monde de test, horloge des fantômes calée sur la simulation (50 ms par pas). `gate` : vanne à casser, relative au centre du monde. */
@@ -57,5 +58,32 @@ describe("cascade une fois son bassin d'arrivée plein", () => {
     t.step(600);
     for (let y = 25; y <= 27; y++) expect(t.level(21, y, 7)).toBe(0);
     expect(t.sim.volumeAt(21, 25, 7)).toBe(0);
+  });
+});
+
+describe("couche d'eau au-dessus d'un bassin plein", () => {
+  it("elle est plane sur toute la fosse (pas de motif autour de l'arrivée du canal) et l'eau se met au repos", () => {
+    const t = open([5, 24, 0]);
+    t.step(900);
+    const top = new Set<number>();
+    for (let x = 10; x <= 12; x++) for (let z = -1; z <= 1; z++) {
+      top.add(t.level(x, TEST_GROUND, z));
+      expect(t.level(x, TEST_GROUND - 1, z)).toBe(FLUID_LEVELS);
+    }
+    expect([...top]).toHaveLength(1);
+    expect([...top][0]).toBeGreaterThan(0);
+    expect(t.sim.activeCount).toBe(0);
+  });
+});
+
+describe("rivière en escalier qui débouche dans un lac", () => {
+  it("la couche du dessus couvre tout le lac, sans marche au bout de la portée de la source, et l'eau se met au repos", () => {
+    const t = open([34, 24, 8]);
+    t.step(2400);
+    const top = new Set<number>();
+    for (let x = 44; x <= 46; x++) for (let z = 6; z <= 10; z++) top.add(t.level(x, TEST_GROUND, z));
+    expect([...top]).toHaveLength(1);
+    expect(Math.abs(t.level(43, TEST_GROUND, 8) - [...top][0]!)).toBeLessThanOrEqual(1);
+    expect(t.sim.activeCount).toBe(0);
   });
 });
