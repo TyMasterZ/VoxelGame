@@ -2,12 +2,14 @@ import { appendFileSync, mkdirSync, statSync } from "node:fs";
 import { loadEnv } from "vite";
 import { defineConfig } from "vitest/config";
 import { buildCsp } from "./config/csp";
+import { testMapServer } from "./config/testMapServer";
 
 export default defineConfig(({ mode }) => ({
   server: { host: true },
   // Vitest et le serveur de dev ne doivent pas partager le cache d'optimisation : sinon les tests échouent (« reading 'config' »).
   cacheDir: process.env.VITEST ? "node_modules/.vite-vitest" : "node_modules/.vite",
   plugins: [
+    testMapServer(),
     {
       // Diagnostic (dev uniquement) : la page envoie ses mesures de performance à /__perf, écrites dans sim/out/perf.log.
       // Réservé à la machine locale (le serveur écoute aussi sur le réseau) et borné en taille.

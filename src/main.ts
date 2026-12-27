@@ -14,6 +14,8 @@ import { showModsScreen } from "./ui/modsScreen";
 import { createDefaultRegistry } from "./world/blocks";
 import { World } from "./world/world";
 import { createTerrain, type TerrainSpec } from "./world/terrain";
+import { parseTestMap, type TestMap } from "./world/testMap";
+import testMapFile from "./world/testMap.json";
 import { Torus } from "./world/torus";
 import { SAFE_FLOOR, SAFE_SIZE, torusSafeCube } from "./world/torusGen";
 import { DEFAULT_FACE_CHUNKS, parseProfile, type WorldProfile } from "./world/profile";
@@ -23,12 +25,24 @@ const params = new URLSearchParams(location.search);
 const randomSeed = () => (Math.random() * 2 ** 31) | 0;
 const chosenSeed = () => (params.has("seed") ? Number(params.get("seed")) | 0 : randomSeed());
 
+/** Page ouverte par « Essayer » dans l'éditeur : le monde de test solo utilise le brouillon local (dev seulement). */
+const tryDraft = import.meta.env.DEV && params.get("carte") === "brouillon";
+
+/** Carte posée sur le monde de test : l'officielle, ou le brouillon de l'éditeur (jamais en multijoueur : les autres ne l'ont pas). */
+async function loadTestMap(draft: boolean): Promise<TestMap> {
+  if (!import.meta.env.DEV || !draft) return parseTestMap(testMapFile);
+  const res = await fetch("/__carte");
+  const data = (await res.json()) as { map?: unknown; error?: string };
+  if (!res.ok) throw new Error(`Brouillon de la carte illisible : ${data.error ?? res.status}`);
+  return parseTestMap(data.map);
+}
+
 /** Crée le monde : même registre (blocs des mods) et mêmes règles de génération chez tous les joueurs. */
-async function createWorld(seed: number, active: ActiveMods, profile: WorldProfile) {
+async function createWorld(seed: number, active: ActiveMods, profile: WorldProfile, draft = false) {
   const registry = createDefaultRegistry();
   active.registerBlocks(registry);
   const ores = active.oreRules(registry).map(({ block, minY, maxY, chance }) => ({ block, minY, maxY, chance }));
-  const terrain: TerrainSpec = { seed, profile, ores };
+  const terrain: TerrainSpec = { seed, profile, ores, ...(profile.kind === "test" ? { map: await loadTestMap(draft) } : {}) };
   const { generate, topology } = createTerrain(terrain, registry);
   const world = new World(registry, generate);
   world.profile = profile;
@@ -95,7 +109,7 @@ async function restore(storage: SaveStorage) {
   if (!save) throw new Error("Aucune sauvegarde à reprendre");
   if (!save.world) throw new Error("Cette sauvegarde vient de l'ancien monde infini, qui n'existe plus : lancez une nouvelle partie.");
   const active = await manager.prepare();
-  const { world, game, atlas } = await createWorld(save.seed, active, save.world);
+  const { world, game, atlas } = await createWorld(save.seed, active, save.world, tryDraft && storage === soloSaves);
   const meta = applySave(world, game, save);
   const rest = await loadEditsInto(world, storage); // journal enregistré par chunk, sans limite
   const skipped = meta.skipped + rest.skipped;
@@ -112,7 +126,7 @@ async function start(choice: MenuChoice): Promise<string | null> {
   if (choice.kind === "solo") {
     const active = await manager.prepare();
     const seed = chosenSeed();
-    const { world, game, atlas } = await createWorld(seed, active, choice.profile);
+    const { world, game, atlas } = await createWorld(seed, active, choice.profile, tryDraft);
     await soloSaves.clear().catch((e) => console.warn("[save] ancienne sauvegarde non effacée", e));
     const session = new SoloSession(name);
     const saver = new AutoSaver(world, game, seed, active.refs, soloSaves, 10, saveError, saveOk, session.clock);

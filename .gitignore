@@ -4,3 +4,5 @@ sim/out
 .playwright-mcp
 dist-sim
 graphify-out
+# Brouillon et notes de l'éditeur de carte : jamais sur git
+/local/

@@ -6,6 +6,7 @@ Bac à sable type Minecraft dans le navigateur : monde en chunks, solo ou multij
 - `npm run dev` : serveur de dev (port 5173) ; `npm run build` ; `npm run typecheck` ; `npm test` (vitest).
 - `npm run sim:up` / `sim:test` / `sim:down` : simulation Docker (voir `docs/SIMULATION.md`), 10 scénarios.
 - `npm run signal` : serveur de signalisation PeerJS local ; `npm run dev:local` pour l'utiliser.
+- `npm run editeur` : éditeur 3D de la carte de test (`/editeur.html`, dev seulement). Lire `docs/EDITEUR.md` avant de lire ou modifier la carte. Le travail se fait dans le brouillon `local/carte.json` (hors de git) ; **ne jamais écrire dans la carte officielle `src/world/testMap.json` ni valider le brouillon sans demande explicite, et ne jamais mettre les notes sur git** (commit, PR, message).
 - Mods : `docs/MODDING.md`. Mod d'exemple : `mods/example/`.
 
 ## Architecture (`src/`)
@@ -14,6 +15,7 @@ Bac à sable type Minecraft dans le navigateur : monde en chunks, solo ou multij
 - `render/`, `ui/`, `core/` : three.js, interface (HUD, inventaire, chat, menu, mods), entrées et pointer lock.
 - `net/` : `host.ts` (autorité), `client.ts`, `protocol.ts` (messages validés), `peer.ts` (PeerJS), `transport.ts` (abstraction + transport mémoire pour les tests).
 - `modding/` : paquets de mods, zip, runtime scripté dans un Worker (`sandbox.worker.ts`), API versionnée (`api.ts`).
+- `editor/` : éditeur de carte (`model.ts` sans DOM, `sync.ts`, `view.ts`, `main.ts`) ; serveur de fichiers dans `config/testMapServer.ts` et `config/mapFiles.ts`.
 - `save/` : sauvegarde IndexedDB (solo et hôte), format versionné.
 - `run.ts` : boucle de jeu ; `main.ts` : menu et démarrage. `config/csp.ts` : CSP des builds.
 

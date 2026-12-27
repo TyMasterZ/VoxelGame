@@ -1,3 +1,4 @@
+import type { BlockDef } from "../world/blocks";
 import type { World } from "../world/world";
 
 export interface RayHit {
@@ -22,6 +23,8 @@ export function raycast(
   dy: number,
   dz: number,
   maxDistance: number,
+  /** Blocs qui arrêtent le rayon : par défaut les solides (l'éditeur vise aussi les fluides). */
+  stops: (def: BlockDef) => boolean = (def) => def.solid,
 ): RayHit | null {
   const len = Math.hypot(dx, dy, dz);
   if (len === 0) return null;
@@ -50,7 +53,7 @@ export function raycast(
 
   for (;;) {
     const def = registry.get(world.getBlock(x, y, z));
-    if (def.solid && !def.barrier) {
+    if (stops(def) && !def.barrier) {
       return { x, y, z, nx, ny, nz, distance: t };
     }
     if (maxX <= maxY && maxX <= maxZ) {

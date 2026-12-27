@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="fr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>AGAF : éditeur de carte</title>
+    <link rel="stylesheet" href="/src/editor/editor.css" />
+  </head>
+  <body>
+    <div id="labels"></div>
+
+    <header class="panel" id="top">
+      <strong>Brouillon</strong>
+      <span id="status" role="status">Chargement…</span>
+      <button id="undo" title="Annuler (Ctrl+Z)">↶ Annuler</button>
+      <button id="redo" title="Rétablir (Ctrl+Y)">↷ Rétablir</button>
+      <button id="home" title="Revenir au centre de la carte (Origine)">Centre</button>
+      <a href="/?carte=brouillon" target="_blank" title="Ouvre le jeu avec votre brouillon : « Monde de test », nouvelle partie solo">Essayer ↗</a>
+      <button id="validate-open" title="Reporter vos changements dans la carte de test officielle" disabled>Rien à valider</button>
+      <button id="help-toggle" aria-expanded="true">Aide (H)</button>
+    </header>
+
+    <aside class="panel" id="help">
+      <dl>
+        <dt>Clic gauche</dt><dd>poser</dd>
+        <dt>Gauche + glisser</dt><dd>poser un volume ; <b>molette</b> en même temps : épaisseur</dd>
+        <dt>Clic droit</dt><dd>casser</dd>
+        <dt>Droit + glisser</dt><dd>tourner la vue</dd>
+        <dt>Molette</dt><dd>zoom</dd>
+        <dt>Clic molette</dt><dd>prendre le bloc visé (ou <kbd>I</kbd>) ; glisser : déplacer la vue</dd>
+        <dt><kbd>Z</kbd><kbd>Q</kbd><kbd>S</kbd><kbd>D</kbd> <kbd>A</kbd><kbd>E</kbd></dt><dd>se déplacer, descendre, monter</dd>
+        <dt><kbd>Maj</kbd> + glisser</dt><dd>sélectionner une zone ; ensuite, tirer ses faces ou ses cônes au clic gauche ; avec <kbd>Ctrl</kbd>, c'est la face opposée qui bouge (<kbd>Échap</kbd> pour poser à nouveau dedans)</dd>
+        <dt><kbd>Maj</kbd> + molette</dt><dd>décaler le curseur : poser en l'air ou creuser plus loin</dd>
+        <dt><kbd>F</kbd></dt><dd>centrer la vue sur le curseur</dd>
+        <dt><kbd>N</kbd></dt><dd>écrire une note à Claude ici</dd>
+        <dt><kbd>Échap</kbd></dt><dd>tout lâcher</dd>
+      </dl>
+    </aside>
+
+    <aside class="panel" id="notes" hidden>
+      <h2>Notes à Claude</h2>
+      <ul id="note-list"></ul>
+    </aside>
+
+    <form class="panel" id="note-form" hidden>
+      <label for="note-text">Note à Claude <span id="note-where"></span></label>
+      <textarea id="note-text" rows="3" maxlength="2000" placeholder="Ex. : ici, une rivière qui descend vers le lac"></textarea>
+      <div>
+        <button type="submit">Garder (Entrée)</button>
+        <button type="button" id="note-cancel">Fermer (Échap)</button>
+        <button type="button" id="note-delete">Supprimer</button>
+      </div>
+    </form>
+
+    <footer>
+      <div class="panel" id="bar">
+        <fieldset id="coords">
+          <label class="x">X <input type="number" data-axis="0" data-kind="from" /></label>
+          <label class="y">Y <input type="number" data-axis="1" data-kind="from" /></label>
+          <label class="z">Z <input type="number" data-axis="2" data-kind="from" /></label>
+          <span>taille</span>
+          <label class="x">X <input type="number" min="1" data-axis="0" data-kind="size" /></label>
+          <label class="y">Y <input type="number" min="1" data-axis="1" data-kind="size" /></label>
+          <label class="z">Z <input type="number" min="1" data-axis="2" data-kind="size" /></label>
+        </fieldset>
+        <div id="actions">
+          <button data-action="fill" title="Remplir avec le bloc choisi">Remplir <kbd>Entrée</kbd></button>
+          <button data-action="clear" title="Mettre de l'air">Vider <kbd>Suppr</kbd></button>
+          <button data-action="walls" title="Les quatre côtés seulement">Murs <kbd>M</kbd></button>
+          <button data-action="replace" title="Changer la matière de ce qui est déjà construit">Changer <kbd>T</kbd></button>
+          <button data-action="copy">Copier <kbd>Ctrl C</kbd></button>
+          <button data-action="cut">Couper <kbd>Ctrl X</kbd></button>
+          <button data-action="note">Note <kbd>N</kbd></button>
+          <span>Flèches, <kbd>Pg↑</kbd><kbd>Pg↓</kbd> : déplacer</span>
+        </div>
+        <span id="hint"></span>
+      </div>
+      <div class="panel" id="palette" role="radiogroup" aria-label="Bloc à poser"></div>
+    </footer>
+
+    <dialog class="panel" id="validate" aria-labelledby="validate-title">
+      <form method="dialog">
+        <h2 id="validate-title">Mettre à jour la carte de test officielle ?</h2>
+        <p>Vos changements y seront ajoutés, et partiront sur git au prochain envoi. Vos notes restent sur ce PC.</p>
+        <button value="all" id="validate-all"></button>
+        <button value="zone" id="validate-zone"></button>
+        <button value="" autofocus>Annuler</button>
+      </form>
+    </dialog>
+    <div id="tip"></div>
+    <div id="toast" role="status"></div>
+    <script type="module" src="/src/editor/main.ts"></script>
+  </body>
+</html>
