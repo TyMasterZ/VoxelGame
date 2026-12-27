@@ -1,4 +1,4 @@
-// PreToolUse (Bash) : avant un `git commit`, exige que le typecheck et les tests passent. Bloque le commit sinon.
+// PreToolUse (Bash, PowerShell) : avant un `git commit`, exige que le typecheck et les tests passent. Bloque le commit sinon.
 import { spawnSync } from "node:child_process";
 
 let input = "";
