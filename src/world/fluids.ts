@@ -132,6 +132,17 @@ export class FluidSim {
   private tickCount = 0;
   /** Chutes en cours : pas où elles peuvent franchir un bloc, et dernier pas où elles ont voulu tomber. */
   private streams = new Map<number, { readyAt: number; last: number }>();
+  /**
+   * Cellules canoniques réutilisées (`World.canonInto`), une par usage pour qu'un appel imbriqué n'écrase pas celle de l'appelant :
+   * la simulation résout des coordonnées des centaines de milliers de fois par seconde, sans allouer.
+   */
+  private readonly atRead = { x: 0, z: 0 };
+  private readonly atWrite = { x: 0, z: 0 };
+  private readonly atActivate = { x: 0, z: 0 };
+  private readonly atFlow = { x: 0, z: 0 };
+  private readonly atSide = { x: 0, z: 0 };
+  private readonly atDrop = { x: 0, z: 0 };
+  private readonly atReact = { x: 0, z: 0 };
 
   /**
    * `seaLevel` : hauteur (y) de la surface de la mer et des lacs. L'eau d'une case juste au-dessus (y = niveau + 1) qui repose sur de l'eau pleine
@@ -215,8 +226,8 @@ export class FluidSim {
 
   activate(x: number, y: number, z: number): void {
     if (!this.world.contains(y)) return;
-    const c = this.world.canon(x, z);
-    if (c) this.active.add(keyOf(c.x, y, c.z));
+    const c = this.atActivate;
+    if (this.world.canonInto(x, z, c)) this.active.add(keyOf(c.x, y, c.z));
   }
 
   /** Modifications faites par la simulation depuis le dernier appel (dernier état de chaque cellule), à diffuser. */
@@ -337,8 +348,8 @@ export class FluidSim {
   private read(x: number, y: number, z: number): Cell {
     const world = this.world;
     if (!world.contains(y)) return { kind: "blocked", fluid: "", v: 0, source: false };
-    const c = world.canon(x, z);
-    if (!c) return { kind: "blocked", fluid: "", v: 0, source: false };
+    const c = this.atRead;
+    if (!world.canonInto(x, z, c)) return { kind: "blocked", fluid: "", v: 0, source: false };
     const id = world.getBlock(c.x, y, c.z);
     const precise = this.precise.get(keyOf(c.x, y, c.z));
     if (id === 0) return precise && precise.v > 0 ? { kind: "fluid", fluid: precise.fluid, v: precise.v, source: false } : { kind: "empty", fluid: "", v: 0, source: false };
@@ -353,7 +364,8 @@ export class FluidSim {
 
   /** Écrit le volume d'une cellule : le bloc en est l'arrondi à 16 niveaux, le volume précis est gardé à part. */
   private write(x: number, y: number, z: number, fluid: string, v: number): void {
-    const c = this.world.canon(x, z)!;
+    const c = this.atWrite;
+    this.world.canonInto(x, z, c);
     const key = keyOf(c.x, y, c.z);
     if (v <= 0) {
       this.precise.delete(key);
@@ -388,7 +400,8 @@ export class FluidSim {
 
   /** Origine de l'eau d'une cellule de fluide, mémorisée `NAPPE_TTL` pas pour toute la nappe. */
   private flowAt(x: number, y: number, z: number): Flow {
-    const c = this.world.canon(x, z)!;
+    const c = this.atFlow;
+    this.world.canonInto(x, z, c);
     const cached = this.flows.get(keyOf(c.x, y, c.z));
     if (cached && cached.until > this.tickCount) return cached;
     const start = this.read(c.x, y, c.z);
@@ -399,10 +412,8 @@ export class FluidSim {
   /** Les 6 voisines d'une cellule (4 horizontales d'abord, puis dessous et dessus), en coordonnées canoniques. */
   private neighbors(x: number, y: number, z: number): [number, number, number][] {
     const out: [number, number, number][] = [];
-    for (const [dx, dz] of HORIZONTAL) {
-      const c = this.world.canon(x + dx, z + dz);
-      if (c) out.push([c.x, y, c.z]);
-    }
+    const c = this.atSide;
+    for (const [dx, dz] of HORIZONTAL) if (this.world.canonInto(x + dx, z + dz, c)) out.push([c.x, y, c.z]);
     out.push([x, y - 1, z], [x, y + 1, z]);
     return out;
   }
@@ -459,10 +470,8 @@ export class FluidSim {
       feed(cx, cy - 1, cz, falling ? FED_REACH : reach, falling);
       if (reach === 0) continue;
       const edge = onGround(cx, cy, cz);
-      for (const [dx, dz] of HORIZONTAL) {
-        const c = this.world.canon(cx + dx, cz + dz);
-        if (c) feed(c.x, cy, c.z, reach - 1, edge);
-      }
+      const c = this.atSide;
+      for (const [dx, dz] of HORIZONTAL) if (this.world.canonInto(cx + dx, cz + dz, c)) feed(c.x, cy, c.z, reach - 1, edge);
     }
     for (const [k, flow] of nappe) {
       flow.natural = natural;
@@ -593,7 +602,8 @@ export class FluidSim {
             overflow ||= here.v > EPS;
             continue;
           }
-          const c = this.world.canon(x + dx, z + dz)!;
+          const c = this.atSide;
+          this.world.canonInto(x + dx, z + dz, c);
           drops.push({ tx: c.x, tz: c.z });
           continue;
         }
@@ -606,7 +616,8 @@ export class FluidSim {
             overflow = true;
             continue;
           }
-          const c = this.world.canon(x + dx, z + dz)!;
+          const c = this.atSide;
+          this.world.canonInto(x + dx, z + dz, c);
           options.push({ tx: c.x, tz: c.z, dh });
         }
       }
@@ -781,9 +792,9 @@ export class FluidSim {
     if (!distances) maps.set(id, (distances = this.dropDistances(y, fluid, batch)));
     let best: { tx: number; tz: number } | null = null;
     let bestDistance = DROP_RADIUS; // la case voisine est à un pas : elle doit être à moins de DROP_RADIUS du trou
+    const c = this.atDrop;
     for (const [dx, dz] of HORIZONTAL) {
-      const c = this.world.canon(x + dx, z + dz);
-      if (!c) continue;
+      if (!this.world.canonInto(x + dx, z + dz, c)) continue;
       const d = distances.get(keyOf(c.x, y, c.z));
       if (d === undefined || d >= bestDistance) continue;
       bestDistance = d;
@@ -861,7 +872,8 @@ export class FluidSim {
       const lavaCell = hot ? [x, y, z] : [nx, ny, nz];
       const waterCell = hot ? [nx, ny, nz] : [x, y, z];
       const water = hot ? cell : here;
-      const c = this.world.canon(lavaCell[0]!, lavaCell[2]!)!;
+      const c = this.atReact;
+      this.world.canonInto(lavaCell[0]!, lavaCell[2]!, c);
       const obsidian = this.world.registry.require("base:obsidian");
       this.precise.delete(keyOf(c.x, lavaCell[1]!, c.z));
       if (this.world.setBlock(c.x, lavaCell[1]!, c.z, obsidian)) {
