@@ -12,6 +12,8 @@ import type { Session } from "./net/session";
 import type { Atlas } from "./render/atlas";
 import { Avatars } from "./render/avatars";
 import { ChunkRenderer } from "./render/chunkRenderer";
+import { MeshPool } from "./render/meshPool";
+import { createMeshWorker } from "./render/meshWorkerFactory";
 import { BUILTIN_COMMANDS, type CommandSpec, handleBuiltinCommand } from "./commands";
 import { createRenderer } from "./render/renderer";
 import { ChatUi } from "./ui/chat";
@@ -67,12 +69,27 @@ function giveFluid(world: World, game: Game, wanted: string, count: number): str
   return name;
 }
 
+/**
+ * Workers de génération et de maillage des chunks (2, ou 1 sur une machine à peu de cœurs). Absents (pas de Worker, monde sans
+ * description du relief, échec au démarrage) : le maillage reste sur le fil principal.
+ */
+function startMeshWorkers(world: World): { pool: MeshPool } | null {
+  if (typeof Worker === "undefined" || !world.terrain) return null;
+  try {
+    const size = (navigator.hardwareConcurrency ?? 2) <= 2 ? 1 : 2;
+    return { pool: new MeshPool(createMeshWorker, { terrain: world.terrain, registry: world.registry.exportOps() }, size) };
+  } catch (e) {
+    console.warn("[rendu] Workers de maillage indisponibles :", e);
+    return null;
+  }
+}
+
 export function runGame({ world, game, session, seed, active, notices = [], roomCode, cleanup, viewDistance = 7, saver, atlas }: RunOptions): void {
   if (world.profile?.kind === "test") applyTestKit(game);
   const view = createRenderer(document.body);
   // Budget de chargement : 12 ms par image (assez pour un déplacement plus rapide que la course, vol compris) ; le plafond de 32 chunks
   // ne sert que de garde-fou, c'est le temps qui limite (environ 1 ms par chunk).
-  const chunks = new ChunkRenderer(view.scene, world, { viewDistance, meshBudget: 32, meshBudgetMs: 12, atlas: atlas?.texture });
+  const chunks = new ChunkRenderer(view.scene, world, { viewDistance, meshBudget: 32, meshBudgetMs: 12, atlas: atlas?.texture, ...(startMeshWorkers(world) ?? {}) });
   const avatars = new Avatars(view.scene);
   // Les fluides sont simulés par l'hôte (et en solo) ; un client reçoit les changements.
   const fluids = session.mode === "client" ? null : new FluidSim(world);
@@ -326,6 +343,7 @@ export function runGame({ world, game, session, seed, active, notices = [], room
   });
   window.addEventListener("pagehide", () => {
     void saver?.flush();
+    chunks.stopWorkers();
     session.dispose();
     active.dispose();
     cleanup?.();

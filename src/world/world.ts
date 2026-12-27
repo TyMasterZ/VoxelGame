@@ -4,6 +4,7 @@ import { EditLog } from "./editLog";
 import { UP_Y, type UpIndex } from "./frames";
 import type { Topology } from "./topology";
 import type { WorldProfile } from "./profile";
+import type { TerrainSpec } from "./terrain";
 
 export type ChunkGenerator = (chunk: Chunk) => void;
 
@@ -69,6 +70,8 @@ export class World {
    */
   /** Nature du monde (enregistrée dans la sauvegarde et annoncée aux joueurs qui rejoignent) ; null seulement pour les mondes de test. */
   profile: WorldProfile | null = null;
+  /** Description du relief (seed, profil, minerais) : permet à un Worker de régénérer les mêmes chunks. Null pour les mondes de test. */
+  terrain: TerrainSpec | null = null;
 
   upAt: (x: number, y: number, z: number, current: UpIndex) => UpIndex = () => UP_Y;
 
@@ -344,11 +347,42 @@ export class World {
       return;
     }
     this.revision++;
-    if (!chunk) return;
+    // À remailler même s'il n'est pas chargé ici : le maillage peut se faire ailleurs (Worker), à partir du journal.
     this.dirty.add(key);
     for (const [dx, dy, dz] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]] as const) {
-      if (this.loaded(cx + dx, cy + dy, cz + dz)) this.dirty.add(chunkKey(cx + dx, cy + dy, cz + dz));
+      let nx = cx + dx;
+      let nz = cz + dz;
+      if (this.topology && (dx !== 0 || dz !== 0)) {
+        const ref = this.topology.chunk(nx, nz);
+        if (!ref) continue;
+        nx = ref.cx;
+        nz = ref.cz;
+      }
+      this.dirty.add(chunkKey(nx, cy + dy, nz));
     }
+  }
+
+  /**
+   * Remplace tout le journal d'un chunk par `cells` et le décharge (il sera régénéré avec ce journal à la prochaine lecture).
+   * Sert à la copie du monde tenue par le Worker de maillage, pas au jeu.
+   */
+  replaceChunkEdits(cx: number, cy: number, cz: number, cells: Iterable<[number, number]>): void {
+    const key = chunkKey(cx, cy, cz);
+    const old = this.edits.get(key);
+    if (old) {
+      this.editTotal -= old.size;
+      this.edits.delete(key);
+    }
+    this.unloadChunk(cx, cy, cz);
+    const log = new EditLog();
+    for (const [index, id] of cells) if (index >= 0 && index < CHUNK_SIZE ** 3 && log.set(index, id)) this.editTotal++;
+    if (log.size > 0) this.edits.set(key, log);
+  }
+
+  /** Vrai si un fantôme de filet se trouve dans l'un des chunks `keys` (clés canoniques). */
+  hasGhostIn(keys: ReadonlySet<string>): boolean {
+    for (const g of this.ghosts.values()) if (keys.has(chunkKey(floorDiv(g.x, CHUNK_SIZE), floorDiv(g.y, CHUNK_SIZE), floorDiv(g.z, CHUNK_SIZE)))) return true;
+    return false;
   }
 
   /**

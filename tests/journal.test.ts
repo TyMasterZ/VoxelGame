@@ -46,7 +46,9 @@ describe("restoreChunkEdits", () => {
     const stone = registry.require("base:stone");
     world.restoreChunkEdits(400, 0, 400, [[5, stone]]);
     expect(world.hasChunk(400, 0, 400)).toBe(false);
-    expect(world.takeDirty()).toEqual([]);
+    // Marqué à remailler quand même : un chunk affiché peut être maillé par un Worker sans être chargé ici.
+    expect(world.takeDirty()).toContain(chunkKey(400, 0, 400));
+    expect(world.hasChunk(400, 0, 400)).toBe(false);
     expect(world.getBlock(400 * 16 + 5, 0, 400 * 16)).toBe(stone);
   });
 

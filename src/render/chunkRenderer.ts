@@ -1,8 +1,10 @@
 import * as THREE from "three";
 import { CHUNK_SIZE, chunkKey } from "../world/chunk";
 import { IDENTITY, type ChunkRef, type Placement } from "../world/topology";
-import { FOLLOW_KEY, HANG_KEY, meshChunk } from "../world/mesher";
+import { FOLLOW_KEY, HANG_KEY, meshChunk, type MeshData } from "../world/mesher";
+import type { AreaChunk } from "../world/meshJob";
 import type { World } from "../world/world";
+import type { MeshPool } from "./meshPool";
 
 export interface ChunkRendererOptions {
   /** Rayon de chargement en chunks. */
@@ -13,6 +15,8 @@ export interface ChunkRendererOptions {
   meshBudgetMs?: number;
   /** Atlas de textures ; sans lui les faces gardent leurs couleurs unies. */
   atlas?: THREE.Texture;
+  /** Workers de maillage : génération et maillage hors du fil principal. Absent (ou arrêté) : tout se fait ici. */
+  pool?: MeshPool;
 }
 
 /** Un chunk traité : son maillage, ou `null` s'il n'a aucune face visible (air, roche pleine). */
@@ -92,12 +96,21 @@ export class ChunkRenderer {
   /** Coûts moyens mesurés (ms) : génération d'un chunk, maillage + envoi d'un chunk. Servent à ne pas dépasser le budget de l'image. */
   private genMs = 1;
   private meshMs = 1;
+  /** Coût moyen (ms) de la pose dans la scène d'un maillage reçu d'un Worker. */
+  private applyMs = 0.3;
+  private pool: MeshPool | null;
+  /** Numéro de la dernière demande envoyée au Worker, par chunk : une réponse plus ancienne (chunk modifié depuis, sorti du champ) est ignorée. */
+  private asked = new Map<Key, number>();
+  /** Réponses des Workers, à poser dans la scène au rythme du budget de l'image. */
+  private ready: { key: Key; seq: number; data: MeshData }[] = [];
 
   constructor(
     private scene: THREE.Scene,
     private world: World,
     private options: ChunkRendererOptions = { viewDistance: 7, meshBudget: 2 },
   ) {
+    this.pool = options.pool && !options.pool.failed ? options.pool : null;
+    if (this.pool) this.pool.onFailure = (reason) => this.dropPool(reason);
     this.material = new THREE.MeshLambertMaterial({ vertexColors: true, map: options.atlas ?? null });
     this.fluidMaterial = new THREE.MeshLambertMaterial({ vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide });
     // Les sommets de surface glissent de leur ancienne hauteur à la nouvelle (~0,12 s) et ondulent très légèrement.
@@ -171,24 +184,109 @@ export class ChunkRenderer {
     // avance, sauf dans l'image où le recalcul du champ de vision a déjà pris le temps : le chunk attend alors l'image suivante.
     const maxMs = this.options.meshBudgetMs ?? Infinity;
     let built = 0;
+    const fits = (cost: number): boolean => built < this.options.meshBudget && !((built > 0 || recomputed) && performance.now() - start + cost > maxMs);
     const tryBuild = (v: Visible): boolean => {
-      if (built >= this.options.meshBudget) return false;
-      if ((built > 0 || recomputed) && performance.now() - start + this.estimate(v) > maxMs) return false;
+      if (!fits(this.estimate(v))) return false;
       this.build(v);
       this.remesh.delete(v.key);
       built++;
       return true;
     };
-    for (const v of dirty) if (!tryBuild(v)) return;
-    while (this.cursor < this.pending.length) {
-      const v = this.pending[this.cursor]!;
-      if (this.entries.has(v.key)) {
-        this.cursor++; // déjà construit (modifié entre-temps)
+
+    // Maillages reçus des Workers : posés dans la scène (seul coût restant ici), dans le budget.
+    while (this.ready.length > 0) {
+      const r = this.ready[0]!;
+      const v = this.visible.get(r.key);
+      if (!v || this.asked.get(r.key) !== r.seq) {
+        this.ready.shift(); // périmé : chunk sorti du champ, ou redemandé depuis
         continue;
       }
-      if (!tryBuild(v)) return;
+      if (!fits(this.applyMs)) return;
+      this.ready.shift();
+      this.asked.delete(r.key);
+      const t = performance.now();
+      this.apply(v.cx, v.cy, v.cz, v.key, v.place, r.data);
+      this.applyMs += COST_WEIGHT * (performance.now() - t - this.applyMs);
+      built++;
+    }
+
+    for (const v of dirty) {
+      const sent = this.send(v);
+      if (sent === "full") break;
+      if (sent === "sent") this.remesh.delete(v.key);
+      else if (!tryBuild(v)) return;
+    }
+    while (this.cursor < this.pending.length) {
+      const v = this.pending[this.cursor]!;
+      if (this.entries.has(v.key) || this.asked.has(v.key)) {
+        this.cursor++; // déjà construit (modifié entre-temps) ou demandé
+        continue;
+      }
+      const sent = this.send(v);
+      if (sent === "full") return;
+      if (sent === "local" && !tryBuild(v)) return;
       this.cursor++;
     }
+  }
+
+  /**
+   * Confie `v` à un Worker. « full » : tous occupés, à reprendre à l'image suivante ; « local » : à mailler ici (pas de Worker, ou un
+   * fantôme de filet dans le voisinage : cet état visuel passager n'existe que sur le fil principal).
+   */
+  private send(v: Visible): "sent" | "full" | "local" {
+    const pool = this.pool;
+    if (!pool) return "local";
+    if (!pool.free) return "full";
+    const { chunks, keys } = this.area(v);
+    if (this.world.ghostCount > 0 && this.world.hasGhostIn(keys)) return "local";
+    const key = v.key;
+    let seq = 0;
+    seq = pool.request({ cx: v.cx, cy: v.cy, cz: v.cz, area: chunks }, (data) => this.ready.push({ key, seq, data }));
+    if (seq === 0) return "full";
+    this.asked.set(key, seq);
+    return "sent";
+  }
+
+  /** Le chunk et ses 26 voisins (canoniques, dans le monde) avec leur journal : tout ce que le maillage lit. */
+  private area(v: Visible): { chunks: AreaChunk[]; keys: Set<string> } {
+    const chunks: AreaChunk[] = [];
+    const keys = new Set<string>();
+    const topology = this.world.topology;
+    for (let dy = -1; dy <= 1; dy++) {
+      const cy = v.cy + dy;
+      if (!this.world.contains(cy * CHUNK_SIZE)) continue;
+      for (let dz = -1; dz <= 1; dz++)
+        for (let dx = -1; dx <= 1; dx++) {
+          let cx = v.cx + dx;
+          let cz = v.cz + dz;
+          if (topology) {
+            const ref = topology.chunk(cx, cz);
+            if (!ref) continue;
+            cx = ref.cx;
+            cz = ref.cz;
+          }
+          const key = chunkKey(cx, cy, cz);
+          if (keys.has(key)) continue; // petit tore : un même chunk de plusieurs côtés
+          keys.add(key);
+          chunks.push({ cx, cy, cz, edits: this.world.chunkEdits(key) });
+        }
+    }
+    return { chunks, keys };
+  }
+
+  /** Les Workers se sont arrêtés : tout repasse ici ; ce qui était demandé et pas encore reçu est refait. */
+  private dropPool(reason: string): void {
+    console.warn(`[rendu] ${reason} ; maillage sur le fil principal.`);
+    this.pool = null;
+    for (const key of this.asked.keys()) if (this.entries.has(key)) this.remesh.add(key);
+    this.asked.clear();
+    this.center = null; // la liste des chunks à construire sera refaite (ceux qui étaient demandés y reviennent)
+  }
+
+  /** Arrête les Workers de maillage (fin de partie). */
+  stopWorkers(): void {
+    this.pool?.dispose();
+    this.pool = null;
   }
 
   /**
@@ -249,6 +347,7 @@ export class ChunkRenderer {
       } else if (e.place.id !== v.place.id) this.setPlacement(e, v.place);
     }
     for (const key of this.remesh) if (!visible.has(key)) this.remesh.delete(key);
+    for (const key of this.asked.keys()) if (!visible.has(key)) this.asked.delete(key); // sa réponse sera ignorée
 
     this.pending = pending; // déjà dans l'ordre des distances
     this.cursor = 0;
@@ -306,8 +405,13 @@ export class ChunkRenderer {
   }
 
   private mesh(cx: number, cy: number, cz: number, key: Key, place: Placement): void {
+    this.asked.delete(key); // une réponse de Worker encore en route serait plus ancienne que ce maillage
+    this.apply(cx, cy, cz, key, place, meshChunk(this.world, this.world.getChunk(cx, cy, cz), undefined));
+  }
+
+  /** Pose (ou remplace) dans la scène le maillage d'un chunk. */
+  private apply(cx: number, cy: number, cz: number, key: Key, place: Placement, data: MeshData): void {
     const old = this.entries.get(key);
-    const data = meshChunk(this.world, this.world.getChunk(cx, cy, cz), undefined);
     const previous = old?.tops;
     if (old) this.dispose(key, old);
     let fluid: THREE.Mesh | undefined;

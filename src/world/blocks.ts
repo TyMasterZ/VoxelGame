@@ -51,8 +51,32 @@ export const AIR = 0;
 /** Les ids sont des entiers séquentiels sans plafond pratique ; on refuse seulement de déborder de 32 bits (jamais de repli silencieux). */
 export const MAX_BLOCK_ID = 0xffffffff;
 
+/** Une déclaration du registre, telle qu'elle a été faite : les rejouer dans l'ordre redonne les mêmes ids (Worker de maillage). */
+export type RegistryOp = { texture: string } | { block: BlockDef } | { fluid: FluidDef };
+
 /** Registre dynamique : les ids numériques sont attribués à l'enregistrement. */
 export class BlockRegistry {
+  /** Déclarations dans l'ordre (le bloc d'air initial n'y figure pas : le constructeur le recrée). */
+  private ops: RegistryOp[] = [];
+  /** Vrai pendant `registerFluid` : ses blocs niveau sont rejoués avec lui, pas un par un. */
+  private inFluid = false;
+
+  /** Copie des déclarations, en données simples (transmissible à un Worker). */
+  exportOps(): RegistryOp[] {
+    return structuredClone(this.ops);
+  }
+
+  /** Registre identique (mêmes ids, mêmes tuiles) rebâti à partir de `exportOps`. */
+  static fromOps(ops: readonly RegistryOp[]): BlockRegistry {
+    const r = new BlockRegistry();
+    for (const op of ops) {
+      if ("texture" in op) r.declareTexture(op.texture);
+      else if ("block" in op) r.register(op.block);
+      else r.registerFluid(op.fluid);
+    }
+    return r;
+  }
+
   private defs: BlockDef[] = [];
   private ids = new Map<string, number>();
   private tiles: BlockTiles[] = [];
@@ -71,6 +95,7 @@ export class BlockRegistry {
   declareTexture(name: string): number {
     if (this.textureIndex.has(name)) throw new Error(`Texture déjà déclarée : ${name}`);
     const index = this.textureList.length;
+    this.ops.push({ texture: name });
     this.textureList.push(name);
     this.textureIndex.set(name, index);
     return index;
@@ -99,6 +124,7 @@ export class BlockRegistry {
     const tiles = { top: tile(def.textures?.top), side: tile(def.textures?.side), bottom: tile(def.textures?.bottom) };
     if (this.defs.length > MAX_BLOCK_ID) throw new Error("Registre de blocs plein (identifiants de 32 bits épuisés)");
     const id = this.defs.length;
+    if (id > 0 && !this.inFluid) this.ops.push({ block: def });
     this.defs.push(def);
     this.tiles.push(tiles);
     this.ids.set(def.name, id);
@@ -110,10 +136,17 @@ export class BlockRegistry {
     if (this.fluidDefs.has(def.name)) throw new Error(`Fluide déjà enregistré : ${def.name}`);
     if (!Number.isInteger(def.viscosity) || def.viscosity < 1) throw new Error(`Viscosité invalide pour ${def.name}`);
     const ids: number[] = [];
-    for (let level = 1; level <= FLUID_LEVELS; level++) {
-      ids.push(this.register({ name: `${def.name}_${level}`, solid: false, transparent: true, top: def.color, side: def.color, bottom: def.color, fluid: { fluid: def.name, level } }));
+    this.ops.push({ fluid: def });
+    this.inFluid = true;
+    let source: number;
+    try {
+      for (let level = 1; level <= FLUID_LEVELS; level++) {
+        ids.push(this.register({ name: `${def.name}_${level}`, solid: false, transparent: true, top: def.color, side: def.color, bottom: def.color, fluid: { fluid: def.name, level } }));
+      }
+      source = this.register({ name: `${def.name}_source`, solid: false, transparent: true, top: def.color, side: def.color, bottom: def.color, fluid: { fluid: def.name, level: FLUID_LEVELS, source: true } });
+    } finally {
+      this.inFluid = false;
     }
-    const source = this.register({ name: `${def.name}_source`, solid: false, transparent: true, top: def.color, side: def.color, bottom: def.color, fluid: { fluid: def.name, level: FLUID_LEVELS, source: true } });
     this.fluidDefs.set(def.name, def);
     this.fluidIds.set(def.name, ids);
     this.sourceIds.set(def.name, source);
