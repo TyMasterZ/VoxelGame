@@ -1,6 +1,6 @@
 ---
 name: project-conventions
-description: Règles d'architecture et de sécurité du jeu AGAF (réseau, mods, interface, sauvegarde) à respecter en modifiant le code
+description: Règles d'architecture et de sécurité du jeu AGAF. À charger AVANT d'écrire, modifier, relire ou concevoir du code dans src/ ou tests/ - réseau et multijoueur (hôte, client, protocole, PeerJS), mods et Worker, interface (HUD, chat, menu, inventaire), monde et blocs (chunks, worldgen, fluides), sauvegarde IndexedDB, tests vitest.
 user-invocable: false
 ---
 
