@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createDefaultRegistry, FLUID_LEVELS } from "../src/world/blocks";
 import { FluidSim } from "../src/world/fluids";
+import { meshChunk } from "../src/world/mesher";
 import { createTerrain } from "../src/world/terrain";
 import { TEST_GROUND } from "../src/world/testWorld";
 import { World } from "../src/world/world";
@@ -85,5 +86,23 @@ describe("rivière en escalier qui débouche dans un lac", () => {
     expect([...top]).toHaveLength(1);
     expect(Math.abs(t.level(43, TEST_GROUND, 8) - [...top][0]!)).toBeLessThanOrEqual(1);
     expect(t.sim.activeCount).toBe(0);
+  });
+});
+
+describe("raccord entre deux couches d'eau", () => {
+  it("la surface du dessous rejoint le pied de l'eau posée au-dessus", () => {
+    const registry = createDefaultRegistry();
+    const world = new World(registry, () => {});
+    const water = (n: number) => registry.fluidBlock("base:water", n);
+    world.setBlock(2, 0, 2, water(16));
+    world.setBlock(3, 0, 2, water(14)); // voisine un peu moins haute
+    world.setBlock(2, 1, 2, water(4)); // couche du dessus
+    const f = meshChunk(world, world.getChunk(0, 0, 0)).fluid!;
+    const heights: number[] = [];
+    for (let i = 0; i < f.positions.length; i += 3) {
+      if (f.normals[i + 1] === 1 && f.positions[i] === 3 && f.positions[i + 1]! <= 1) heights.push(f.positions[i + 1]!);
+    }
+    expect(heights.length).toBeGreaterThan(0);
+    for (const h of heights) expect(h).toBe(1); // aucun vide sous y = 1
   });
 });

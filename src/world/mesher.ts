@@ -42,6 +42,8 @@ const FACES: Face[] = [
 export const HANG_KEY = 8192;
 /** Un sommet « suiveur » partage l'animation du coin dont la clé est (valeur - FOLLOW_KEY), mais garde sa hauteur fixe : il glisse avec lui au lieu de sauter. */
 export const FOLLOW_KEY = 1 << 20;
+/** Hauteur de surface (fraction de case) à partir de laquelle un coin qui touche de l'eau posée au-dessus la rejoint ; plus bas, une paroi est dessinée. */
+const JOIN_HEIGHT = 0.6;
 
 const srgbToLinear = (c: number) => Math.pow(c / 255, 2.2);
 
@@ -248,7 +250,7 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
 
   /**
    * Hauteur de la surface d'un fluide au coin (x, z) de la couche y : moyenne des cellules qui touchent ce coin
-   * (les cellules vides et les solides ne comptent pas : une cellule isolée garde sa hauteur) ; 1 si du même fluide se trouve au-dessus d'une d'elles. Deux cellules voisines
+   * (les cellules vides et les solides ne comptent pas : une cellule isolée garde sa hauteur) ; 1 si elle atteint `JOIN_HEIGHT` et que du même fluide touche ce coin dans la couche au-dessus. Deux cellules voisines
    * partagent donc la même hauteur sur leur coin commun : la surface est continue, sans marches.
    * Mémorisée par fluide : la même hauteur est demandée par chaque face et chaque cellule qui touchent ce coin.
    */
@@ -275,7 +277,10 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
         n++;
       }
     }
-    return n > 0 ? sum / n : 0;
+    const mean = n > 0 ? sum / n : 0;
+    // Une couche d'eau posée au-dessus commence au plafond de cette case : la surface la rejoint, sans vide entre les deux.
+    if (mean >= JOIN_HEIGHT && mean < 1) for (let k = 0; k < 4; k++) if (fluidAt(x - (k & 1), y + 1, z - (k >> 1))?.fluid === fluid) return 1;
+    return mean;
   };
 
   for (let y = 0; y < CHUNK_SIZE; y++) {
