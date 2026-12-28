@@ -4,7 +4,7 @@ import { decode, HORIZONTAL, keyOf } from "../cellKey";
 import { FLUID_RANGE, type FluidChange, type Viewer } from "../fluids";
 import { nearest } from "../topology";
 import type { World } from "../world";
-import { REACH, sheet, type SheetCells } from "./sheet";
+import { REACH, sheet, type Flow, type SheetCells } from "./sheet";
 import { isFed, isFullDef, natureOf, WATER, type Nature } from "./terrain";
 
 /** Un battement tous les 5 pas de 0,05 s : l'eau avance ou recule d'une case toutes les 0,25 s. */
@@ -24,11 +24,17 @@ export interface WaterLimits {
   batch: number;
 }
 const LIMITS: WaterLimits = { batch: 8192 };
+/** Pieds dont l'origine est relue par pas ; s'il en reste, le battement suivant attend un pas de plus. */
+const FEET_PER_STEP = 24;
+/** Pied dont rien n'alimente plus la chute et dont l'origine n'est pas connue (monde rechargé pendant la vidange) : sa nappe n'avance plus. */
+const UNKNOWN: Flow = -1;
 
 interface Source {
   x: number;
   z: number;
   level: number;
+  /** Origine de l'eau d'un pied de chute ; absente pour une source, ou un pied juste sous une source. */
+  flow?: Flow;
 }
 
 /**
@@ -39,7 +45,8 @@ interface Source {
  *
  * Chutes : sous de l'eau, une case vide se remplit entièrement, un bloc par battement, et se vide de même dès que l'eau n'est plus au-dessus.
  * Une case de chute posée sur du solide (le pied) étale sa nappe comme une source. Tout se lit dans les blocs, et une chute ne tient que de
- * ce qui est plus haut qu'elle : l'eau ne peut pas s'entretenir seule.
+ * ce qui est plus haut qu'elle : l'eau ne peut pas s'entretenir seule. La nappe d'un pied dépend aussi du sens d'arrivée de l'eau, relu
+ * en haut de sa chute.
  */
 export class WaterSim {
   private active = new Set<number>();
@@ -52,6 +59,12 @@ export class WaterSim {
   private readonly changes = new Map<number, number>();
   /** Sources qui s'étalent, par tuile : gardées tant qu'aucune source ni aucun appui de source n'y change. */
   private readonly tiles = new Map<number, Source[]>();
+  /** Origine de l'eau de chaque pied. Gardée quand rien n'alimente plus sa chute : sa nappe ne change pas tant que la chute se vide. */
+  private readonly flows = new Map<number, Flow>();
+  /** Hauts de chute dont l'alimentation a pu changer : l'origine de leur pied est à relire au prochain battement. */
+  private readonly tops = new Set<number>();
+  /** Pieds à relire, du plus bas au plus haut (pris par la fin). */
+  private feet: number[] = [];
   /** Caches d'un battement : nappe par source, niveau visé par case. */
   private readonly sheets = new Map<number, Map<number, number>>();
   private readonly targets = new Map<number, number>();
@@ -77,14 +90,17 @@ export class WaterSim {
 
   /** Cases qui restent à traiter. */
   get activeCount(): number {
-    return this.active.size + this.queue.length - this.position;
+    return this.active.size + this.queue.length - this.position + this.pending.size + this.tops.size + this.feet.length;
   }
 
   /** Un pas (0,05 s) : calcule au plus `maxCells` cases du battement ; si elles ne suffisent pas, le battement s'allonge. */
   step(maxCells = 2048, viewers?: readonly Viewer[]): void {
     if (this.steps++ % SCAN_EVERY === 0) this.findChunks(viewers);
     this.scan();
-    if (this.phase === 0) this.start(viewers);
+    if (this.phase === 0) {
+      if (!this.reviewFlows()) return;
+      this.start(viewers);
+    }
     for (let n = 0; n < maxCells && this.position < this.queue.length; n++) this.compute(this.queue[this.position++]!);
     if (++this.phase >= BEAT_STEPS && this.position >= this.queue.length) {
       this.commit();
@@ -136,6 +152,7 @@ export class WaterSim {
     }
     const own = this.world.canon(x, z);
     if (own && this.nature(own.x, y + 1, own.z) === "source") this.tiles.delete(this.tileOf(own.x, y + 1, own.z)); // son appui change
+    if (own && this.isWet(own.x, y, own.z)) this.tops.add(keyOf(own.x, y, own.z)); // une source posée dans une chute en change l'origine
     // La case du dessous gagne ou perd la chute. Les nappes qui naissent ou s'arrêtent avec ce changement : pieds et sources.
     this.below(x, y, z, this.active);
     this.below(x, y, z, this.stale);
@@ -173,6 +190,7 @@ export class WaterSim {
         const key = keyOf(c.x, y, c.z);
         this.active.add(key);
         this.stale.add(key);
+        if (this.isWet(c.x, y, c.z) && this.nature(c.x, y - 1, c.z) === "vide") this.tops.add(key);
       }
     }
   }
@@ -195,7 +213,6 @@ export class WaterSim {
     this.pending.clear();
     this.stale.clear();
     if (this.tiles.size > TILES_MAX) this.tiles.clear();
-    this.sheets.clear();
     this.targets.clear();
     const later = new Set<number>();
     for (const key of this.active) {
@@ -224,6 +241,12 @@ export class WaterSim {
   private isWet(x: number, y: number, z: number): boolean {
     const fluid = this.world.registry.get(this.world.getBlock(x, y, z)).fluid;
     return fluid?.fluid === WATER && fluid.level > 0;
+  }
+
+  /** Niveau d'eau alimentée de la case, ou 0. */
+  private fedLevel(x: number, y: number, z: number): number {
+    const def = this.world.registry.get(this.world.getBlock(x, y, z));
+    return isFed(def) ? def.fluid!.level : 0;
   }
 
   /** Eau alimentée qui remplit la case : une chute, un pied, ou un bloc d'eau posé. */
@@ -263,11 +286,92 @@ export class WaterSim {
     for (let z = tz * TILE; z < (tz + 1) * TILE; z++) {
       for (let x = tx * TILE; x < (tx + 1) * TILE; x++) {
         const level = this.spreading(x, y, z);
-        if (level > 0) list.push({ x, z, level });
+        if (level > 0) list.push({ x, z, level, flow: this.sourceLevel(x, y, z) > 0 ? undefined : this.flowOf(x, y, z) });
       }
     }
     this.tiles.set(tile, list);
     return list;
+  }
+
+  /** Nappe d'une source ou d'un pied, gardée le temps d'un battement. */
+  private sheetOf(s: Source, y: number): Map<number, number> {
+    const from = keyOf(s.x, y, s.z);
+    let levels = this.sheets.get(from);
+    if (!levels) {
+      this.work.sheets++;
+      levels = sheet(this.cells, s.x, y, s.z, s.level, s.flow);
+      this.sheets.set(from, levels);
+    }
+    return levels;
+  }
+
+  /** Origine de l'eau d'un pied. Si elle a changé depuis la dernière lecture, sa nappe est à recalculer. */
+  private flowOf(x: number, y: number, z: number): Flow | undefined {
+    const foot = keyOf(x, y, z);
+    const before = this.flows.get(foot);
+    const flow = this.readFlow(x, y, z, before);
+    if (flow !== undefined) this.flows.set(foot, flow);
+    else this.flows.delete(foot);
+    if (flow !== before) {
+      this.sheets.delete(foot);
+      this.disk(x, y, z);
+    }
+    return flow;
+  }
+
+  /** Sens des nappes qui atteignent le haut de la chute ; `before` si plus rien ne l'alimente. */
+  private readFlow(x: number, y: number, z: number, before: Flow | undefined): Flow | undefined {
+    let top = y;
+    while (this.nature(x, top, z) !== "source" && this.isWet(x, top + 1, z)) top++;
+    if (this.nature(x, top, z) === "source") return undefined;
+    const key = keyOf(x, top, z);
+    let fed = false;
+    let dirs = 0;
+    for (const s of this.sourcesNear(x, top, z)) {
+      const levels = this.sheetOf(s, top);
+      const here = levels.get(key);
+      if (here === undefined || s.flow === UNKNOWN) continue;
+      fed = true;
+      // L'eau arrive des cases posées plus hautes ; elle repart dans le même sens au pied.
+      HORIZONTAL.forEach(([dx, dz], i) => {
+        const c = this.world.canon(x - dx, z - dz);
+        if (!c || this.nature(c.x, top - 1, c.z) !== "sol") return;
+        if ((c.x === s.x && c.z === s.z) || (levels.get(keyOf(c.x, top, c.z)) ?? 0) > here) dirs |= 1 << i;
+      });
+    }
+    return fed ? dirs : (before ?? UNKNOWN);
+  }
+
+  /** Relit l'origine des pieds sous les chutes de `tops`, `FEET_PER_STEP` au plus. Vrai quand il n'en reste plus. */
+  private reviewFlows(): boolean {
+    for (let n = 0; n < FEET_PER_STEP; n++) {
+      if (this.feet.length === 0) this.gatherFeet();
+      const foot = this.feet.pop();
+      if (foot === undefined) return true;
+      const [x, y, z] = decode(foot);
+      if (!this.isFoot(x, y, z)) continue;
+      const before = this.flows.get(foot);
+      const after = this.flowOf(x, y, z);
+      if (before !== after) this.tiles.delete(this.tileOf(x, y, z));
+    }
+    return this.feet.length === 0 && this.tops.size === 0;
+  }
+
+  /**
+   * Les pieds sous les chutes de `tops`, chacun une fois. Du plus haut au plus bas : l'origine d'un pied dépend des pieds au-dessus. Un
+   * changement ne touche que des chutes plus basses : la relecture finit.
+   */
+  private gatherFeet(): void {
+    const feet = new Set<number>();
+    for (const key of this.tops) {
+      const [x, top, z] = decode(key);
+      if (!this.isWet(x, top, z)) continue;
+      let y = top;
+      while (this.nature(x, y - 1, z) === "vide" && this.isWet(x, y - 1, z)) y--;
+      if (y < top && this.isFoot(x, y, z)) feet.add(keyOf(x, y, z));
+    }
+    this.tops.clear();
+    this.feet = [...feet].sort((a, b) => a - b); // les clés sont rangées par hauteur
   }
 
   /** Sources qui s'étalent à `REACH` cases au plus de (x, y, z), sans compter les blocs. */
@@ -295,14 +399,8 @@ export class WaterSim {
     const falls = this.isWet(x, y + 1, z);
     best = falls ? FLUID_LEVELS : 0;
     for (const s of falls ? [] : this.sourcesNear(x, y, z)) {
-      const from = keyOf(s.x, y, s.z);
-      let levels = this.sheets.get(from);
-      if (!levels) {
-        this.work.sheets++;
-        levels = sheet(this.cells, s.x, y, s.z, s.level);
-        this.sheets.set(from, levels);
-      }
-      best = Math.max(best, levels.get(key) ?? 0);
+      const level = this.sheetOf(s, y).get(key) ?? 0;
+      best = Math.max(best, s.flow === UNKNOWN ? Math.min(level, this.fedLevel(x, y, z)) : level);
     }
     this.targets.set(key, best);
     return best;
@@ -352,7 +450,10 @@ export class WaterSim {
       this.write(key, x, y, z, level > 0 ? registry.fluidBlock(WATER, level) : AIR);
       for (const [dx, dz] of HORIZONTAL) this.activate(x + dx, y, z + dz, this.active);
       this.below(x, y, z, this.active);
+      if (level > 0 && this.nature(x, y - 1, z) === "vide") this.tops.add(key);
     }
+    this.sheets.clear();
+    this.targets.clear();
     for (const [key, was] of feet) {
       const [x, y, z] = decode(key);
       if (this.isFoot(x, y, z) !== was) this.emitterChanged(x, y, z);
@@ -364,6 +465,7 @@ export class WaterSim {
 
   /** Une nappe naît ou s'arrête (pied, source) : la sienne, et celles des voisines qu'elle enferme ou libère, sont à recalculer. */
   private emitterChanged(x: number, y: number, z: number): void {
+    if (!this.isFoot(x, y, z)) this.flows.delete(keyOf(x, y, z));
     for (const [dx, dz] of [[0, 0], ...HORIZONTAL] as const) {
       const c = this.world.canon(x + dx, z + dz);
       if (!c) continue;

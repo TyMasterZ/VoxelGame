@@ -47,6 +47,9 @@ export const DRAIN_KEY = 1 << 21;
 /** Hauteur de surface (fraction de case) à partir de laquelle un coin qui touche de l'eau posée au-dessus la rejoint ; plus bas, une paroi est dessinée. */
 const JOIN_HEIGHT = 0.6;
 
+/** Hauteur maximale d'une nappe à un coin qui touche l'air : celle de sa dernière case sur sol plat. Le bord finit en biseau, sans paroi. */
+const EDGE_HEIGHT = 2 / FLUID_LEVELS;
+
 /** Troisième composante de `flows` sur la paroi d'une chute : l'eau y descend. */
 export const FALLING = -1;
 /** Pente (en niveaux, sommée sur deux rangées de cases) à partir de laquelle le courant est dessiné à pleine force. */
@@ -94,8 +97,8 @@ class Indices {
   constructor(capacity: number) {
     this.a = new Uint32Array(capacity);
   }
-  /** Les deux triangles d'une face carrée dont le premier sommet est `base`. */
-  quad(base: number): void {
+  /** Les deux triangles d'une face carrée dont le premier sommet est `base`, coupée du sommet 0 au 2, ou du 1 au 3 si `turned`. */
+  quad(base: number, turned = false): void {
     if (this.n + 6 > this.a.length) {
       const next = new Uint32Array(this.a.length * 2);
       next.set(this.a);
@@ -109,6 +112,10 @@ class Indices {
     a[n + 3] = base;
     a[n + 4] = base + 2;
     a[n + 5] = base + 3;
+    if (turned) {
+      a[n + 2] = base + 3;
+      a[n + 3] = base + 1;
+    }
     this.n = n + 6;
   }
   done(): Uint32Array {
@@ -284,7 +291,9 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
   const poured = (x: number, y: number, z: number, fluid: string): boolean =>
     [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([dx, dz]) => {
       const side = fluidAt(x + dx!, y, z + dz!);
-      return side?.fluid === fluid && !side.source && posed(x + dx!, y, z + dz!) && fluidAt(x + dx!, y + 1, z + dz!)?.fluid !== fluid;
+      if (side?.fluid !== fluid || !posed(x + dx!, y, z + dz!)) return false;
+      // En nappe, une source ou un pied de chute versent aussi : l'eau penche dès sa sortie, et un escalier devient une seule pente.
+      return registry.fluidDef(fluid)?.sheet === true || (!side.source && fluidAt(x + dx!, y + 1, z + dz!)?.fluid !== fluid);
     });
   /**
    * Vrai si l'eau se jette à ce coin : toutes les cases de fluide qui le touchent sont suspendues (partielles, rien au-dessus, pas de sol),
@@ -329,6 +338,8 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
     let sum = 0;
     let squares = 0;
     let n = 0;
+    let air = false;
+    let full = false;
     for (let k = 0; k < 4; k++) {
       const cx = x - (k & 1);
       const cz = z - (k >> 1);
@@ -341,12 +352,16 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
         squares += h * h;
         sum += h;
         n++;
-      }
+        full ||= h === 1;
+      } else air ||= vacant(cx, y, cz);
     }
     const mean = n > 0 ? sum / n : 0;
     const height = sum > 0 ? squares / sum : 0;
-    // Une couche d'eau posée au-dessus commence au plafond de cette case : la surface la rejoint, sans vide entre les deux.
-    if (mean >= JOIN_HEIGHT && mean < 1) for (let k = 0; k < 4; k++) if (fluidAt(x - (k & 1), y + 1, z - (k >> 1))?.fluid === fluid) return 1;
+    const sheet = registry.fluidDef(fluid)?.sheet === true;
+    if (air && !full && sheet) return Math.min(height, EDGE_HEIGHT);
+    // Une couche d'eau posée au-dessus commence au plafond de cette case : la surface la rejoint, sans vide entre les deux. En nappe, toujours au
+    // pied d'une chute : même au bord d'une marche, où l'eau est basse.
+    if ((mean >= JOIN_HEIGHT || (sheet && full)) && mean < 1) for (let k = 0; k < 4; k++) if (fluidAt(x - (k & 1), y + 1, z - (k >> 1))?.fluid === fluid) return 1;
     return height;
   };
 
@@ -366,15 +381,20 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
     if (known) return known;
     let foam = 0;
     let still = true;
+    let slides = false;
     for (let k = 0; k < 4; k++) {
       const cx = x - (k & 1);
       const cz = z - (k >> 1);
       if (fluidAt(cx, y + 1, cz)?.fluid === fluid) foam = 1;
       const here = fluidAt(cx, y, cz);
       if (here?.fluid === fluid && here.level < FLUID_LEVELS) still = false;
+      slides ||= here?.fluid === fluid && !here.source && fluidAt(cx, y - 1, cz)?.fluid === fluid && !fluidAt(cx, y - 1, cz)!.source && fluidAt(cx, y + 1, cz)?.fluid !== fluid;
     }
+    // Nappe qui glisse d'une marche à l'autre : le courant se voit sur toute la pente, la mousse reste au pied.
+    slides &&= registry.fluidDef(fluid)?.sheet === true;
+    if (slides) foam = 0;
     // Le bout d'un cours, au ras du bassin où il se jette, mousse comme l'eau qui l'entoure.
-    if (!foam && (spills(x, y, z, fluid) || brink(x, y, z, fluid))) for (let k = 0; k < 4; k++) {
+    if (!foam && !slides && (spills(x, y, z, fluid) || brink(x, y, z, fluid))) for (let k = 0; k < 4; k++) {
       const cx = x - (k & 1);
       const cz = z - (k >> 1);
       if (fluidAt(cx, y, cz)?.fluid === fluid && fluidAt(cx, y - 1, cz)?.fluid === fluid) foam = 1;
@@ -484,7 +504,9 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
               fColors.push3(r, g, b);
               fColors.push(fdef.alpha);
             }
-            fIndices.quad(base);
+            // Dessus d'une nappe : coupé par la diagonale la plus haute, pour que les bords descendent pareil de tous les côtés, sans replat en l'air.
+            const at = (corner: number): number => fPositions.a[(base + corner) * 3 + 1]!;
+            fIndices.quad(base, dy === 1 && fdef.sheet === true && at(1) + at(3) > at(0) + at(2) + 1e-4);
             fluidFaces++;
           }
           continue;

@@ -139,9 +139,77 @@ describe("chutes", () => {
     const across = wet.filter(([x, y]) => x === 10 && y === -10).map(([, , z]) => z);
     expect(Math.max(...across)).toBe(-Math.min(...across));
     expect(t.level(10, -10, 0)).toBeGreaterThan(0);
+    // Demi-largeur des pieds à chaque marche : une case de plus par marche.
+    const half = (x: number) => Math.max(...wet.filter(([wx, wy]) => wx === x && wy === -x).filter(([, , z]) => t.level(x, -x + 1, z) > 0).map(([, , z]) => z));
+    expect(range(1, 11).map(half)).toEqual([6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
+    // Au bas de l'escalier, plus de marche devant : la nappe s'étale en entier.
+    expect(Math.max(...across)).toBe(15 + 7);
+    const reloaded = make(stairs, { from: t });
+    for (let i = 0; i < 600; i++) reloaded.engine.step();
+    expect(reloaded.engine.drainChanges()).toEqual([]);
     t.set(0, 0, 0, AIR);
     t.run(600);
     expect(t.snapshot().size).toBe(0);
+  });
+
+  test("escalier modifié en route : même résultat qu'à froid", () => {
+    // Un bloc posé puis retiré, et une seconde source plus bas.
+    const t = make(stairs);
+    const cold = make(stairs);
+    t.set(0, 0, 0, t.source);
+    t.beat(9);
+    t.set(2, -2, 0, t.stone);
+    t.beat(6);
+    t.set(4, -4, 0, t.source);
+    t.run(400);
+    t.set(2, -2, 0, AIR);
+    t.run(400);
+    cold.set(4, -4, 0, cold.source);
+    cold.set(0, 0, 0, cold.source);
+    cold.run(400);
+    expect(t.snapshot()).toEqual(cold.snapshot());
+    t.set(4, -4, 0, AIR);
+    t.run(400);
+    const one = make(stairs);
+    one.set(0, 0, 0, one.source);
+    one.run(400);
+    expect(t.snapshot()).toEqual(one.snapshot());
+  });
+
+  test("rechargement pendant la vidange d'un escalier : l'eau n'avance nulle part", () => {
+    const t = make(stairs);
+    t.set(0, 0, 0, t.source);
+    t.run(400);
+    t.set(0, 0, 0, AIR);
+    for (const beats of [4, 4, 4]) {
+      t.beat(beats);
+      const saved = make(stairs, { from: t });
+      let before = saved.snapshot();
+      for (let i = 0; i < 100; i++) {
+        saved.beat();
+        const now = saved.snapshot();
+        for (const [cell, level] of now) expect(before.get(cell) ?? 0, cell).toBeGreaterThanOrEqual(level);
+        before = now;
+      }
+      expect(before.size).toBe(0);
+    }
+  });
+
+  test("une source posée dans une chute, même loin du pied, étale son pied en entier", () => {
+    const tall: Solid = (x, y) => y <= -1 - 4 * Math.min(4, Math.max(0, x)) && y >= -30;
+    for (const above of [1, 2]) {
+      const [t, cold] = [make(tall), make(tall)];
+      t.set(0, 0, 0, t.source);
+      t.run(400);
+      const before = t.level(4, -16, 4);
+      t.set(4, -16 + above, 0, t.source);
+      t.run(400);
+      cold.set(4, -16 + above, 0, cold.source);
+      cold.set(0, 0, 0, cold.source);
+      cold.run(400);
+      expect(t.snapshot()).toEqual(cold.snapshot());
+      expect(t.level(4, -16, 4)).toBeGreaterThanOrEqual(before);
+    }
   });
 
   test("escalier entre murs : la largeur des murs", () => {
@@ -328,6 +396,93 @@ describe("chutes", () => {
 });
 
 describe("maillage d'une chute", () => {
+  test("bord d'une nappe dans l'air : la surface y descend en biseau, sans paroi", () => {
+    // Marches vers l'est ; le côté de la cascade est à l'air libre sur chaque marche.
+    const t = make((x, y) => y <= 9 - Math.min(6, Math.max(0, x - 1)) && y >= 0);
+    t.set(1, 10, 8, t.source);
+    for (const z of [7, 9]) t.set(1, 10, z, t.stone);
+    t.run();
+    const f = meshChunk(t.world, t.world.getChunk(0, 0, 0)).fluid!;
+    const heights: number[] = [];
+    for (let i = 0; i < f.positions.length / 3; i++) {
+      const [x, y, z] = [f.positions[i * 3]!, f.positions[i * 3 + 1]!, f.positions[i * 3 + 2]!];
+      if (f.normals[i * 3 + 1] !== 1 || x < 3 || x > 6) continue;
+      const cell = (dx: number, dz: number) => t.level(x + dx, Math.ceil(y - 1e-3) - 1, z + dz);
+      const around = [cell(-1, -1), cell(0, -1), cell(-1, 0), cell(0, 0)];
+      if (around.some((l) => l > 0) && !around.includes(FLUID_LEVELS) && around.includes(0)) heights.push(y - Math.floor(y));
+    }
+    expect(heights).not.toHaveLength(0);
+    for (const h of heights) expect(h).toBeLessThanOrEqual(2 / FLUID_LEVELS + 1e-6);
+  });
+
+  test("bord d'une cascade : au pied de chaque chute, la surface monte jusqu'à l'eau du dessus, sans trou", () => {
+    const t = make((x, y) => y <= 9 - Math.min(6, Math.max(0, x - 1)) && y >= 0);
+    t.set(1, 10, 8, t.source);
+    for (const z of [7, 9]) t.set(1, 10, z, t.stone);
+    t.run();
+    const f = meshChunk(t.world, t.world.getChunk(0, 0, 0)).fluid!;
+    let checked = 0;
+    for (let i = 0; i < f.positions.length / 3; i++) {
+      const [x, z] = [f.positions[i * 3]!, f.positions[i * 3 + 2]!];
+      // Couche de la face : le sommet de surface le plus bas de ses 4 sommets la donne.
+      const base = i - (i % 4);
+      if (f.normals[i * 3 + 1] !== 1 || x < 3 || x > 6 || z < 1 || z > 15) continue;
+      const cx = Math.min(...range(0, 4).map((k) => f.positions[(base + k) * 3]!));
+      const cz = Math.min(...range(0, 4).map((k) => f.positions[(base + k) * 3 + 2]!));
+      const layer = range(0, 16).filter((y) => t.level(cx, y, cz) > 0 && t.level(cx, y + 1, cz) === 0)[0]!;
+      const fallen = [[-1, -1], [0, -1], [-1, 0], [0, 0]].some(([dx, dz]) => t.level(x + dx!, layer, z + dz!) === FLUID_LEVELS && t.level(x + dx!, layer + 1, z + dz!) > 0);
+      if (!fallen) continue;
+      checked++;
+      expect(f.positions[i * 3 + 1], `${x},${layer},${z}`).toBe(layer + 1);
+    }
+    expect(checked).toBeGreaterThan(0);
+  });
+
+  test("les deux côtés d'une cascade ont la même forme : chaque dessus est coupé par sa diagonale la plus haute", () => {
+    const t = make((x, y) => y <= 9 - Math.min(6, Math.max(0, x - 1)) && y >= 0);
+    t.set(1, 10, 8, t.source);
+    t.run();
+    const f = meshChunk(t.world, t.world.getChunk(0, 0, 0)).fluid!;
+    let turned = 0;
+    for (let i = 0; i < f.indices.length; i += 6) {
+      const [a, b, c, d, e, g] = f.indices.subarray(i, i + 6) as unknown as [number, number, number, number, number, number];
+      const base = Math.min(a, b, c, d, e, g);
+      expect([...new Set([a, b, c, d, e, g])].sort((p, q) => p - q)).toEqual([base, base + 1, base + 2, base + 3]);
+      if (f.normals[base * 3 + 1] !== 1) continue;
+      const y = (k: number) => f.positions[(base + k) * 3 + 1]!;
+      const other = [a, b, c].includes(base + 1) && [d, e, g].includes(base + 1);
+      if (other) turned++;
+      expect(other ? y(1) + y(3) : y(0) + y(2)).toBeGreaterThanOrEqual((other ? y(0) + y(2) : y(1) + y(3)) - 1e-3);
+    }
+    expect(turned).toBeGreaterThan(0);
+  });
+
+  test("la lave garde son dessin : au bord du vide, à côté d'une source, sa surface ne plonge pas", () => {
+    const t = make((x, y) => y === 5 && x <= 4);
+    t.set(4, 6, 4, t.registry.fluidBlock("base:lava", "source"));
+    t.set(5, 6, 4, t.registry.require("base:lava_12"));
+    const f = meshChunk(t.world, t.world.getChunk(0, 0, 0)).fluid!;
+    const edge = range(0, f.positions.length / 3).filter((i) => f.positions[i * 3] === 6 && f.normals[i * 3 + 1] === 1).map((i) => f.positions[i * 3 + 1]!);
+    expect(edge).not.toHaveLength(0);
+    for (const y of edge) expect(y).toBeGreaterThan(6.5);
+  });
+
+  test("escalier : la surface descend d'une seule pente, d'un bloc par case", () => {
+    const t = make((x, y) => y === 9 - Math.min(6, Math.max(0, x - 1)));
+    t.set(1, 10, 8, t.source);
+    t.run();
+    const f = meshChunk(t.world, t.world.getChunk(0, 0, 0)).fluid!;
+    // Dessus des cases de la rangée z = 8 : la pente part du bord de la source (x = 2), puis perd un bloc par marche.
+    const heights = new Map<number, number>();
+    for (let i = 0; i < f.positions.length / 3; i++) {
+      const [x, y, z] = [f.positions[i * 3]!, f.positions[i * 3 + 1]!, f.positions[i * 3 + 2]!];
+      if (z === 8 && f.normals[i * 3 + 1] === 1 && x >= 2 && x <= 7) heights.set(x, Math.max(heights.get(x) ?? -Infinity, y));
+    }
+    expect(heights.get(2)).toBeLessThan(11);
+    expect(heights.get(2)).toBeGreaterThan(10.5);
+    expect(range(3, 8).map((x) => heights.get(x))).toEqual([10, 9, 8, 7, 6]);
+  });
+
   const faces = (t: ReturnType<typeof make>) => meshChunk(t.world, t.world.getChunk(0, 0, 0)).fluid!;
 
   test("de la pente à la nappe, la paroi est continue et le bas des chutes peut descendre", () => {

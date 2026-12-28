@@ -23,6 +23,11 @@ export const GAP_MAX = 3;
 /** Perte de niveau par pas. */
 const SLOPE = 2;
 
+/** Sens d'arrivée de l'eau d'un pied de chute (bits, dans l'ordre de `HORIZONTAL`) ; 0 si elle n'en a pas. */
+export type Flow = number;
+/** Niveau maximal d'une case selon son écart de côté, quand une autre marche suit : l'eau gagne une case de chaque côté par marche. */
+const SIDES: readonly number[] = [8];
+
 const SIDE = 2 * REACH + 1;
 const indexOf = (dx: number, dz: number): number => (dz + REACH) * SIDE + dx + REACH;
 
@@ -60,9 +65,10 @@ for (let dz = -REACH; dz <= REACH; dz++) {
 
 /**
  * Niveaux de la nappe d'une source de niveau `level` en (x, y, z), par clé de case ; la source n'y figure pas. L'eau passe par les autres
- * sources. Au-dessus du vide ou d'une source, une case mouillée ne s'étale plus ; une source suspendue ne s'étale pas.
+ * sources. Au-dessus du vide ou d'une source, une case mouillée ne s'étale plus ; une source suspendue ne s'étale pas. `flow` : pied de chute,
+ * dont la nappe reste étroite s'il est sur une marche (droit devant, l'eau retombe) ; au bas de l'escalier, elle s'étale en entier.
  */
-export function sheet(cells: SheetCells, x: number, y: number, z: number, level: number): Map<number, number> {
+export function sheet(cells: SheetCells, x: number, y: number, z: number, level: number, flow?: Flow): Map<number, number> {
   const out = new Map<number, number>();
   if (cells.nature(x, y - 1, z) === "vide") return out;
   const walls = new Map<number, boolean>();
@@ -88,6 +94,24 @@ export function sheet(cells: SheetCells, x: number, y: number, z: number, level:
       }
       return false;
     });
+  const dirs = HORIZONTAL.filter((_, i) => flow !== undefined && flow > 0 && (flow & (1 << i)) !== 0);
+  /** Vrai si l'eau qui file droit dans ce sens retombe à portée. */
+  const dropsAhead = ([ax, az]: readonly [number, number]): boolean => {
+    for (let n = 1; n <= REACH && !wall(n * ax, n * az); n++) {
+      const c = cells.canon(x + n * ax, z + n * az)!;
+      if (cells.nature(c.x, y - 1, c.z) !== "sol") return true;
+    }
+    return false;
+  };
+  const narrow = dirs.length > 0 && dirs.every(dropsAhead);
+  /** Niveau maximal d'une case d'après son écart de côté (le recul compte comme un écart). */
+  const ceiling = (dx: number, dz: number): number => {
+    if (!narrow) return level;
+    const aside = Math.min(...dirs.map(([ax, az]) => Math.abs(dx * az - dz * ax) + Math.max(0, -(dx * ax + dz * az))));
+    return aside === 0 ? level : (SIDES[aside - 1] ?? 0);
+  };
+  /** Niveau de la meilleure case qui alimente chaque case : l'eau descend toujours d'un niveau au moins. */
+  const feeds: (number | undefined)[] = [];
   const steps: (number | undefined)[] = [];
   steps[indexOf(0, 0)] = 0;
   // Cases par pas, du plus proche au plus lointain : chacune prend le plus petit pas possible, une de plus au moins que celle qui l'alimente.
@@ -96,10 +120,11 @@ export function sheet(cells: SheetCells, x: number, y: number, z: number, level:
   for (let step = 0; step <= REACH; step++) {
     for (const [fx, fz] of fronts[step]!) {
       if (steps[indexOf(fx, fz)] !== step) continue; // atteinte plus tôt par un autre chemin
+      let reached = level;
       if (step > 0) {
         const c = cells.canon(x + fx, z + fz)!;
         const key = keyOf(c.x, y, c.z);
-        const reached = level - SLOPE * step;
+        reached = Math.min(level - SLOPE * step, ceiling(fx, fz), feeds[indexOf(fx, fz)]! - 1);
         if (reached <= 0) continue;
         out.set(key, Math.max(out.get(key) ?? 0, reached));
         if (cells.nature(c.x, y - 1, c.z) !== "sol") continue;
@@ -112,7 +137,10 @@ export function sheet(cells: SheetCells, x: number, y: number, z: number, level:
         const i = indexOf(dx, dz);
         const shaded = CROSSED.get(i)!.some(([bx, bz]) => shades(bx, bz));
         const next = Math.max(step + 1, shaded ? direct + SHADOW_EXTRA : 0);
-        if (next > REACH || (steps[i] ?? Infinity) <= next) continue;
+        const known = steps[i] ?? Infinity;
+        if (next > REACH || known < next) continue;
+        feeds[i] = known === next ? Math.max(feeds[i]!, reached) : reached;
+        if (known === next) continue;
         steps[i] = next;
         fronts[next]!.push([dx, dz]);
       }
