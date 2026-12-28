@@ -152,6 +152,22 @@ describe("chutes", () => {
     expect(t.snapshot().size).toBe(0);
   });
 
+  test("palier : la chute s'y étale en entier, sans chercher le vide, même tout proche", () => {
+    for (const depth of [2, 3, 4, 6]) {
+      // Falaise de 6 blocs, palier de `depth` cases, puis le vide.
+      const t = make((x, y) => y === -8 || (y < 0 && y > -8 && x <= depth) || (x <= 0 && y >= 0 && y < 6));
+      t.set(0, 6, 0, t.source);
+      t.run();
+      expect(t.level(1, 0, 0)).toBe(FLUID_LEVELS); // le pied
+      for (let x = 1; x <= depth; x++) for (let z = -8; z <= 8; z++) {
+        const foot = t.level(x, 1, z) > 0;
+        // Plusieurs pieds (le haut de la falaise est mouillé sur 6 cases de côté) : au moins la nappe entière du pied central.
+        const steps = x - 1 + Math.abs(z);
+        if (!foot && steps <= 7) expect(t.level(x, 0, z), `${depth} : ${x},${z}`).toBeGreaterThanOrEqual(16 - 2 * steps);
+      }
+    }
+  });
+
   test("escalier modifié en route : même résultat qu'à froid", () => {
     // Un bloc posé puis retiré, et une seconde source plus bas.
     const t = make(stairs);
