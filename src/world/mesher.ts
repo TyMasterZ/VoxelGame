@@ -354,9 +354,29 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
     }
     return ends && hangs;
   };
+  /**
+   * Vrai si, à ce coin, une surface penchée passe de la couche y à celle du dessus : d'un côté une eau peu profonde posée sur de l'eau, de
+   * l'autre une eau de la couche y à l'air libre. Une chute, dont la case du haut est pleine, n'en est pas une.
+   */
+  const crossing = (x: number, y: number, z: number, fluid: string): boolean => {
+    let over = false;
+    let open = false;
+    for (let k = 0; k < 4; k++) {
+      const cx = x - (k & 1);
+      const cz = z - (k >> 1);
+      if (fluidAt(cx, y, cz)?.fluid !== fluid) continue;
+      const above = fluidAt(cx, y + 1, cz);
+      if (above?.fluid !== fluid) open ||= vacant(cx, y + 1, cz);
+      else over ||= !above.source && above.level < FLUID_LEVELS && fluidAt(cx, y + 2, cz)?.fluid !== fluid;
+    }
+    return over && open;
+  };
   const cornerHeightOf = (x: number, y: number, z: number, fluid: string): number => {
     const lip = crossesLip(x, y, z, fluid);
     if (!lip && (spills(x, y, z, fluid) || brink(x, y, z, fluid))) return 0;
+    // Les deux couches se rejoignent au plafond de la case du bas : ni marche ni fente.
+    if (crossing(x, y, z, fluid)) return 1;
+    if (crossing(x, y - 1, z, fluid)) return 0;
     let sum = 0;
     let squares = 0;
     let n = 0;

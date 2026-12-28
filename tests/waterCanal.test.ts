@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { parseBlockSpec } from "../src/modding/package";
+import { decode, keyOf } from "../src/world/cellKey";
 import { AIR, BlockRegistry, createDefaultRegistry, FLUID_LEVELS } from "../src/world/blocks";
 import { CHUNK_SIZE } from "../src/world/chunk";
 import { FluidEngine } from "../src/world/fluidEngine";
@@ -9,7 +10,8 @@ import { BEAT_STEPS, KEPT_MAX, type WaterLimits } from "../src/world/water/water
 import { World } from "../src/world/world";
 
 /** Terrain généré : « s » pierre, « c » canal, sinon de l'air. */
-type Shape = (x: number, y: number, z: number) => "s" | "c" | undefined;
+/** « w » : une source venue du terrain généré. */
+type Shape = (x: number, y: number, z: number) => "s" | "c" | "w" | undefined;
 
 const within = (x: number, z: number, [x0, x1, z0, z1]: readonly number[]) => x >= x0! && x <= x1! && z >= z0! && z <= z1!;
 /** Sol plein sous y = 0, avec du canal dans les rectangles [x0, x1, z0, z1]. */
@@ -23,6 +25,18 @@ const basin = (w: number, d: number, height: (x: number, z: number) => number): 
   return wall && y >= 0 && y < height(x, z) ? "c" : undefined;
 };
 
+/** `count` cuves en ligne le long de x (`rows` rangées), d'intérieur `side` et de `height` couches, à parois communes ; `doors` : un trou au fond au milieu de chaque paroi commune. */
+const grid = (count: number, rows: number, side: number, height: number, doors = false): Shape => (x, y, z) => {
+  const around = within(x, z, [-1, count * (side + 1) - 1, -1, rows * (side + 1) - 1]);
+  if (y === -1) return around ? "c" : "s";
+  if (y < 0) return "s";
+  const wall = around && ((x + 1) % (side + 1) === 0 || (z + 1) % (side + 1) === 0);
+  const inner = x >= 0 && z >= 0 && x < count * (side + 1) - 1 && z < rows * (side + 1) - 1;
+  const middle = (v: number) => v % (side + 1) === side >> 1;
+  if (doors && y === 0 && wall && inner && (middle(x) || middle(z))) return undefined;
+  return wall && y < height ? "c" : undefined;
+};
+
 function make(shape: Shape, options: { limits?: Partial<WaterLimits>; torus?: Torus; from?: ReturnType<typeof make> } = {}) {
   const registry = createDefaultRegistry();
   const stone = registry.require("base:stone");
@@ -31,7 +45,7 @@ function make(shape: Shape, options: { limits?: Partial<WaterLimits>; torus?: To
   const world = new World(registry, (chunk) => {
     for (let y = 0; y < CHUNK_SIZE; y++) for (let z = 0; z < CHUNK_SIZE; z++) for (let x = 0; x < CHUNK_SIZE; x++) {
       const block = shape(chunk.cx * CHUNK_SIZE + x, chunk.cy * CHUNK_SIZE + y, chunk.cz * CHUNK_SIZE + z);
-      if (block) chunk.set(x, y, z, block === "c" ? canal : stone);
+      if (block) chunk.set(x, y, z, block === "c" ? canal : block === "w" ? source : stone);
     }
   });
   if (options.torus) world.topology = options.torus;
@@ -74,6 +88,12 @@ function make(shape: Shape, options: { limits?: Partial<WaterLimits>; torus?: To
 
 type Sim = ReturnType<typeof make>;
 
+const total = (t: Sim, keep: (x: number, y: number, z: number) => boolean = () => true) =>
+  [...t.snapshot()].reduce((sum, [cell, level]) => {
+    const [x, y, z] = cell.split(",").map(Number) as [number, number, number];
+    return keep(x, y, z) ? sum + level : sum;
+  }, 0);
+
 function onlyRises(history: Map<string, number>[]): void {
   for (let i = 1; i < history.length; i++) {
     for (const [cell, level] of history[i - 1]!) expect(history[i]!.get(cell) ?? 0, `battement ${i}, case ${cell}`).toBeGreaterThanOrEqual(level);
@@ -83,9 +103,32 @@ function onlyRises(history: Map<string, number>[]): void {
 const range = (from: number, to: number) => Array.from({ length: Math.max(0, to - from) }, (_, i) => from + i);
 /** Niveaux d'un rectangle de la couche y. */
 const levels = (t: Sim, w: number, d: number, y: number) => range(0, d).flatMap((z) => range(0, w).map((x) => t.level(x, y, z)));
+/**
+ * Le bilan que chaque cuve applique (apports moins pertes, en seizièmes de hauteur), relevé sur les appels qui le suivent ; `beat` fait un
+ * battement et oublie le précédent.
+ */
+function balances(t: Sim) {
+  const pools = (t.engine.water as unknown as { pools: any }).pools;
+  const nets = new Map<number, number>();
+  for (const [name, sign] of [["rise", 1], ["drain", -1]] as const) {
+    const apply = pools[name].bind(pools);
+    pools[name] = (state: { cuve: { id: number } }, amount: number) => {
+      nets.set(state.cuve.id, sign * amount);
+      return apply(state, amount);
+    };
+  }
+  return {
+    nets,
+    beat: (n = 1) => {
+      t.beat(n - 1);
+      nets.clear();
+      t.beat();
+    },
+  };
+}
 /** Vérifie qu'un monde rechargé au repos n'écrit rien, puis le renvoie. */
-function reloaded(t: Sim, shape: Shape): Sim {
-  const saved = make(shape, { from: t });
+function reloaded(t: Sim, shape: Shape, limits?: Partial<WaterLimits>): Sim {
+  const saved = make(shape, { from: t, limits });
   for (let i = 0; i < 100; i++) saved.engine.step();
   expect(saved.engine.drainChanges()).toEqual([]);
   expect(saved.engine.water.activeCount).toBe(0);
@@ -249,30 +292,39 @@ describe("réservoir", () => {
     reloaded(t, uneven);
   });
 
-  test("le fond avance d'une case par battement, puis un bloc par seconde", () => {
-    const t = make(basin(8, 1, () => 3));
-    t.set(0, 0, 0, t.source);
-    for (let k = 1; k <= 7; k++) {
+  test("nappe d'une case par battement jusqu'au premier mur, puis 6/16 par battement, l'excédent passant à la couche du dessus", () => {
+    const t = make(basin(11, 11, () => 3));
+    t.set(5, 0, 5, t.source);
+    for (let k = 1; k <= 5; k++) {
       t.beat();
-      expect(levels(t, 8, 1, 0).filter((level) => level === FLUID_LEVELS), `battement ${k}`).toHaveLength(k);
+      expect(range(6, 11).map((x) => t.level(x, 0, 5)), `battement ${k}`).toEqual(range(1, 6).map((d) => (d <= k ? 16 - 2 * d : 0)));
     }
-    for (const level of [4, 8, 12, 16]) {
-      t.beat();
-      expect(levels(t, 8, 1, 1)).toEqual(range(0, 8).map(() => level));
-    }
+    // Les murs sont à 5 cases : la surface monte, pente de 2/16 par case, et la couche du dessus commence avant que le fond soit plein.
+    t.beat();
+    expect(range(6, 11).map((x) => t.level(x, 0, 5))).toEqual([16, 16, 16, 14, 12]);
+    t.beat();
+    expect([t.level(5, 1, 5), t.level(6, 1, 5), t.level(7, 1, 5)]).toEqual([12, 10, 8]);
+    expect(t.level(10, 0, 10)).toBeLessThan(FLUID_LEVELS);
+    const before = t.level(6, 1, 5);
+    t.beat();
+    expect(t.level(6, 1, 5) - before).toBe(6);
+    onlyRises(t.run());
+    for (const y of range(0, 3)) expect(new Set(levels(t, 11, 11, y)), `couche ${y}`).toEqual(y === 0 ? new Set([0, 16]) : new Set([16]));
   });
 
-  test("source coupée : tout le volume reste, pendant et après le remplissage, et au rechargement", () => {
+  test("source coupée : tout le volume reste et la surface s'aplanit, y compris au rechargement", () => {
     for (const beats of [3, 8, 100]) {
       const t = make(uneven);
       t.set(0, 0, 0, t.source);
       t.beat(beats);
+      const before = total(t);
       t.set(0, 0, 0, AIR);
-      const before = t.snapshot();
       t.run();
-      // Seule la place de la source se remplit, au niveau de ses voisines.
-      const freed = Math.max(before.get("1,0,0") ?? 0, before.get("0,0,1") ?? 0);
-      expect(t.snapshot(), `${beats}`).toEqual(new Map([...before, ["0,0,0", freed]]));
+      expect(total(t), `${beats}`).toBe(before);
+      for (const y of range(0, 3)) {
+        const layer = levels(t, 5, 4, y);
+        expect(Math.max(...layer) - Math.min(...layer), `${beats}, couche ${y}`).toBeLessThanOrEqual(1);
+      }
       const after = t.snapshot();
       expect(reloaded(t, uneven).snapshot()).toEqual(after);
       // Une source revenue termine le remplissage.
@@ -316,22 +368,24 @@ describe("réservoir", () => {
     }
   });
 
-  test("un bloc de terre posé dedans ne le vide pas ; retiré, sa place se remplit", () => {
+  test("un bloc de terre posé dedans ne le vide pas ; retiré, le reste s'aplanit, sans eau créée", () => {
     const t = make(uneven);
     t.set(0, 0, 0, t.source);
     t.run();
     t.set(0, 0, 0, AIR);
     t.run();
-    const whole = t.snapshot();
+    const whole = total(t);
     t.set(2, 0, 2, t.stone);
     t.set(3, 1, 2, t.stone);
     t.run();
-    expect(t.snapshot().size).toBe(whole.size - 2);
+    const left = total(t);
+    expect(left).toBeGreaterThanOrEqual(whole - 2 * FLUID_LEVELS);
     const saved = reloaded(t, uneven);
     saved.set(2, 0, 2, AIR);
     saved.set(3, 1, 2, AIR);
     saved.run();
-    expect(saved.snapshot()).toEqual(whole);
+    expect(total(saved)).toBe(left);
+    expect(levels(saved, 5, 4, 0)).toEqual(range(0, 20).map(() => FLUID_LEVELS));
   });
 
   test("une chute qui arrive dedans le remplit comme une source ; coupée, il garde son eau", () => {
@@ -345,11 +399,11 @@ describe("réservoir", () => {
     expect(t.snapshot().size).toBe(40);
   });
 
-  test("trop grand : seule la première couche se remplit", () => {
-    const t = make(uneven, { limits: { pool: 30 } });
+  test("plus de 14 cases de côté : pas une cuve, un canal plat", () => {
+    const t = make(basin(15, 4, () => 3));
     t.set(0, 0, 0, t.source);
     t.run();
-    expect(full(t, 5, 4, 3)).toEqual([19, 0, 0]);
+    expect(full(t, 15, 4, 2)).toEqual([59, 0]);
   });
 
   test("un creux sous le niveau du fond fait partie du réservoir", () => {
@@ -410,7 +464,7 @@ describe("réservoir", () => {
     t.set(0, 0, 0, AIR);
     t.run();
     t.set(-1, 1, 2, AIR);
-    t.beat(3);
+    t.beat(2);
     t.set(-1, 1, 2, t.canal);
     t.run();
     const left = levels(t, 5, 4, 1);
@@ -467,7 +521,7 @@ describe("propriété canal d'un mod", () => {
 });
 
 /** Accès aux files internes, pour vérifier qu'elles restent bornées. */
-const internals = (t: Sim) => t.engine.water as unknown as { freed: Set<number>; pools: { jobs: unknown[]; writes: Map<number, unknown> } };
+const internals = (t: Sim) => t.engine.water as unknown as { freed: Set<number>; pools: { cuves: unknown[]; queue: Set<number>; writes: Map<number, number> } };
 
 /** Plus grand nombre de blocs lus en un pas, jusqu'au repos. */
 function mostReads(t: Sim, max = 3000): number {
@@ -500,12 +554,11 @@ describe("canal et réservoirs : cas signalés en relecture", () => {
   });
 
   test("trop grand avec une source sur un socle : la recherche ne repart pas sans fin", () => {
-    // La recherche part de la couche du dessus, puis ne garde que celle du fond.
-    const t = make(basin(5, 4, () => 3), { limits: { pool: 45 } });
+    const t = make(basin(15, 4, () => 3));
     t.set(2, 0, 2, t.canal);
     t.set(2, 1, 2, t.source);
     t.run();
-    expect((internals(t).pools as unknown as { pools: Set<unknown> }).pools.size).toBe(1);
+    expect(internals(t).pools.cuves).toHaveLength(0);
   });
 
   test("l'état final ne dépend pas de l'ordre entre la source et l'obstacle", () => {
@@ -528,18 +581,17 @@ describe("canal et réservoirs : cas signalés en relecture", () => {
     expect([0, 1, 2].map((y) => levels(t, 5, 4, y).filter((level) => level === FLUID_LEVELS).length)).toEqual([20, 20, 19]);
   });
 
-  test("le recensement d'un grand bassin est étalé avec la recherche", () => {
-    const t = make(even(64, 64, 8));
+  test("la recherche de nombreuses cuves reliées est étalée", () => {
+    const t = make(grid(5, 1, 14, 15, true));
     t.set(0, 0, 0, t.source);
-    const { pools } = internals(t).pools as unknown as { pools: Set<unknown> };
-    let steps = 0;
-    while (pools.size === 0 && steps < 200) {
+    let most = 0;
+    for (let i = 0; i < 20; i++) {
+      const before = internals(t).pools.cuves.length;
       t.engine.step();
-      steps++;
+      most = Math.max(most, internals(t).pools.cuves.length - before);
     }
-    // 32 768 cases lues, puis rangées, au budget de 4 096 par pas.
-    expect(steps).toBeGreaterThanOrEqual(15);
-    expect(pools.size).toBe(1);
+    expect(internals(t).pools.cuves).toHaveLength(5);
+    expect(most).toBeLessThanOrEqual(2);
   });
 
   test("le calcul d'une grande région de canal est étalé", () => {
@@ -549,7 +601,7 @@ describe("canal et réservoirs : cas signalés en relecture", () => {
   });
 
   test("un mur ouvert et rebouché en boucle n'entasse pas les recherches", () => {
-    const t = make(even(64, 64));
+    const t = make(even(14, 14));
     t.set(0, 0, 0, t.source);
     t.run(600);
     for (let i = 0; i < 30; i++) {
@@ -558,7 +610,8 @@ describe("canal et réservoirs : cas signalés en relecture", () => {
       t.set(-1, 0, 5, t.canal);
       t.engine.step();
     }
-    expect(internals(t).pools.jobs.length).toBeLessThanOrEqual(1);
+    expect(internals(t).pools.queue.size).toBeLessThanOrEqual(2 * 14 * 14);
+    expect(internals(t).pools.cuves.length).toBeLessThanOrEqual(1);
     t.run(600);
   });
 
@@ -569,19 +622,26 @@ describe("canal et réservoirs : cas signalés en relecture", () => {
       for (let i = 0; i < steps; i++) t.engine.step();
       t.set(2, y, 2, AIR);
       t.run();
-      for (const layer of [1, 2]) expect(new Set(levels(t, 5, 4, layer)).size, `${y}, couche ${layer}`).toBe(1);
+      for (const layer of [1, 2]) {
+        const all = levels(t, 5, 4, layer);
+        expect(Math.max(...all) - Math.min(...all), `${y}, couche ${layer}`).toBeLessThanOrEqual(1);
+      }
       expect(levels(t, 5, 4, 2), `${y}`).toEqual(range(0, 20).map(() => 0));
     }
   });
 
-  test("réservoir relu : ses écritures en attente sont abandonnées", () => {
-    const t = make(even(64, 64, 1));
+  test("des blocs posés pendant le remplissage de grandes cuves ne sont jamais écrasés", () => {
+    const t = make(grid(3, 1, 14, 15, true));
     t.set(0, 0, 0, t.source);
-    const { writes } = internals(t).pools;
-    for (let i = 0; i < 200 && writes.size === 0; i++) t.engine.step(2048, [[500, 1, 0]]);
-    expect(writes.size).toBeGreaterThan(0);
-    t.set(30, 0, 30, t.stone);
-    expect(writes.size).toBe(0);
+    const placed: [number, number, number][] = [];
+    for (let i = 0; i < 30; i++) {
+      t.beat(2);
+      placed.push([2 + (i % 10), i % 3, 2 + Math.floor(i / 10)]);
+      t.set(...placed[i]!, t.stone);
+      t.engine.step();
+    }
+    t.run(600);
+    for (const cell of placed) expect(t.world.getBlock(...cell)).toBe(t.stone);
   });
 
   test("les cases libérées gardées en mémoire sont bornées", () => {
@@ -637,14 +697,14 @@ describe("mur commun percé entre deux réservoirs", () => {
   test("trou au fond : les deux cuves finissent au même niveau, le reste par seizièmes", () => {
     const shape = twins();
     const t = filled(shape);
-    expect(volume(t)).toBe(32 * 16);
+    expect(volume(t)).toBe(31 * 16);
     const beats = pierce(t, 0);
-    // 512 seizièmes sur 33 cases : 15 partout, 17 cases à 16.
+    // 496 seizièmes sur 33 cases : 15 partout, une case à 16.
     const bottom = [...side(t, 0, 0, 4), t.level(4, 0, 2), ...side(t, 0, 5, 9)];
-    expect(bottom.filter((level) => level === 16)).toHaveLength(17);
-    expect(bottom.filter((level) => level === 15)).toHaveLength(16);
+    expect(sum(bottom)).toBe(496);
+    expect(Math.max(...bottom) - Math.min(...bottom)).toBeLessThanOrEqual(1);
     expect(side(t, 1, 0, 9)).toEqual(range(0, 36).map(() => 0));
-    expect(beats).toBeGreaterThanOrEqual(6); // un bloc par seconde
+    expect(beats).toBeGreaterThanOrEqual(3); // 6/16 par battement
     reloaded(t, shape);
   });
 
@@ -653,7 +713,7 @@ describe("mur commun percé entre deux réservoirs", () => {
     const t = filled(shape);
     pierce(t, 1);
     expect(side(t, 0, 0, 4)).toEqual(range(0, 16).map(() => 16));
-    expect(side(t, 0, 5, 9)).toEqual(range(0, 16).map(() => 16));
+    expect(side(t, 0, 5, 9)).toEqual(range(0, 16).map(() => 15));
     expect(side(t, 1, 0, 9).every((level) => level === 0)).toBe(true);
     reloaded(t, shape);
   });
@@ -663,7 +723,7 @@ describe("mur commun percé entre deux réservoirs", () => {
     pierce(t, 1);
     expect(side(t, 0, 0, 4)).toEqual(range(0, 16).map(() => 16));
     const other = side(t, 0, 5, 11);
-    expect(sum(other)).toBe(16 * 16);
+    expect(sum(other)).toBe(15 * 16);
     expect(Math.max(...other) - Math.min(...other)).toBeLessThanOrEqual(1);
   });
 
@@ -671,7 +731,7 @@ describe("mur commun percé entre deux réservoirs", () => {
     const t = filled(twins(4, 2));
     pierce(t, 0);
     expect(side(t, -2, 5, 9)).toEqual(range(0, 16).map(() => 16));
-    expect(side(t, -1, 5, 9)).toEqual(range(0, 16).map(() => 16));
+    expect(side(t, -1, 5, 9)).toEqual(range(0, 16).map(() => 15));
     expect(side(t, 0, 0, 9).every((level) => level === 0)).toBe(true);
   });
 
@@ -688,11 +748,12 @@ describe("mur commun percé entre deux réservoirs", () => {
     const t = filled(shape);
     t.set(4, 0, 2, AIR);
     t.beat(4);
-    const [a, b] = [sum([...side(t, 0, 0, 4), ...side(t, 1, 0, 4)]), sum(side(t, 0, 5, 9))];
+    const of = (from: number, to: number) => sum([...side(t, 0, from, to), ...side(t, 1, from, to)]);
+    const [a, b] = [of(0, 4), of(5, 9)];
     expect(b).toBeGreaterThan(0);
     t.set(4, 0, 2, t.canal);
     t.run();
-    expect([sum([...side(t, 0, 0, 4), ...side(t, 1, 0, 4)]), sum(side(t, 0, 5, 9))]).toEqual([a, b]);
+    expect([of(0, 4), of(5, 9)]).toEqual([a, b]);
     reloaded(t, shape);
   });
 
@@ -760,12 +821,6 @@ function poured(shape: Shape): Sim {
   return t;
 }
 
-const total = (t: Sim, keep: (x: number, y: number, z: number) => boolean = () => true) =>
-  [...t.snapshot()].reduce((sum, [cell, level]) => {
-    const [x, y, z] = cell.split(",").map(Number) as [number, number, number];
-    return keep(x, y, z) ? sum + level : sum;
-  }, 0);
-
 const steps = (t: Sim, n: number, viewers?: [number, number, number][]) => {
   for (let i = 0; i < n; i++) t.engine.step(2048, viewers);
 };
@@ -773,23 +828,25 @@ const steps = (t: Sim, n: number, viewers?: [number, number, number][]) => {
 describe("partage entre cuves : changements en cours de route", () => {
   test("un bloc posé pendant la recherche de la brèche ne crée pas d'eau, et le partage finit", () => {
     for (const [h, lost] of [[2, 0], [3, 16]] as const) {
-      const t = poured(pair(24, 24, 24, h));
+      const t = poured(pair(13, 13, 14, h));
       const before = total(t);
-      t.set(24, 0, 2, AIR);
+      t.set(13, 0, 2, AIR);
       steps(t, 2);
       t.set(10, 2, 10, t.stone); // au-dessus de l'eau (h = 2), puis dedans (h = 3)
       t.run(3000);
-      expect(total(t), `h = ${h}`).toBe(before - lost);
+      // Seule l'eau de la case occupée par le bloc disparaît.
+      expect(total(t), `h = ${h}`).toBeLessThanOrEqual(before);
+      expect(total(t), `h = ${h}`).toBeGreaterThanOrEqual(before - lost);
     }
   });
 
   test("loin des joueurs, un bloc posé pendant le partage ne garde pas les ajouts sans les retraits", () => {
     const far: [number, number, number][] = [[500, 1, 0]];
-    const t = poured(pair(40, 40, 40, 2));
+    const t = poured(pair(14, 14, 14, 2));
     const before = total(t);
-    t.set(40, 0, 2, AIR);
-    for (let i = 0; i < 500 && total(t, (x) => x > 40) === 0; i++) steps(t, 1, far);
-    t.set(10, 0, 20, t.stone);
+    t.set(14, 0, 2, AIR);
+    for (let i = 0; i < 500 && total(t, (x) => x > 14) === 0; i++) steps(t, 1, far);
+    t.set(10, 0, 10, t.stone);
     steps(t, 600, far);
     t.run(3000);
     expect(total(t)).toBe(before - 16);
@@ -803,9 +860,9 @@ describe("partage entre cuves : changements en cours de route", () => {
     steps(t, 2);
     t.set(0, 0, 0, AIR);
     t.run(3000);
-    // Au même niveau, au reste en seizièmes près ; seule la place prise par la source a perdu son eau, puis l'a reprise.
+    // Au même niveau, au reste en seizièmes près ; seule la place prise par la source, les deux fois, a pu perdre son eau.
     expect(Math.abs(total(t, (x) => x < 8) - total(t, (x) => x > 8))).toBeLessThanOrEqual(FLUID_LEVELS);
-    expect(total(t)).toBeGreaterThanOrEqual(8 * 8 * 3 * FLUID_LEVELS); // la source, le temps d'un battement, a pu en ajouter
+    expect(total(t)).toBeGreaterThanOrEqual((8 * 8 * 3 - 2) * FLUID_LEVELS);
   });
 
   test("mur double : le même résultat quel que soit l'écart entre les deux retraits", () => {
@@ -818,7 +875,7 @@ describe("partage entre cuves : changements en cours de route", () => {
       return [total(t, (x) => x < 4), total(t, (x) => x > 5), total(t)];
     });
     for (const result of results) expect(result).toEqual(results[0]);
-    expect(results[0]![2]).toBe(512);
+    expect(results[0]![2]).toBe(496);
     expect(results[0]![1]).toBeGreaterThan(results[0]![0]!);
   });
 
@@ -826,7 +883,7 @@ describe("partage entre cuves : changements en cours de route", () => {
     const t = poured(pair(4, 8, 4, 2, 2));
     t.set(4, 0, 2, AIR);
     t.run(3000);
-    expect(total(t)).toBe(512);
+    expect(total(t)).toBe(496);
   });
 
   test("fuite rebouchée par un bloc ordinaire : rien ne reste dehors", () => {
@@ -880,24 +937,21 @@ describe("partage entre cuves : changements en cours de route", () => {
       const inside = (x: number, z: number) => x >= 0 && x < x2 && z >= 0 && z < d;
       const water = () => total(t, (x, y, z) => y >= 0 && inside(x, z));
       let allowed = water();
-      let leaked = false;
       const placed = new Set<string>();
       /** Comme en jeu : un bloc se pose dans l'air ou dans l'eau, et l'eau ne se casse pas. */
       const put = (x: number, y: number, z: number, id: number) => {
         const old = t.world.getBlock(x, y, z);
         const fluid = t.registry.get(old).fluid;
         if (old === id || (id === AIR ? fluid && !fluid.source : old !== AIR && !fluid)) return;
-        if (id === AIR && old === t.canal && !inside(x, z)) leaked = true;
         if (id === AIR && old !== t.canal && placed.delete(`${x},${y},${z}`)) allowed += FLUID_LEVELS;
-        // Un bloc dans une paroi, à la place du canal : sujet à part (la cuve est alors lue comme ouverte).
-        if (id === t.stone && y < h && (!inside(x, z) || (x >= wa && x < xb))) return;
         if (id !== AIR && y >= 0 && inside(x, z) && !(x >= wa && x < xb)) placed.add(`${x},${y},${z}`);
         t.set(x, y, z, id);
       };
       const run = (n: number) => {
         for (let i = 0; i < n; i++) {
           t.engine.step(2048, viewers);
-          if (!leaked) expect(water(), `essai ${trial}`).toBeLessThanOrEqual(allowed);
+          // Une paroi extérieure ouverte ne fait que perdre : le contrôle vaut aussi.
+          expect(water(), `essai ${trial}`).toBeLessThanOrEqual(allowed);
         }
       };
       put(wa + rnd(thick), rnd(h), rnd(d), AIR);
@@ -927,4 +981,1115 @@ describe("partage entre cuves : changements en cours de route", () => {
       expect(saved.snapshot(), `essai ${trial}`).toEqual(rest);
     }
   }, 60_000);
+});
+
+describe("cuves : bilan des vitesses", () => {
+  /** Cuve de 3 × 3 et 5 couches, bords ouverts par `holes` : colonnes de paroi percées à la couche `y`. */
+  const small = basin(3, 3, () => 5);
+  const volume = (t: Sim) => levels(t, 3, 3, 0).concat(...[1, 2, 3, 4].map((y) => levels(t, 3, 3, y))).reduce((a, b) => a + b, 0);
+  const DOORS = [[-1, 1], [3, 1]] as const;
+  /** Remplie puis la source retirée ou gardée, `doors` ouvertures à la couche 1. */
+  function opened(doors: number, keep: boolean, block: "air" | "stone" = "air"): Sim {
+    const t = make(small);
+    t.set(1, 0, 1, t.source);
+    t.run();
+    if (!keep) {
+      t.set(1, 0, 1, AIR);
+      t.run();
+    }
+    for (const [x, z] of DOORS.slice(0, doors)) t.set(x, 1, z, block === "air" ? AIR : t.stone);
+    return t;
+  }
+  /** Plus haute case d'eau de la cuve, en seizièmes depuis le fond. */
+  const surface = (t: Sim) => Math.max(0, ...range(0, 5).flatMap((y) => levels(t, 3, 3, y).map((level) => (level ? 16 * y + level : 0))));
+
+  test("un trou retire 6/16 par battement jusqu'à son bas, deux trous 12/16", () => {
+    for (const [doors, rate] of [[1, 6], [2, 12]] as const) {
+      const t = opened(doors, false);
+      t.beat(2);
+      const before = surface(t);
+      t.beat();
+      expect(before - surface(t), `${doors} trou(s)`).toBe(rate);
+      t.run();
+      expect(surface(t)).toBe(16);
+      expect(t.level(-2, 1, 1)).toBe(0);
+    }
+  });
+
+  test("avec une source : un trou tient le niveau et l'eau coule dehors, deux trous le font descendre de 6/16", () => {
+    const one = opened(1, true);
+    one.beat(20);
+    const held = surface(one);
+    one.beat(8);
+    expect(surface(one)).toBe(held);
+    expect(one.level(-2, 1, 1)).toBeGreaterThan(0);
+    const two = opened(2, true);
+    two.beat(2);
+    const before = surface(two);
+    two.beat();
+    expect(before - surface(two)).toBe(6);
+    two.run();
+    expect(two.level(-2, 1, 1)).toBeGreaterThan(0);
+    expect(two.level(4, 1, 1)).toBeGreaterThan(0);
+    reloaded(two, small);
+  });
+
+  test("bloc naturel vers l'extérieur : 4/16 par battement et un filet de 4/16 sur 2 cases", () => {
+    const high = opened(1, false, "stone");
+    high.beat(2);
+    const before = surface(high);
+    high.beat();
+    expect(before - surface(high)).toBe(4);
+    high.run();
+    expect(surface(high)).toBe(16);
+    // Au niveau du sol, le filet se voit : 8/16 au pied du bloc, sur 4 cases.
+    const low = opened(0, false);
+    low.set(-1, 0, 1, low.stone);
+    low.beat(6);
+    expect(range(2, 7).map((d) => low.level(-d, 0, 1))).toEqual([4, 2, 0, 0, 0]);
+    low.run();
+    expect(surface(low)).toBe(2);
+    expect(low.level(-2, 0, 1)).toBe(0);
+  });
+
+  test("un bloc naturel posé au milieu de la cuve n'est pas une ouverture", () => {
+    const t = make(small);
+    t.set(1, 0, 1, t.stone);
+    t.set(0, 0, 0, t.source);
+    t.run();
+    expect(surface(t)).toBe(80);
+  });
+
+  test("bloc naturel vers une autre cuve : -2 à l'amont, le même volume à l'aval, jusqu'à l'égalité", () => {
+    const shape = pair(3, 3, 3, 5);
+    const t = make(shape);
+    for (const y of range(0, 5)) for (const z of range(0, 3)) for (const x of range(0, 3)) t.set(x, y, z, t.stone);
+    for (const y of range(0, 2)) for (const z of range(0, 3)) for (const x of range(0, 3)) t.set(x, y, z, AIR);
+    const inA = (x: number) => x < 3;
+    const inB = (x: number) => x > 3;
+    t.set(1, 4, 1, AIR);
+    t.set(1, 0, 1, t.source);
+    t.run(600);
+    t.set(1, 0, 1, AIR);
+    t.run(600);
+    const [a, b] = [total(t, inA), total(t, inB)];
+    expect(b).toBe(0);
+    t.set(3, 0, 1, t.stone);
+    t.beat(3);
+    expect(total(t, inB)).toBeGreaterThan(0);
+    expect(a - total(t, inA)).toBe(total(t, inB));
+    t.run(600);
+    expect(total(t, inA) + total(t, inB)).toBe(a);
+    expect(Math.abs(total(t, inA) - total(t, inB))).toBeLessThanOrEqual(FLUID_LEVELS);
+    reloaded(t, shape);
+  });
+});
+
+describe("cuves reliées avec une source", () => {
+  /** Battements auxquels chaque cuve reçoit sa première eau et devient pleine, le long d'une chaîne. */
+  function chain(count: number, side: number, height: number) {
+    const t = make(grid(count, 1, side, height, true));
+    t.set(side >> 1, 0, side >> 1, t.source);
+    const of = (i: number) => {
+      let sum = 0;
+      for (const y of range(0, height)) for (const z of range(0, side)) for (const x of range(0, side)) sum += t.level(i * (side + 1) + x, y, z);
+      return sum;
+    };
+    const cells = side * side * height * FLUID_LEVELS - FLUID_LEVELS; // la source et les trous de paroi à part
+    const first: number[] = [];
+    const full: number[] = [];
+    for (let beat = 1; beat <= 400 && full.filter((v) => v !== undefined).length < count; beat++) {
+      t.beat();
+      for (let i = 0; i < count; i++) {
+        const water = of(i);
+        if (water > 0) first[i] ??= beat;
+        if (water >= (i === 0 ? cells : cells + FLUID_LEVELS)) full[i] ??= beat;
+      }
+    }
+    return { t, first, full };
+  }
+
+  test("7 petites cuves : dans l'ordre, et la sixième attend que la première soit pleine", () => {
+    const { t, first, full } = chain(7, 3, 5);
+    for (let i = 1; i < 7; i++) {
+      expect(first[i]!, `cuve ${i + 1}`).toBeGreaterThan(first[i - 1]!);
+      expect(full[i]!, `cuve ${i + 1}`).toBeGreaterThan(full[i - 1]!);
+    }
+    expect(first[5]!).toBeGreaterThanOrEqual(full[0]!);
+    expect(first[6]!).toBeGreaterThanOrEqual(full[1]!);
+    // La deuxième démarre avant que la première soit pleine, à la moitié de sa vitesse.
+    expect(first[1]!).toBeLessThan(full[0]!);
+    t.run(100);
+  });
+
+  test("la cuve aval monte de 3/16 tant que l'amont se remplit, puis de 6/16", () => {
+    const t = make(grid(2, 1, 3, 5, true));
+    t.set(1, 0, 1, t.source);
+    const surface = () => Math.max(0, ...range(0, 5).map((y) => (t.level(5, y, 1) ? 16 * y + t.level(5, y, 1) : 0)));
+    const rises: number[] = [];
+    for (let beat = 0; beat < 40; beat++) {
+      const before = surface();
+      t.beat();
+      if (surface() > before) rises.push(surface() - before);
+    }
+    expect(surface()).toBe(80);
+    expect(rises).toContain(3);
+    expect(rises).toContain(6);
+    expect(Math.max(...rises.slice(1, -1))).toBeLessThanOrEqual(6);
+  });
+
+  test("grille à plusieurs chemins : tout se remplit, sans écriture au repos ensuite", () => {
+    const shape = grid(3, 3, 3, 3, true);
+    const t = make(shape);
+    t.set(1, 0, 1, t.source);
+    t.run(600);
+    for (const z of range(0, 11)) for (const x of range(0, 11)) if (x % 4 !== 3 && z % 4 !== 3) for (const y of range(0, 3)) expect(t.level(x, y, z) || (x === 1 && z === 1 && y === 0 ? 16 : 0), `${x},${y},${z}`).toBe(16);
+    reloaded(t, shape);
+  });
+
+  test("bloc naturel à chaque porte d'une grille : les cuves finissent toutes pleines", () => {
+    const t = make(grid(3, 3, 3, 3, true));
+    for (let z = 0; z < 11; z++) for (let x = 0; x < 11; x++) if ((x % 4 === 3 && z % 4 === 1) || (z % 4 === 3 && x % 4 === 1)) t.set(x, 0, z, t.stone);
+    t.set(1, 0, 1, t.source);
+    t.run(1500);
+    for (const [x, z] of [[9, 9], [5, 5], [1, 9]] as const) expect(t.level(x, 2, z), `${x},${z}`).toBe(FLUID_LEVELS);
+  });
+});
+
+describe("trou de plus d'une case de large", () => {
+  /** Deux cuves de 5 × 5, un trou de 2 cases de large au fond de la paroi commune. */
+  const wide: Shape = (x, y, z) => (y === 0 && x === 5 && (z === 1 || z === 2) ? undefined : grid(2, 1, 5, 4)(x, y, z));
+  const fill = (holes: "reunis" | "separes", beats: number) => {
+    const t = make(wide, { limits: { holes } });
+    t.set(0, 0, 0, t.source);
+    t.beat(beats);
+    return t;
+  };
+
+  test("A, réunies : une seule cuve ; B, séparées : chaque colonne apporte 3/16 à l'aval", () => {
+    const [joined, apart] = [fill("reunis", 6), fill("separes", 6)];
+    const cuves = (t: Sim) => internals(t).pools.cuves.length;
+    expect([cuves(joined), cuves(apart)]).toEqual([1, 2]);
+    expect(total(apart, (x) => x > 5)).not.toBe(total(joined, (x) => x > 5));
+    const before = total(apart, (x) => x > 5);
+    apart.beat();
+    expect(total(apart, (x) => x > 5) - before).toBe(6 * 25);
+    for (const t of [joined, apart]) {
+      t.run();
+      expect(t.level(10, 3, 4)).toBe(FLUID_LEVELS);
+    }
+  });
+
+  test("vers l'extérieur : un trou large compte une fois en A, deux fois en B", () => {
+    const shape = basin(5, 5, () => 3);
+    for (const [holes, rate] of [["reunis", 6], ["separes", 12]] as const) {
+      const t = make(shape, { limits: { holes } });
+      t.set(0, 0, 0, t.source);
+      t.run();
+      t.set(0, 0, 0, AIR);
+      t.run();
+      t.set(-1, 1, 1, AIR);
+      t.set(-1, 1, 2, AIR);
+      t.beat(2);
+      const before = total(t, (x) => x >= 0 && x < 5);
+      t.beat();
+      const lost = before - total(t, (x) => x >= 0 && x < 5);
+      // Un battement : exactement le débit sur les 25 cases.
+      expect(lost, holes).toBe(rate * 25);
+    }
+  });
+
+  test("réunies au-delà de 14 cases : un canal plat", () => {
+    const shape: Shape = (x, y, z) => (y === 0 && x === 9 && (z === 1 || z === 2) ? undefined : grid(2, 1, 9, 3)(x, y, z));
+    const t = make(shape);
+    t.set(0, 0, 0, t.source);
+    t.run();
+    expect(t.level(18, 0, 8)).toBe(FLUID_LEVELS);
+    expect(t.level(18, 1, 8)).toBe(0);
+  });
+});
+
+describe("cuves : changements tirés au sort", () => {
+  test("graine fixe, sans source : le volume ne change pas quand des portes s'ouvrent et se ferment, et l'état final est stable", () => {
+    let seed = 42;
+    const rnd = (n: number) => {
+      seed = (seed * 48271) % 2147483647;
+      return seed % n;
+    };
+    const shape = grid(3, 2, 3, 3);
+    const t = make(shape);
+    for (const [x, z] of [[1, 1], [9, 5]] as const) {
+      t.set(x, 0, z, t.source);
+      t.run(600);
+      t.set(x, 0, z, AIR);
+      t.run(600);
+    }
+    const before = total(t);
+    const doors = [[3, 1], [7, 1], [3, 5], [7, 5], [1, 3], [5, 3], [9, 3]] as const;
+    for (let i = 0; i < 40; i++) {
+      const [x, z] = doors[rnd(doors.length)]!;
+      const y = rnd(3);
+      t.set(x, y, z, t.world.getBlock(x, y, z) === t.canal ? AIR : t.canal);
+      for (let n = rnd(30); n > 0; n--) t.engine.step();
+    }
+    t.run(1500);
+    // Un bloc de canal posé sur de l'eau la détruit : jamais d'eau créée.
+    expect(total(t)).toBeLessThanOrEqual(before);
+    expect(total(t)).toBeGreaterThan(before / 2);
+    const rest = t.snapshot();
+    steps(t, 100);
+    expect(t.snapshot()).toEqual(rest);
+    reloaded(t, shape);
+  });
+});
+
+describe("canal plat de plus de cases qu'une source n'en couvre", () => {
+  const limits = { canal: 12 };
+  /** Canal d'une case de large, de x = 0 à 59. */
+  const line = flat([0, 59, 0, 0]);
+  const at = (t: Sim, from: number, to: number) => range(from, to).map((x) => t.level(x, 0, 0));
+  const poured = (shape: Shape, ...sources: [number, number][]) => {
+    const t = make(shape, { limits });
+    for (const [x, z] of sources) t.set(x, 0, z, t.source);
+    t.run();
+    return t;
+  };
+
+  test("couvre les plus proches de la source, puis finit en pente sur 7 cases", () => {
+    const t = poured(line, [0, 0]);
+    // La source et 11 cases à 16/16, puis 14, 12… 2 ; dehors, la pente continue au lieu de repartir à 16/16.
+    expect(at(t, 1, 12)).toEqual(range(0, 11).map(() => FLUID_LEVELS));
+    expect(at(t, 12, 20)).toEqual([14, 12, 10, 8, 6, 4, 2, 0]);
+    expect(t.level(30, 0, 0)).toBe(0);
+    expect(t.level(15, 0, 1)).toBe(6);
+    reloaded(t, line, limits);
+  });
+
+  test("même résultat quel que soit l'ordre de pose et la case demandée en premier ; deux sources éloignées", () => {
+    const first = poured(line, [2, 0], [40, 0]);
+    const second = poured(line, [40, 0], [2, 0]);
+    const third = make(line, { limits });
+    third.set(55, 0, 0, third.stone);
+    third.set(55, 0, 0, AIR);
+    third.set(40, 0, 0, third.source);
+    third.run();
+    third.set(2, 0, 0, third.source);
+    third.run();
+    for (const t of [second, third]) expect(t.snapshot()).toEqual(first.snapshot());
+    // La source en 2 couvre 0 à 11, celle en 40 couvre 35 à 46 ; la pente suit chacune, rien entre les deux.
+    expect([first.level(13, 0, 0), first.level(21, 0, 0), first.level(29, 0, 0), first.level(40, 0, 0) || FLUID_LEVELS, first.level(51, 0, 0)]).toEqual([12, 0, 4, FLUID_LEVELS, 6]);
+    // Deux parties qui se rejoignent : la plus haute valeur gagne.
+    expect(range(11, 19).map((x) => poured(line, [2, 0], [24, 0]).level(x, 0, 0))).toEqual([FLUID_LEVELS, 14, 12, 10, 8, 10, 12, 14]);
+    reloaded(first, line, limits);
+  });
+
+  test("obstacle posé puis retiré : seul ce qui change est réécrit, et le même état revient", () => {
+    const t = poured(line, [0, 0]);
+    const whole = t.snapshot();
+    t.engine.drainChanges();
+    t.set(6, 0, 0, t.stone);
+    t.run();
+    expect(at(t, 1, 6)).toEqual(range(0, 5).map(() => FLUID_LEVELS));
+    expect(at(t, 7, 20)).toEqual(range(0, 13).map((i) => (i < 12 ? 2 : 0)));
+    t.engine.drainChanges();
+    t.set(6, 0, 0, AIR);
+    t.run();
+    expect(t.snapshot()).toEqual(whole);
+    expect(t.engine.drainChanges().every((c) => c.x >= 6)).toBe(true);
+  });
+
+  test("bord du canal dans la pente : elle continue dehors, sans repartir à 16/16 ; source coupée : 2/16 sur le canal", () => {
+    const shape = flat([0, 14, 0, 0]);
+    const t = poured(shape, [0, 0]);
+    expect(at(t, 12, 20)).toEqual([14, 12, 10, 8, 6, 4, 2, 0]);
+    expect(t.level(13, 0, 1)).toBe(10);
+    expect(t.level(16, 0, 1)).toBe(4);
+    t.set(0, 0, 0, AIR);
+    t.run();
+    expect(t.snapshot()).toEqual(new Map(range(0, 15).map((x) => [`${x},0,0`, 2])));
+    reloaded(t, shape, limits);
+  });
+});
+
+/** Eau d'un pavé de 8 couches. */
+const sum = (t: Sim, x0: number, x1: number, z0: number, z1: number, height = 8) =>
+  range(0, height).reduce((total, y) => total + range(z0, z1).reduce((row, z) => row + range(x0, x1).reduce((cells, x) => cells + t.level(x, y, z), 0), 0), 0);
+
+describe("cuves : eau sortie, ouvertures et calcul", () => {
+  /** Cuve de 8 × 8 et 4 couches remplie, puis sa source retirée. */
+  const tank = grid(1, 1, 8, 4);
+  const filled = (shape: Shape = tank) => poured(shape);
+  const water = (t: Sim) => sum(t, 0, 8, 0, 8);
+  /** Volume après chaque battement ; il ne doit jamais augmenter. */
+  const falls = (t: Sim, beats: number) => {
+    const history = [water(t)];
+    for (let i = 0; i < beats; i++) {
+      t.beat();
+      history.push(water(t));
+      expect(history.at(-1)!, `battement ${i}`).toBeLessThanOrEqual(history.at(-2)!);
+    }
+    return history;
+  };
+
+  test("l'eau sortie d'une cuve n'y revient pas par une ouverture : deux trous sur un sol de plain-pied", () => {
+    for (const ys of [[0, 1], [0, 2]]) {
+      const t = filled();
+      for (const y of ys) t.set(-1, y, 3, AIR);
+      falls(t, 80);
+      t.run(600);
+      expect(water(t), ys.join()).toBeLessThanOrEqual(64 * 2);
+    }
+  });
+
+  test("ni par une boucle entre deux cuves", () => {
+    const shape = grid(2, 1, 4, 4, true);
+    const t = make(shape);
+    t.set(0, 0, 0, t.source);
+    t.run(600);
+    t.set(0, 0, 0, AIR);
+    t.run(600);
+    for (const x of [1, 6]) {
+      t.set(x, 0, -1, AIR);
+      t.set(x, 2, -1, AIR);
+    }
+    let before = sum(t, 0, 9, 0, 4);
+    for (let i = 0; i < 200; i++) {
+      t.beat();
+      const now = sum(t, 0, 9, 0, 4);
+      expect(now).toBeLessThanOrEqual(before);
+      before = now;
+    }
+    t.run(600);
+    expect(sum(t, 0, 9, 0, 4)).toBeLessThanOrEqual(33 * 2);
+  });
+
+  test("une ouverture ne vide pas sous son bas, même quand la surface penche", () => {
+    const shape: Shape = (x, y, z) => {
+      if (!within(x, z, [-1, 9, -1, 4])) return y < -1 ? "s" : undefined;
+      if (y === -1) return "c";
+      if (y < -1) return "s";
+      return (x === -1 || x === 4 || x === 9 || z === -1 || z === 4) && y < 4 ? "c" : undefined;
+    };
+    for (const ys of [[3], [2, 3], [1, 2, 3]]) {
+      const t = poured(shape);
+      for (const y of ys) t.set(9, y, 2, AIR);
+      t.run(600);
+      const before = sum(t, 0, 4, 0, 4);
+      t.set(4, 0, 2, AIR);
+      t.run(900);
+      // Rien ne sort par l'échancrure de la seconde cuve.
+      expect(sum(t, 0, 10, 0, 4), ys.join()).toBe(before);
+      expect(sum(t, 10, 20, 0, 8), ys.join()).toBe(0);
+    }
+  });
+
+  test("deux trous d'une même colonne séparés par du canal comptent deux fois, un trou haut une fois", () => {
+    for (const [ys, rate] of [[[0, 2], 12], [[0, 1], 6]] as const) {
+      const t = filled(grid(1, 1, 3, 4));
+      for (const y of ys) t.set(-1, y, 1, AIR);
+      t.beat(2);
+      const surface = () => Math.max(0, ...range(0, 4).flatMap((y) => levels(t, 3, 3, y).map((level) => (level ? 16 * y + level : 0))));
+      const before = surface();
+      t.beat();
+      expect(before - surface(), ys.join()).toBe(rate);
+    }
+  });
+
+  test("entre cuves à source, l'eau passe de la plus haute à la plus basse", () => {
+    const t = make(grid(2, 1, 6, 3));
+    t.set(8, 0, 1, t.source);
+    t.run(600);
+    t.set(0, 0, 1, t.source);
+    t.run(600);
+    t.set(-1, 0, 2, AIR);
+    t.set(2, 0, -1, AIR);
+    t.set(6, 0, 2, AIR);
+    t.beat(60);
+    const held = sum(t, 0, 6, 0, 6);
+    t.beat(20);
+    expect(sum(t, 0, 6, 0, 6)).toBe(held);
+    // Deux trous dehors (-12) et les apports de la source et de la voisine (+12) : A ne descend pas jusqu'au trou.
+    expect(held).toBeGreaterThan(36 * 16);
+  });
+
+  test("une source du terrain généré s'éveille quand une cuve reliée change, même loin d'elle et au-dessus d'elle", () => {
+    const base = grid(3, 1, 3, 3);
+    /** Source du terrain dans la première cuve, et trous en hauteur déjà là dans les parois `walls`. */
+    const shape = (...walls: number[]): Shape => (x, y, z) =>
+      x === 1 && y === 0 && z === 1 ? "w" : walls.includes(x) && y === 1 && z === 1 ? undefined : base(x, y, z);
+    // Vanne retirée contre la cuve de la source, puis bloc posé dans la cuve la plus éloignée, déjà reliée.
+    for (const [walls, x, y, air] of [[[7], 3, 1, true], [[3, 7], 9, 2, false]] as const) {
+      const t = make(shape(...walls));
+      t.beat(5);
+      expect(t.level(0, 0, 0)).toBe(0);
+      t.set(x, y, 1, air ? AIR : t.stone);
+      t.run(600);
+      expect(t.level(0, 2, 0), `x=${x}`).toBe(FLUID_LEVELS);
+      expect(t.level(10, 0, 0), `x=${x}`).toBe(FLUID_LEVELS);
+    }
+  });
+
+  test("la fuite par un bloc naturel va à 2 cases, au sol comme au pied d'une chute", () => {
+    const low = make(grid(1, 1, 3, 3));
+    low.set(1, 0, 1, low.source);
+    low.run();
+    low.set(-1, 0, 1, low.stone);
+    low.beat(6);
+    expect(range(2, 6).map((d) => low.level(-d, 0, 1))).toEqual([4, 2, 0, 0]);
+    const high = make(grid(1, 1, 3, 3));
+    high.set(1, 0, 1, high.source);
+    high.run();
+    high.set(-1, 1, 1, high.stone);
+    high.beat(6);
+    // Contre le bloc, la chute reste un filet : 4/16 à son pied contre la paroi, puis 2/16.
+    expect(high.level(-2, 1, 1)).toBe(4);
+    expect(range(2, 6).map((d) => high.level(-d, 0, 1))).toEqual([4, 2, 0, 0]);
+    // Un trou ouvert qui tombe au même endroit l'emporte.
+    high.set(-1, 2, 1, AIR);
+    // La source ne tient pas les deux pertes : le trou coule le temps que la surface passe sous lui.
+    let most = 0;
+    for (let i = 0; i < 12; i++) {
+      high.beat();
+      most = Math.max(most, high.level(-4, 0, 1));
+    }
+    expect(most).toBeGreaterThan(2);
+  });
+
+  test("la recherche d'une grande cuve s'étale sur plusieurs pas", () => {
+    const t = make(grid(1, 1, 14, 15));
+    t.set(0, 0, 0, t.source);
+    t.engine.step();
+    expect(internals(t).pools.cuves).toHaveLength(0);
+    let steps = 1;
+    while (internals(t).pools.cuves.length === 0 && steps < 40) {
+      t.engine.step();
+      steps++;
+    }
+    expect(internals(t).pools.cuves).toHaveLength(1);
+    expect(steps).toBeGreaterThanOrEqual(3);
+  });
+
+  test("une eau lointaine avance pendant que des cuves changent sans cesse", () => {
+    const tanks = grid(5, 1, 14, 15, true);
+    const shape: Shape = (x, y, z) => (y === -1 && within(x, z, [-12, 90, 50, 70]) ? "s" : tanks(x, y, z));
+    const reached = (changing: boolean) => {
+      const t = make(shape);
+      t.set(0, 0, 0, t.source);
+      for (let i = 0; i < 40; i++) t.engine.step();
+      t.set(10, 0, 60, t.source);
+      for (let i = 0; i < 100; i++) {
+        if (changing) t.set(5, 3, 5, i % 2 ? AIR : t.stone);
+        t.engine.step();
+        if (t.level(17, 0, 60) > 0) return i;
+      }
+      return 100;
+    };
+    expect(reached(true)).toBeLessThanOrEqual(reached(false) + 2);
+  });
+
+  test("un bloc changé loin des cuves ne termine pas leur battement d'un coup", () => {
+    const t = make(grid(5, 1, 14, 15, true));
+    const pools = internals(t).pools as unknown as { work?: unknown };
+    t.set(0, 0, 0, t.source);
+    let steps = 0;
+    while (!pools.work && steps++ < 2000) t.engine.step();
+    expect(pools.work).toBeDefined();
+    t.set(200, 0, 200, t.stone);
+    expect(pools.work).toBeDefined();
+  });
+
+  test("un bloc de canal au milieu d'une colonne ne fait perdre aucune autre eau", () => {
+    const t = make(grid(1, 1, 3, 4));
+    t.set(0, 0, 0, t.source);
+    t.run(600);
+    t.set(0, 0, 0, AIR);
+    t.run(600);
+    const before = sum(t, 0, 3, 0, 3);
+    const around = [[0, 1], [2, 1], [1, 0], [1, 2]] as const;
+    const covered = around.reduce((most, [x, z]) => most + t.level(x, 1, z), 0);
+    for (const [x, z] of around) t.set(x, 1, z, t.canal);
+    t.run(600);
+    expect(sum(t, 0, 3, 0, 3)).toBe(before - covered);
+  });
+
+  test("canal géant : beaucoup de sources se partagent une seule propagation", () => {
+    const shape = flat([0, 3999, 0, 0]);
+    const t = make(shape, { limits: { canal: 2000 } });
+    const canals = (t.engine.water as unknown as { canals: { pending: number } }).canals;
+    for (let x = 0; x < 4000; x += 20) t.set(x, 0, 0, t.source);
+    let steps = 0;
+    do {
+      t.engine.step();
+      steps++;
+    } while (canals.pending > 0 && steps < 4000);
+    // Une propagation par source en demanderait plus de cent.
+    expect(steps).toBeLessThan(60);
+  });
+});
+
+describe("cuves : trous dehors tirés au sort", () => {
+  test("graine fixe, sans source, sol de plain-pied et en contrebas : jamais d'eau créée, arrêt, et même état final dans tous les ordres", () => {
+    let seed = 7;
+    const rnd = (n: number) => {
+      seed = (seed * 48271) % 2147483647;
+      return seed % n;
+    };
+    const inner = grid(2, 1, 4, 4, true);
+    const low: Shape = (x, y, z) => (within(x, z, [-1, 9, -1, 4]) ? (y >= -1 ? inner(x, y, z) : undefined) : y === -5 ? "s" : undefined);
+    const holes = [[-1, 0, 1], [-1, 1, 2], [-1, 3, 1], [9, 0, 2], [9, 2, 1], [2, 1, -1], [6, 0, 4], [6, 2, 4]] as const;
+    for (const shape of [inner, low]) {
+      for (let trial = 0; trial < 3; trial++) {
+        const picked = holes.filter(() => rnd(2) === 0);
+        const ends = [picked, [...picked].reverse()].map((order) => {
+          const t = make(shape);
+          t.set(0, 0, 0, t.source);
+          t.run(600);
+          t.set(0, 0, 0, AIR);
+          t.run(600);
+          let before = sum(t, 0, 9, 0, 4);
+          for (const [x, y, z] of order) t.set(x, y, z, AIR);
+          for (let i = 0; i < 600 && t.engine.water.activeCount > 0; i++) {
+            t.beat();
+            const now = sum(t, 0, 9, 0, 4);
+            expect(now).toBeLessThanOrEqual(before);
+            before = now;
+          }
+          expect(t.engine.water.activeCount).toBe(0);
+          return t.snapshot();
+        });
+        expect(ends[1], `essai ${trial}`).toEqual(ends[0]);
+      }
+    }
+  });
+});
+
+describe("cuves : bilan d'une cuve entre ses voisines", () => {
+  /** Cuves en ligne de 3 cases de profondeur et 5 couches, de largeurs `widths` ; `doors` : [paroi, z] des trous au sol. */
+  const row = (widths: number[], doors: [number, number][]): Shape => {
+    const walls = widths.reduce<number[]>((all, width) => [...all, all.at(-1)! + width + 1], [-1]);
+    return (x, y, z) => {
+      const around = within(x, z, [-1, walls.at(-1)!, -1, 3]);
+      if (y === -1) return around ? "c" : "s";
+      if (y < 0) return "s";
+      const wall = around && (walls.includes(x) || z === -1 || z === 3);
+      if (y === 0 && doors.some(([w, dz]) => x === walls[w] && z === dz)) return undefined;
+      return wall && y < 5 ? "c" : undefined;
+    };
+  };
+  const cuves = (t: Sim) => (t.engine.water as unknown as { pools: { cuves: { id: number; volume: number }[] } }).pools.cuves;
+  /** Cuves de l'ouest à l'est. */
+  const ordered = (t: Sim) => [...cuves(t)].sort((a, b) => decode(a.id)[0] - decode(b.id)[0]);
+  /** Sources dans les cuves extrêmes, posées dans l'ordre donné ; bilan de la cuve du milieu au 4e battement, en seizièmes de hauteur. */
+  const middle = (shape: Shape, sources: [number, number][]) => {
+    const t = make(shape);
+    for (const [x, z] of sources) t.set(x, 0, z, t.source);
+    const balance = balances(t);
+    balance.beat(4);
+    return { t, net: balance.nets.get(ordered(t)[1]!.id) };
+  };
+
+  test("deux amonts apportent leur somme, le double d'un seul, quelle que soit leur taille", () => {
+    const doors: [number, number][] = [[1, 1], [2, 1]];
+    for (const widths of [[3, 3, 3], [3, 3, 5]]) {
+      expect(middle(row(widths, doors), [[0, 0], [8, 0]]).net, widths.join()).toBe(6);
+      expect(middle(row(widths, doors), [[0, 0]]).net, widths.join()).toBe(3);
+    }
+  });
+
+  test("les trous d'un même mur et ceux d'un autre s'additionnent", () => {
+    expect(middle(row([3, 3, 3], [[1, 0], [1, 2], [2, 1]]), [[0, 0], [8, 0]]).net).toBe(9);
+  });
+
+  test("deux branches de vitesses différentes : chaque chaîne n'attend que sa cuve cinq rangs plus haut", () => {
+    // Source au milieu de 13 cuves : un trou par paroi vers l'ouest, deux vers l'est.
+    const doors = range(1, 13).flatMap((wall): [number, number][] => (wall <= 6 ? [[wall, 1]] : [[wall, 0], [wall, 2]]));
+    const t = make(row(range(0, 13).map(() => 3), doors));
+    t.set(6 * 4 + 1, 0, 1, t.source);
+    const volume = (i: number) => range(0, 5).reduce((sum, y) => sum + range(0, 3).reduce((all, z) => all + range(0, 3).reduce((line, x) => line + t.level(i * 4 + x, y, z), 0), 0), 0);
+    const first: number[] = [];
+    const full: number[] = [];
+    for (let beat = 1; beat <= 500; beat++) {
+      t.beat();
+      for (let i = 0; i < 13; i++) {
+        if (volume(i) > 0) first[i] ??= beat;
+        if (volume(i) >= 45 * FLUID_LEVELS - (i === 6 ? FLUID_LEVELS : 0)) full[i] ??= beat;
+      }
+    }
+    // La cuve n° 6 ± k est au rang k.
+    expect(full[7]!).toBeLessThan(full[5]!);
+    expect(first[11]!).toBeGreaterThanOrEqual(full[6]!);
+    expect(first[1]!).toBeGreaterThanOrEqual(full[6]!);
+    // Le rang 6 attend le rang 1 de sa propre branche, et non celui de l'autre.
+    expect(first[12]!).toBeGreaterThanOrEqual(full[7]!);
+    expect(first[12]!).toBeLessThan(full[5]!);
+    expect(first[0]!).toBeGreaterThanOrEqual(full[5]!);
+    expect(full.filter((v) => v !== undefined)).toHaveLength(13);
+  });
+
+  test("source, deux apports, un trou dehors et un bloc naturel dehors : bilan exact, quel que soit l'ordre", () => {
+    // Cuve du milieu : sa source, plus haute de ses voisines une couche plus tard.
+    for (const widths of [[3, 3, 3], [5, 3, 4]]) {
+      const shape = row(widths, [[1, 1], [2, 1]]);
+      const east = widths[0]! + widths[1]! + 2;
+      const x = widths[0]! + 1;
+      const runs = [[[0, 0], [east, 0]], [[east, 0], [0, 0]]].map((sources) => {
+        const t = make(shape);
+        for (const [sx, sz] of sources as [number, number][]) t.set(sx, 0, sz, t.source);
+        t.run(600);
+        t.set(x, 0, 0, t.source);
+        t.set(x + 1, 0, -1, AIR);
+        t.set(x + 1, 0, 3, t.stone);
+        const balance = balances(t);
+        t.beat(40);
+        // Les apports dépassent les pertes : la cuve reste pleine, et plus rien n'est écrit.
+        t.engine.drainChanges();
+        t.beat(10);
+        expect(t.engine.drainChanges().filter((c) => c.x >= x && c.x < x + widths[1]! && c.z >= 0 && c.z < 3)).toEqual([]);
+        // Le réseau au repos, le dernier bilan appliqué reste celui relevé.
+        return { snapshot: t.snapshot(), net: balance.nets.get(ordered(t)[1]!.id) };
+      });
+      expect(runs[1]!.snapshot).toEqual(runs[0]!.snapshot);
+      // +6 (source) - 6 (trou) - 4 (bloc naturel) + 6 par voisine pleine.
+      expect(runs[0]!.net, widths.join()).toBe(8);
+    }
+  });
+});
+
+describe("toutes les cuves d'une grille reliées par un trou dans chaque mur commun", () => {
+  const [across, down] = [7, 5];
+  const walls = grid(across, down, 3, 5);
+  const shape: Shape = (x, y, z) => {
+    const inner = x >= 0 && z >= 0 && x < across * 4 - 1 && z < down * 4 - 1;
+    return inner && y === 1 && ((x % 4 === 3 && z % 4 === 1) || (z % 4 === 3 && x % 4 === 1)) ? undefined : walls(x, y, z);
+  };
+  const cuves = range(0, down).flatMap((j) => range(0, across).map((i) => ({ i, j, rank: across - 1 - i + Math.abs(j - 2) })));
+  const ranks = range(0, Math.max(...cuves.map((c) => c.rank)) + 1);
+  /** Seizièmes de l'intérieur d'une cuve, sans ses trous. */
+  const inside = (t: Sim, { i, j }: { i: number; j: number }) =>
+    range(0, 5).reduce((sum, y) => sum + range(0, 3).reduce((row, z) => row + range(0, 3).reduce((cells, x) => cells + t.level(i * 4 + x, y, j * 4 + z), 0), 0), 0);
+  const FULL = 45 * FLUID_LEVELS;
+
+  test("les cuves démarrent de proche en proche, cinq rangs à la fois par chaîne, finissent pleines et plates ; puis le réseau se vide", () => {
+    const t = make(shape);
+    const source = { i: 6, j: 2 };
+    t.set(source.i * 4 + 1, 0, source.j * 4 + 1, t.source);
+    const first: number[] = [];
+    const full: number[] = [];
+    let previous = cuves.map(() => 0);
+    for (let beat = 1; beat <= 900 && full.filter((v) => v !== undefined).length < cuves.length; beat++) {
+      t.beat();
+      const volumes = cuves.map((c) => inside(t, c) + (c.rank === 0 ? FLUID_LEVELS : 0));
+      volumes.forEach((volume, i) => {
+        if (volume > 0) first[i] ??= beat;
+        if (volume >= FULL) full[i] ??= beat;
+        expect(volume).toBeGreaterThanOrEqual(previous[i]!);
+        expect(volume).toBeLessThanOrEqual(FULL);
+      });
+      previous = volumes;
+    }
+    expect(full.filter((v) => v !== undefined)).toHaveLength(cuves.length);
+    const neighbors = (i: number) => cuves.flatMap((c, n) => (Math.abs(c.i - cuves[i]!.i) + Math.abs(c.j - cuves[i]!.j) === 1 ? [n] : []));
+    /** Cuves de rang inférieur de `steps` en remontant la chaîne. */
+    const upstream = (i: number, steps: number): number[] => (steps === 0 ? [i] : neighbors(i).filter((n) => cuves[n]!.rank === cuves[i]!.rank - 1).flatMap((n) => upstream(n, steps - 1)));
+    cuves.forEach((c, i) => {
+      if (c.rank === 0) return;
+      expect(first[i]!, `${c.i},${c.j}`).toBeGreaterThan(Math.min(...upstream(i, 1).map((n) => first[n]!)));
+      if (c.rank >= 5) expect(first[i]!, `${c.i},${c.j}`).toBeGreaterThanOrEqual(Math.min(...upstream(i, 5).map((n) => full[n]!)));
+    });
+    t.run(600);
+    for (const [cell, level] of t.snapshot()) {
+      const [x, y] = cell.split(",").map(Number) as [number, number, number];
+      expect(y, cell).toBeLessThan(5);
+      expect(level, `${cell} ${x}`).toBeLessThanOrEqual(FLUID_LEVELS);
+    }
+    for (const cuve of cuves) expect(inside(t, cuve) + (cuve.rank === 0 ? FLUID_LEVELS : 0)).toBe(FULL);
+    reloaded(t, shape);
+
+    t.set(source.i * 4 + 1, 0, source.j * 4 + 1, AIR);
+    t.run(600);
+    t.set(-1, 1, 1, AIR);
+    let before = total(t, (x) => x >= 0);
+    for (let beat = 0; beat < 1500 && t.engine.water.activeCount > 0; beat++) {
+      t.beat();
+      const now = total(t, (x) => x >= 0);
+      expect(now, `vidange, battement ${beat}`).toBeLessThanOrEqual(before);
+      before = now;
+    }
+    t.run(600);
+    // Au niveau du bas des trous, à un seizième par case près (restes du partage).
+    for (const cuve of cuves) {
+      expect(inside(t, cuve), `${cuve.i},${cuve.j}`).toBeGreaterThanOrEqual(9 * FLUID_LEVELS);
+      expect(inside(t, cuve), `${cuve.i},${cuve.j}`).toBeLessThanOrEqual(9 * (FLUID_LEVELS + 1));
+    }
+    expect(total(t, (x) => x < -1)).toBe(0);
+    reloaded(t, shape);
+  });
+});
+
+describe("grille de cuves de contenances différentes", () => {
+  const [across, down] = [7, 5];
+  const walls = grid(across, down, 3, 5);
+  /** Blocs posés dans les cuves (i,j), « xyz » dans la cuve : c = canal, s = bloc naturel. */
+  const inner: Record<string, string> = {
+    "2,0": "100c 110c 120c 130c 140c",
+    "2,1": "200c 210c",
+    "2,3": "101c 111c 121c",
+    "3,1": "101c 111c 121c 131c 140c 041c 141c 241c 142c",
+    "3,2": "140c 041c 241c 142c",
+    "3,4": "000s 100s 200s 001s 101s 201s 002s 102s 202s 010s 110s 210s 011s 111s 211s 012s 112s 212s",
+    "4,0": "100c 001c 201c 102c",
+    "4,1": "230c 231c 232c",
+    "4,4": "101s 111s 121s 131s 141s",
+    "5,2": "000c 202c 010c 212c 020c 222c",
+    "5,4": "040s 240s 042s 242s",
+    "6,2": "201s",
+    "6,4": "000s 100s 200s 001s 101s 201s 002s 102s 202s",
+  };
+  const blocks = new Map<string, "s" | "c">();
+  for (const [cuve, list] of Object.entries(inner)) {
+    const [i, j] = cuve.split(",").map(Number) as [number, number];
+    for (const at of list.split(" ")) blocks.set(`${i * 4 + Number(at[0])},${at[1]},${j * 4 + Number(at[2])}`, at[3] as "s" | "c");
+  }
+  const source = [6 * 4 + 1, 0, 2 * 4 + 1] as const;
+  const cuves = range(0, down).flatMap((j) => range(0, across).map((i) => ({ i, j })));
+  const cellsOf = ({ i, j }: { i: number; j: number }) => range(0, 5).flatMap((y) => range(0, 3).flatMap((z) => range(0, 3).map((x) => [i * 4 + x, y, j * 4 + z] as const)));
+  const free = (cuve: { i: number; j: number }) => cellsOf(cuve).filter((c) => !blocks.has(c.join()));
+  /** Seizièmes d'une cuve, la source comptée pleine. */
+  const volume = (t: Sim, cuve: { i: number; j: number }) => free(cuve).reduce((sum, c) => sum + (c.join() === source.join() && t.world.getBlock(...c) === t.source ? FLUID_LEVELS : t.level(...c)), 0);
+  const doorWalls = range(0, down).flatMap((j) => range(0, across).flatMap((i) => [...(i < across - 1 ? [[i * 4 + 3, j * 4 + 1] as const] : []), ...(j < down - 1 ? [[i * 4 + 1, j * 4 + 3] as const] : [])]));
+  /** `stone` : parois dont la vanne reste en pierre ; les autres ont leur bloc du bas retiré et celui du haut en canal. */
+  const shape = (stone: (n: number) => boolean): Shape => (x, y, z) => {
+    const block = blocks.get(`${x},${y},${z}`);
+    if (block) return block;
+    const door = doorWalls.findIndex(([dx, dz]) => dx === x && dz === z);
+    if (door >= 0 && (y === 1 || y === 2)) return stone(door) ? "s" : y === 1 ? undefined : "c";
+    return walls(x, y, z);
+  };
+
+  test("toutes les vannes en pierre : le réseau finit au repos", () => {
+    const layout = shape(() => true);
+    const t = make(layout);
+    t.set(...source, t.source);
+    t.run(6000);
+    reloaded(t, layout);
+  }, 60_000);
+
+  test("toutes les vannes ouvertes dans le même pas : l'eau ne s'arrête pas une demi-seconde", () => {
+    const t = make(shape(() => true));
+    t.set(...source, t.source);
+    t.beat(40);
+    t.engine.drainChanges();
+    for (const [x, z] of doorWalls) for (const y of [1, 2]) t.set(x, y, z, AIR);
+    let last = 0;
+    let pause = 0;
+    for (let step = 1; step <= 100; step++) {
+      t.engine.step();
+      if (t.engine.drainChanges().length === 0) continue;
+      pause = Math.max(pause, step - last);
+      last = step;
+    }
+    // 20 pas par seconde.
+    expect(pause).toBeLessThan(10);
+    expect(last).toBeGreaterThan(90);
+  });
+
+  for (const [name, stone] of [["un trou par mur commun", () => false], ["quelques vannes laissées en pierre", (n: number) => n % 7 === 3]] as const) {
+    test(`${name} : chaque cuve s'emplit à sa contenance exacte, puis le réseau se vide`, () => {
+      const layout = shape(stone);
+      const t = make(layout);
+      t.set(...source, t.source);
+      for (let beat = 0; beat < 2000 && t.engine.water.activeCount > 0; beat++) {
+        t.beat();
+        for (const cuve of cuves) expect(volume(t, cuve), `${cuve.i},${cuve.j}`).toBeLessThanOrEqual(free(cuve).length * FLUID_LEVELS);
+      }
+      expect(t.engine.water.activeCount).toBe(0);
+      expect((t.engine.water as unknown as { pools: { cuves: unknown[] } }).pools.cuves).toHaveLength(across * down);
+      for (const cuve of cuves) expect(volume(t, cuve), `${cuve.i},${cuve.j}`).toBe(free(cuve).length * FLUID_LEVELS);
+      expect(total(t, (_, y) => y > 4)).toBe(0);
+      reloaded(t, layout);
+
+      t.set(...source, AIR);
+      t.run(600);
+      t.set(-1, 1, 1, AIR);
+      // Cuves et passages : tout ce qui est à l'intérieur de la paroi percée.
+      const all = () => total(t, (x) => x >= 0);
+      let before = all();
+      for (let beat = 0; beat < 3000 && t.engine.water.activeCount > 0; beat++) {
+        t.beat();
+        expect(all(), `vidange, battement ${beat}`).toBeLessThanOrEqual(before);
+        before = all();
+      }
+      t.run(600);
+      expect(t.engine.water.activeCount).toBe(0);
+      expect(total(t, (x) => x < -1)).toBe(0);
+      reloaded(t, layout);
+    });
+  }
+});
+
+describe("cuves : blocs naturels posés à l'intérieur", () => {
+  /**
+   * Des cuves 3 × 3 × 5 ; celle de `at` a ses deux couches du bas en pierre (27 cases libres). `open` : cases de paroi retirées ; `rock` : cases
+   * de paroi en pierre ; le reste est en canal.
+   */
+  const built = (across: number, down: number, at: number[], open: string[], rock: string[] = [], inner: "s" | "c" = "s"): Shape => {
+    const walls = grid(across, down, 3, 5);
+    return (x, y, z) => {
+      if (open.includes(`${x},${y},${z}`)) return undefined;
+      if (rock.includes(`${x},${y},${z}`)) return "s";
+      const [i, j] = [Math.floor(x / 4), Math.floor(z / 4)];
+      if (i === at[0] && j === at[1] && within(x % 4, z % 4, [0, 2, 0, 2]) && x >= 0 && z >= 0 && (y === 0 || y === 1)) return y === 1 ? inner : "s";
+      return walls(x, y, z);
+    };
+  };
+  const cuveAt = (t: Sim, x: number, z: number) =>
+    (t.engine.water as unknown as { pools: { cuves: { id: number; cells: Set<number>; volume: number }[] } }).pools.cuves.find((c) => c.cells.has(keyOf(x, 2, z)))!;
+  const filled = (t: Sim, x0: number, z0: number, y0 = 2) => range(y0, 5).reduce((sum, y) => sum + range(0, 3).reduce((s, x) => s + range(0, 3).reduce((n, z) => n + t.level(x0 + x, y, z0 + z), 0), 0), 0);
+  /** Les bilans de la cuve au fil du remplissage, sources en place. */
+  const nets = (shape: Shape, sources: [number, number, number][], x: number, z: number) => {
+    const t = make(shape);
+    for (const source of sources) t.set(...source, t.source);
+    const seen = new Set<number>();
+    const balance = balances(t);
+    for (let beat = 0; beat < 400 && t.engine.water.activeCount > 0; beat++) {
+      balance.beat();
+      const net = balance.nets.get(cuveAt(t, x, z)?.id ?? -1);
+      if (net) seen.add(net);
+    }
+    t.run();
+    return { t, seen: [...seen] };
+  };
+
+  test("un trou ouvert devant la pierre : une fuite, 2/16 puis 4/16, et les 27 cases libres se remplissent", () => {
+    const shape = built(2, 1, [1, 0], ["3,1,1"]);
+    const { t, seen } = nets(shape, [[1, 0, 1]], 5, 1);
+    expect(seen).toContain(2);
+    expect(Math.max(...seen)).toBe(4);
+    expect(filled(t, 4, 0)).toBe(27 * FLUID_LEVELS);
+    reloaded(t, shape);
+  });
+
+  test("vanne laissée en pierre devant la pierre : une seule fuite, au même débit", () => {
+    const { t, seen } = nets(built(2, 1, [1, 0], [], ["3,1,1"]), [[1, 0, 1]], 5, 1);
+    expect(seen).toEqual(nets(built(2, 1, [1, 0], ["3,1,1"]), [[1, 0, 1]], 5, 1).seen);
+    expect(filled(t, 4, 0)).toBe(27 * FLUID_LEVELS);
+  });
+
+  test("vanne ouverte au-dessus de la pierre : un trou ouvert, la pierre devant ne fuit pas en plus", () => {
+    const { seen } = nets(built(2, 1, [1, 0], ["3,2,1"], ["3,1,1"]), [[1, 0, 1]], 5, 1);
+    expect(seen).toEqual(nets(built(2, 1, [1, 0], ["3,2,1"]), [[1, 0, 1]], 5, 1).seen);
+    expect(seen).not.toContain(8);
+    expect(Math.max(...seen)).toBe(6);
+  });
+
+  test("trois trous vers la pierre : trois fuites qui s'additionnent", () => {
+    const doors = ["3,1,1", "7,1,1", "5,1,3"];
+    const sources: [number, number, number][] = [[1, 0, 1], [9, 0, 1], [5, 0, 5]];
+    const filling = nets(built(3, 2, [1, 0], doors), sources, 5, 1);
+    expect(filling.seen).toContain(6);
+    expect(filled(filling.t, 4, 0)).toBe(27 * FLUID_LEVELS);
+
+    // Les trois voisines d'abord pleines : 4/16 chacune.
+    const t = make(built(3, 2, [1, 0], []));
+    for (const source of sources) t.set(...source, t.source);
+    t.run(600);
+    for (const door of doors) t.set(...(door.split(",").map(Number) as [number, number, number]), AIR);
+    const seen: number[] = [];
+    const balance = balances(t);
+    for (let beat = 0; beat < 400 && t.engine.water.activeCount > 0; beat++) {
+      balance.beat();
+      seen.push(balance.nets.get(cuveAt(t, 5, 1).id) ?? 0);
+    }
+    expect(Math.max(...seen)).toBe(12);
+    expect(filled(t, 4, 0)).toBe(27 * FLUID_LEVELS);
+  });
+
+  test("cuve à pierre en amont : elle se vide à travers la pierre vers la voisine, puis vers l'extérieur sans descendre sous la pierre", () => {
+    const t = make(built(2, 1, [1, 0], ["3,1,1"]));
+    t.set(5, 2, 1, t.source);
+    t.run(600);
+    expect(total(t, (x) => x < 3)).toBe(45 * FLUID_LEVELS);
+    t.set(5, 2, 1, AIR);
+    t.run(600);
+    const before = total(t, (x) => x >= 0 && x < 7);
+    t.set(7, 1, 1, AIR);
+    let left = before;
+    for (let beat = 0; beat < 600 && t.engine.water.activeCount > 0; beat++) {
+      t.beat();
+      expect(total(t, (x) => x >= 0 && x < 7), `battement ${beat}`).toBeLessThanOrEqual(left);
+      left = total(t, (x) => x >= 0 && x < 7);
+    }
+    t.run(600);
+    expect(filled(t, 4, 0)).toBeLessThan(27 * 2);
+    expect(left).toBeLessThan(before);
+  });
+
+  test("un bloc de canal entre la pierre et les cases libres arrête la fuite", () => {
+    const t = make(built(2, 1, [1, 0], ["3,0,1"], [], "c"));
+    t.set(1, 0, 1, t.source);
+    t.run(600);
+    expect(filled(t, 4, 0)).toBe(0);
+    // La case de la source ne compte pas.
+    expect(filled(t, 0, 0, 0)).toBe(44 * FLUID_LEVELS);
+  });
+});
+
+describe("cuves : réseaux à blocs naturels, au repos", () => {
+  /** Une grille dont chaque mur commun a, sur toute la hauteur, des blocs naturels ; `open` : la case du bas retirée. */
+  const veins = (across: number, rows: number, side: number, h: number, open: (alongX: boolean) => boolean = () => false): Shape => {
+    const walls = grid(across, rows, side, h);
+    const mid = side >> 1;
+    return (x, y, z) => {
+      const inside = x >= 0 && z >= 0 && x < across * (side + 1) - 1 && z < rows * (side + 1) - 1;
+      const dx = x % (side + 1) === side && z % (side + 1) === mid;
+      const dz = z % (side + 1) === side && x % (side + 1) === mid;
+      if (inside && (dx || dz) && y >= 0 && y < h) return y === 0 && open(dx) ? undefined : "s";
+      return walls(x, y, z);
+    };
+  };
+  const cuves = (t: Sim) => (t.engine.water as unknown as { pools: { cuves: { id: number; volume: number; columns: unknown[] }[] } }).pools.cuves;
+
+  for (const [name, shape] of [
+    ["en ligne", veins(5, 1, 4, 4)],
+    ["en grille", veins(3, 3, 3, 5)],
+    ["de grandes cuves", veins(4, 1, 14, 5)],
+    ["avec des trous ouverts dans un axe", veins(4, 3, 4, 4, (alongX) => alongX)],
+  ] as const) {
+    test(`${name} : aucune cuve ne redonne son eau pendant le remplissage, puis repos`, () => {
+      const t = make(shape);
+      t.set(1, 0, 1, t.source);
+      const last = new Map<number, number>();
+      let back = 0;
+      for (let beat = 0; beat < 3000 && t.engine.water.activeCount > 0; beat++) {
+        t.beat();
+        for (const cuve of cuves(t)) {
+          back += Math.max(0, (last.get(cuve.id) ?? 0) - cuve.volume);
+          last.set(cuve.id, cuve.volume);
+        }
+      }
+      expect(back).toBe(0);
+      expect(t.engine.water.activeCount).toBe(0);
+      reloaded(t, shape);
+    });
+  }
+
+  /** Volume des cases d'un rectangle. */
+  const held = (t: Sim, x0: number, x1: number) => total(t, (x, y) => y >= 0 && x >= x0 && x <= x1);
+
+  test("une cuve pleine et alimentée partage ce qu'elle reçoit entre ses fuites : source simple, double, et trou dehors", () => {
+    // Trois cuves en ligne, la source au milieu, un bloc naturel dans chaque mur commun et dans les parois du bout des voisines.
+    const walls = grid(3, 1, 5, 3);
+    const shape: Shape = (x, y, z) => ((x === 5 || x === 11) && z === 2 && y === 0 ? "s" : walls(x, y, z));
+    for (const [sources, hole, rate] of [[1, false, 3], [2, false, 4], [2, true, 3]] as const) {
+      const t = make(shape);
+      for (let n = 0; n < sources; n++) t.set(8, 0, 1 + n, t.source);
+      t.run(1500);
+      // Voisines vidées de force : la cuve du milieu, pleine, les alimente à nouveau.
+      for (const x0 of [0, 12]) for (let y = 0; y < 3; y++) for (let z = 0; z < 5; z++) for (let x = x0; x < x0 + 5; x++) t.set(x, y, z, AIR);
+      if (hole) t.set(8, 0, -1, AIR);
+      t.beat(3);
+      const before = held(t, 0, 4);
+      t.beat(4);
+      // 25 cases par cuve : quatre battements au même débit dans chaque voisine.
+      expect((held(t, 0, 4) - before) / 100, `${sources} sources, trou ${hole}`).toBeCloseTo(rate, 0);
+      expect(held(t, 6, 10), `${sources} sources, trou ${hole}`).toBeGreaterThanOrEqual(25 * 3 * FLUID_LEVELS - 25 - 3 * FLUID_LEVELS);
+    }
+  });
+
+  test("des cuves de même rang : le résultat ne dépend pas de leur place", () => {
+    // Trois sources d'un côté, une cuve par source de l'autre, toutes reliées par des trous ; une source de plus à un bout, puis à l'autre.
+    const shape = grid(3, 2, 3, 4, true);
+    const after = (mirrored: boolean) => {
+      const t = make(shape);
+      const at = (x: number) => (mirrored ? 10 - x : x);
+      for (const x of [1, 5, 9, 0, 2, 4]) t.set(at(x), 0, x % 2 === 0 ? 0 : 1, t.source);
+      const history: number[][] = [];
+      for (let beat = 0; beat < 20; beat++) {
+        t.beat();
+        const row = range(0, 3).map((i) => total(t, (x, y, z) => y >= 0 && x >= 4 * i && x <= 4 * i + 2 && z >= 4));
+        history.push(mirrored ? row.reverse() : row);
+      }
+      return history;
+    };
+    expect(after(true)).toEqual(after(false));
+  });
+
+  test("une cuve qui se partage des deux côtés penche des deux côtés", () => {
+    // Trois cuves 5 × 5 en ligne, celle du milieu remplie d'avance ; ses deux murs s'ouvrent ensemble.
+    const walls = grid(3, 1, 5, 3);
+    const filled: Shape = (x, y, z) => (x >= 6 && x <= 10 && z >= 0 && z < 5 && y >= 0 && y < 2 ? "w" : walls(x, y, z));
+    const t = make(filled);
+    for (const x of [5, 11]) t.set(x, 0, 2, AIR);
+    for (let z = 0; z < 5; z++) for (let y = 0; y < 2; y++) for (let x = 6; x <= 10; x++) t.set(x, y, z, t.registry.fluidBlock("base:water", FLUID_LEVELS));
+    t.engine.step();
+    t.engine.step();
+    // La pente que le partage donne à la cuve du milieu : la même des deux côtés, quelle que soit la liaison traitée en dernier.
+    type Cuve = { columns: { keys: number[] }[] };
+    const pools = (t.engine.water as unknown as { pools: any }).pools;
+    const states = new Map((pools.cuves as Cuve[]).map((cuve) => [cuve, pools.read(cuve)]));
+    const { offsets } = pools.share(pools.links(states), [...states.values()]);
+    const middle = [...states].find(([cuve]) => decode(cuve.columns[0]!.keys[0]!)[0] === 6)!;
+    const slope = new Map<string, number>(middle[0].columns.map((col, n) => [`${decode(col.keys[0]!)[0]},${decode(col.keys[0]!)[2]}`, offsets.get(middle[1])[n]]));
+    for (let z = 0; z < 5; z++) for (let x = 6; x <= 10; x++) expect(slope.get(`${x},${z}`), `${x},${z}`).toBe(slope.get(`${16 - x},${z}`));
+    // Une pente positive abaisse : les deux bords, d'où l'eau part, sont sous le milieu.
+    expect(slope.get("6,2")).toBeGreaterThan(slope.get("8,2")!);
+  });
+});
+
+describe("cuves : recherche ratée", () => {
+  test("parti du dessus d'une paroi, l'intérieur des cuves n'est pas marqué sans cuve", () => {
+    const t = make(grid(3, 1, 6, 4, true));
+    t.set(20, 4, 1, t.stone);
+    t.beat(20);
+    const { missed } = (t.engine.water as unknown as { pools: { missed: Set<number> } }).pools;
+    expect(missed.size).toBeGreaterThan(0);
+    expect([...missed].map(decode).filter(([x, y, z]) => y < 4 && x >= 0 && x < 20 && (x + 1) % 7 !== 0 && z >= 0 && z < 6)).toEqual([]);
+  });
+});
+
+describe("cuves : au-delà de la limite gardée en mémoire", () => {
+  test("une cuve isolée au repos s'oublie pour laisser place à la suivante", () => {
+    // Trois bassins 3 × 3 séparés.
+    const basins = [0, 8, 16];
+    const t = make((x, y, z) => {
+      const at = basins.find((b) => within(x, z, [b - 1, b + 3, -1, 3]));
+      if (y === -1) return at === undefined ? "s" : "c";
+      if (y < 0) return "s";
+      return at !== undefined && y < 2 && !within(x, z, [at, at + 2, 0, 2]) ? "c" : undefined;
+    }, { limits: { cuves: 2 } });
+    for (const x of basins) {
+      t.set(x + 1, 0, 1, t.source);
+      t.run();
+      t.set(x + 1, 0, 1, AIR);
+      t.run();
+      t.beat(3);
+    }
+    const { cuves } = (t.engine.water as unknown as { pools: { cuves: { id: number }[] } }).pools;
+    expect(cuves.map((c) => decode(c.id)[0]).sort((a, b) => a - b)).toEqual([8, 16]);
+  });
+});
+
+describe("fuite par un bloc naturel en hauteur", () => {
+  for (const n of [1, 2, 5]) {
+    test(`à ${n} du sol : un filet de 4/16, puis 2 cases au pied, et tout sèche quand la paroi se referme`, () => {
+      // Cuve 3 × 3 sur un fond à y = n - 1, au-dessus d'un sol dehors sous y = 0 ; un bloc naturel dans la paroi à y = n.
+      const shape: Shape = (x, y, z) => {
+        const around = within(x, z, [-1, 3, -1, 3]);
+        if (y === n - 1) return around ? "c" : y < 0 ? "s" : undefined;
+        if (y < n - 1) return y < 0 || around ? "s" : undefined;
+        if (x === 3 && z === 1 && y === n) return "s";
+        return around && !within(x, z, [0, 2, 0, 2]) && y < n + 3 ? "c" : undefined;
+      };
+      const t = make(shape);
+      t.set(0, n, 0, t.source);
+      t.run(1500);
+      for (let y = 1; y <= n; y++) expect(t.level(4, y, 1), `colonne ${y}`).toBe(4);
+      expect(range(0, 4).map((i) => t.level(4 + i, 0, 1))).toEqual([4, 2, 0, 0]);
+      expect(range(0, 4).map((i) => t.level(4, 0, 2 + i))).toEqual([2, 0, 0, 0]);
+      reloaded(t, shape);
+      t.set(3, n, 1, t.canal);
+      t.run(600);
+      expect(total(t, (x) => x > 3)).toBe(0);
+    });
+  }
 });

@@ -2,13 +2,19 @@
  * Canal plat : une source, ou un pied de chute, posée sur un bloc `canal` couvre à 16/16 toute la région de canal reliée à la même hauteur,
  * puis l'eau sort du bord : 7 cases dans l'axe de la source, 4 sur les côtés, 2 en diagonale aux coins. Les obstacles posés sur le canal ne
  * changent rien à ces sorties. La forme ne dépend que du terrain et des sources. Une case de canal garde `RESIDUE` quand plus rien ne l'alimente.
+ * Sur un canal relié de plus de `CANAL_MAX` cases, chaque source ou pied couvre les `CANAL_MAX` plus proches par le chemin de l'eau, puis l'eau
+ * finit en pente sur 7 cases, comme une nappe.
  */
 import { FLUID_LEVELS } from "../blocks";
 import { decode, HORIZONTAL, keyOf } from "../cellKey";
 import type { SheetCells } from "./sheet";
 
-/** Cases d'une région au plus. */
+/** Cases qu'une source couvre au plus. */
 export const CANAL_MAX = 16384;
+/** Étendue d'un canal relié lue au plus, en multiple de `CANAL_MAX` : au-delà, le résultat peut dépendre de la case demandée. */
+const SCAN_FACTOR = 8;
+/** Perte de niveau par case au bout de la partie couverte, comme une nappe. */
+const SLOPE = 2;
 /** Seizièmes gardés par une case de canal plat que l'eau a couverte. */
 export const RESIDUE = 2;
 /** Portée d'une sortie dans l'axe de la source (et donc portée maximale depuis la région). */
@@ -66,7 +72,7 @@ const levelAt = (t: number): number => (t < 1 ? Math.round(FLUID_LEVELS * (1 - t
  * Remplit `zone` avec la région de la case (x, y, z), qui doit être une case de canal, et ses sorties. Rend la main quand le budget est épuisé,
  * ou tant que `emits` ne sait pas répondre. Faux si `taken` signale qu'un autre calcul couvre déjà la région.
  */
-function* build(cells: CanalCells, zone: CanalZone, offers: Map<number, number>, x: number, z: number, emits: Emits, budget: Budget, taken: (key: number) => boolean): Generator<void, boolean> {
+function* build(cells: CanalCells, zone: CanalZone, offers: Map<number, number>, x: number, z: number, emits: Emits, budget: Budget, taken: (key: number) => boolean, max: number): Generator<void, boolean> {
   const { y, members } = zone;
   members.add(keyOf(x, y, z));
   const list: [number, number][] = [[x, z]];
@@ -74,7 +80,7 @@ function* build(cells: CanalCells, zone: CanalZone, offers: Map<number, number>,
     if (--budget.left < 0) yield;
     for (const [dx, dz] of HORIZONTAL) {
       const c = cells.canon(list[i]![0] + dx, list[i]![1] + dz);
-      if (!c || members.size >= CANAL_MAX) continue;
+      if (!c || members.size >= SCAN_FACTOR * max) continue;
       const key = keyOf(c.x, y, c.z);
       if (members.has(key) || !isFloor(cells, c.x, y, c.z)) continue;
       if (taken(key)) return false;
@@ -93,7 +99,13 @@ function* build(cells: CanalCells, zone: CanalZone, offers: Map<number, number>,
   }
   if (zone.emitters.length === 0) return true;
 
-  for (const key of (yield* spread(cells, zone, zone.emitters, members, budget)).keys()) {
+  // Trop grand pour une seule source : chacune couvre sa part, et la région est leur réunion.
+  const big = members.size > max;
+  const past = new Set<number>(); // premières cases au-delà de la limite
+  // Une seule propagation, partie de toutes les sources : chaque amas de sources voisines a sa part, et le travail reste borné par la région.
+  const from = big ? [...zone.emitters].sort((a, b) => a - b) : zone.emitters;
+  const groups = big ? clusters(cells, zone.y, from) : undefined;
+  for (const key of (yield* spread(cells, zone, from, members, budget, big ? max : Infinity, past, groups)).keys()) {
     zone.wet.add(key);
     zone.levels.set(key, FLUID_LEVELS);
   }
@@ -105,7 +117,8 @@ function* build(cells: CanalCells, zone: CanalZone, offers: Map<number, number>,
     const [wx, , wz] = decode(key);
     for (const [dx, dz] of HORIZONTAL) {
       const c = cells.canon(wx + dx, wz + dz);
-      if (c && members.has(keyOf(c.x, y, c.z))) outlets.add(keyOf(c.x, y, c.z));
+      // Sur un canal trop grand, une case libre non couverte n'est pas une sortie.
+      if (c && members.has(keyOf(c.x, y, c.z)) && (!big || cells.nature(c.x, y, c.z) === "sol")) outlets.add(keyOf(c.x, y, c.z));
     }
   }
 
@@ -156,6 +169,8 @@ function* build(cells: CanalCells, zone: CanalZone, offers: Map<number, number>,
       }
       const tip = known.get(key) ?? key;
       for (const passed of path) known.set(passed, tip);
+      // Le bout d'un canal que la source ne couvre pas n'a pas de sortie.
+      if (big && !outlets.has(tip)) continue;
       known.set(key, tip);
       if (served.has(tip * HORIZONTAL.length + i)) continue;
       served.add(tip * HORIZONTAL.length + i);
@@ -176,6 +191,7 @@ function* build(cells: CanalCells, zone: CanalZone, offers: Map<number, number>,
       }
     }
   }
+  yield* tail(cells, zone, past, budget);
   // Les sorties ne traversent pas un bloc, et ne s'étendent pas au-delà d'une case au-dessus du vide. Des plus hautes aux plus basses, chacune
   // reste sous la case qui l'alimente : le niveau visé est toujours atteignable, quel que soit l'ordre des changements.
   const fronts: number[][] = Array.from({ length: FLUID_LEVELS + 1 }, () => []);
@@ -201,10 +217,68 @@ function* build(cells: CanalCells, zone: CanalZone, offers: Map<number, number>,
   return true;
 }
 
-/** Pas d'eau, depuis `from`, de chaque case de `within` qu'aucun bloc ne sépare d'elles. */
-function* spread(cells: CanalCells, zone: CanalZone, from: readonly number[], within: ReadonlySet<number>, budget: Budget): Generator<void, Map<number, number>> {
+/** Au-delà de la limite, l'eau descend de 2/16 par case, sur le canal puis dehors, sans s'étendre au-dessus du vide. */
+function* tail(cells: CanalCells, zone: CanalZone, past: ReadonlySet<number>, budget: Budget): Generator<void, void> {
+  const { y, members } = zone;
+  let front = [...past].filter((key) => !zone.wet.has(key));
+  const seen = new Set([...zone.wet, ...front]);
+  for (const key of front) {
+    zone.wet.add(key);
+    zone.levels.set(key, FLUID_LEVELS - SLOPE);
+  }
+  for (let level = FLUID_LEVELS - 2 * SLOPE; level > 0; level -= SLOPE) {
+    const next: number[] = [];
+    for (const from of front) {
+      if (--budget.left < 0) yield;
+      const [x, , z] = decode(from);
+      if (cells.nature(x, y - 1, z) !== "sol") continue;
+      for (const [dx, dz] of HORIZONTAL) {
+        const c = cells.canon(x + dx, z + dz);
+        if (!c) continue;
+        const key = keyOf(c.x, y, c.z);
+        if (seen.has(key) || cells.nature(c.x, y, c.z) === "sol") continue;
+        seen.add(key);
+        next.push(key);
+        zone.levels.set(key, Math.max(level, zone.levels.get(key) ?? 0));
+        if (members.has(key)) zone.wet.add(key);
+      }
+    }
+    front = next;
+  }
+}
+
+/** Numéro d'amas de chaque source : les sources voisines n'en font qu'un. */
+function clusters(cells: CanalCells, y: number, sources: readonly number[]): number[] {
+  const at = new Map(sources.map((key, i) => [key, i]));
+  const out = new Array<number>(sources.length).fill(-1);
+  sources.forEach((_, first) => {
+    if (out[first] !== -1) return;
+    out[first] = first;
+    const list = [first];
+    for (let i = 0; i < list.length; i++) {
+      const [x, , z] = decode(sources[list[i]!]!);
+      for (const [dx, dz] of HORIZONTAL) {
+        const c = cells.canon(x + dx, z + dz);
+        const other = c && at.get(keyOf(c.x, y, c.z));
+        if (other === null || other === undefined || out[other] !== -1) continue;
+        out[other] = first;
+        list.push(other);
+      }
+    }
+  });
+  return out;
+}
+
+/**
+ * Pas d'eau, depuis `from`, de chaque case de `within` qu'aucun bloc ne sépare d'elles. Chaque groupe de départ (`groups`, un seul sans lui) en
+ * prend `most` au plus, les plus proches ; les suivantes vont dans `past`.
+ */
+function* spread(cells: CanalCells, zone: CanalZone, from: readonly number[], within: ReadonlySet<number>, budget: Budget, most = Infinity, past?: Set<number>, groups?: readonly number[]): Generator<void, Map<number, number>> {
   const out = new Map<number, number>(from.map((key) => [key, 0]));
   const queue = [...from];
+  const group = [...(groups ?? from.map(() => 0))];
+  const taken = new Map<number, number>();
+  for (const g of group) taken.set(g, (taken.get(g) ?? 0) + 1);
   for (let i = 0; i < queue.length; i++) {
     if (--budget.left < 0) yield;
     const [x, , z] = decode(queue[i]!);
@@ -213,6 +287,13 @@ function* spread(cells: CanalCells, zone: CanalZone, from: readonly number[], wi
       if (!c) continue;
       const key = keyOf(c.x, zone.y, c.z);
       if (out.has(key) || !within.has(key) || cells.nature(c.x, zone.y, c.z) === "sol") continue;
+      const count = taken.get(group[i]!)!;
+      if (count >= most) {
+        past?.add(key);
+        continue;
+      }
+      taken.set(group[i]!, count + 1);
+      group.push(group[i]!);
       out.set(key, out.get(queue[i]!)! + 1);
       queue.push(key);
     }
@@ -244,7 +325,7 @@ export class Canals {
   private beat = 0;
   private wake: (key: number) => void = () => {};
 
-  constructor(private readonly cells: CanalCells, private readonly emits: Emits) {}
+  constructor(private readonly cells: CanalCells, private readonly emits: Emits, private readonly max = CANAL_MAX) {}
 
   get pending(): number {
     return this.builds.length + this.stale.size + (this.renewal ? 1 : 0);
@@ -258,6 +339,12 @@ export class Canals {
     let best = 0;
     for (const zone of zones) best = Math.max(best, zone.levels.get(key) ?? 0);
     return best;
+  }
+
+  /** Sources et pieds des régions qui mouillent la case. */
+  emittersAt(x: number, y: number, z: number): number[] {
+    const key = keyOf(x, y, z);
+    return (this.zonesNear(x, y, z) ?? []).filter((zone) => (zone.levels.get(key) ?? 0) > 0).flatMap((zone) => zone.emitters);
   }
 
   /** Terrain, source ou pied changé en (x, y, z) : les régions qui le touchent sont à relire. */
@@ -307,7 +394,7 @@ export class Canals {
     const zone: CanalZone = { y, members: new Set(), emitters: [], wet: new Set(), levels: new Map() };
     const offers = new Map<number, number>();
     const taken = (key: number) => others.some((b) => b.zone.members.has(key));
-    return { zone, offers, stale: false, work: build(this.cells, zone, offers, x, z, this.emits, this.budget, taken) };
+    return { zone, offers, stale: false, work: build(this.cells, zone, offers, x, z, this.emits, this.budget, taken, this.max) };
   }
 
   /** Relit les régions périmées, puis les remplace d'un coup : réveille les cases dont le niveau change et ordonne le retrait depuis la source perdue. */
