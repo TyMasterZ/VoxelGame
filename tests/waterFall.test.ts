@@ -1,0 +1,353 @@
+import { describe, expect, test } from "vitest";
+import { AIR, createDefaultRegistry, FLUID_LEVELS } from "../src/world/blocks";
+import { CHUNK_SIZE } from "../src/world/chunk";
+import { FluidEngine } from "../src/world/fluidEngine";
+import { HANG_KEY, FOLLOW_KEY, meshChunk } from "../src/world/mesher";
+import { Torus } from "../src/world/torus";
+import { isFed } from "../src/world/water/terrain";
+import { BEAT_STEPS, type WaterLimits } from "../src/world/water/waterSim";
+import { World } from "../src/world/world";
+
+type Solid = (x: number, y: number, z: number) => boolean;
+/** Sol plat à y = -1. */
+const ground: Solid = (_x, y) => y === -1;
+/** Falaise : un plateau de `height` blocs pour x ≤ 0, puis le sol. */
+const cliff = (height: number): Solid => (x, y) => y === -1 || (x <= 0 && y >= 0 && y < height);
+/** Escalier descendant vers l'est : 10 marches d'un bloc de haut et d'une case de profondeur, la source en haut (y = 0). */
+const stairs: Solid = (x, y) => y === -1 - Math.min(10, Math.max(0, x));
+
+function make(solid: Solid = ground, options: { limits?: Partial<WaterLimits>; torus?: Torus; from?: ReturnType<typeof make> } = {}) {
+  const registry = createDefaultRegistry();
+  const stone = registry.require("base:stone");
+  const source = registry.fluidBlock("base:water", "source");
+  const world = new World(registry, (chunk) => {
+    for (let y = 0; y < CHUNK_SIZE; y++) for (let z = 0; z < CHUNK_SIZE; z++) for (let x = 0; x < CHUNK_SIZE; x++) {
+      if (solid(chunk.cx * CHUNK_SIZE + x, chunk.cy * CHUNK_SIZE + y, chunk.cz * CHUNK_SIZE + z)) chunk.set(x, y, z, stone);
+    }
+  });
+  if (options.torus) world.topology = options.torus;
+  if (options.from) {
+    for (const key of options.from.world.editedChunkKeys()) {
+      const [cx, cy, cz] = key.split(",").map(Number) as [number, number, number];
+      world.restoreChunkEdits(cx, cy, cz, options.from.world.chunkEdits(key));
+    }
+  }
+  const engine = new FluidEngine(world, options.limits);
+  const set = (x: number, y: number, z: number, id: number) => world.setBlock(x, y, z, id);
+  const level = (x: number, y: number, z: number) => {
+    const def = registry.get(world.getBlock(x, y, z));
+    return isFed(def) ? def.fluid!.level : 0;
+  };
+  /** Toute l'eau alimentée : « x,y,z » → niveau. */
+  const snapshot = () => {
+    const out = new Map<string, number>();
+    for (const { x, y, z, id } of world.allEdits()) {
+      const def = registry.get(id);
+      if (isFed(def)) out.set(`${x},${y},${z}`, def.fluid!.level);
+    }
+    return out;
+  };
+  const beat = (n = 1) => {
+    for (let i = 0; i < n * BEAT_STEPS; i++) engine.step();
+  };
+  /** Jusqu'au repos ; renvoie l'état après chaque battement. */
+  const run = (maxBeats = 300) => {
+    const history = [snapshot()];
+    for (let i = 0; i < maxBeats && engine.water.activeCount > 0; i++) {
+      beat();
+      history.push(snapshot());
+    }
+    expect(engine.water.activeCount).toBe(0);
+    return history;
+  };
+  return { registry, world, engine, stone, source, set, level, snapshot, beat, run };
+}
+
+/** Pendant un écoulement qui ne fait qu'avancer : aucune case ne baisse ni ne disparaît. */
+function onlyRises(history: Map<string, number>[]): void {
+  for (let i = 1; i < history.length; i++) {
+    for (const [cell, level] of history[i - 1]!) expect(history[i]!.get(cell) ?? 0, `battement ${i}, case ${cell}`).toBeGreaterThanOrEqual(level);
+  }
+}
+
+/** Hauteurs des cases de la colonne (x, z) qui contiennent de l'eau. */
+const column = (t: ReturnType<typeof make>, x: number, z: number, top: number) => Array.from({ length: top }, (_, y) => y).filter((y) => t.level(x, y, z) > 0);
+const range = (from: number, to: number) => Array.from({ length: Math.max(0, to - from) }, (_, i) => from + i);
+
+describe("chutes", () => {
+  test("20 blocs en 5 s : un bloc par battement, puis la nappe du pied", () => {
+    const t = make();
+    t.set(0, 20, 0, t.source);
+    for (let k = 1; k <= 20; k++) {
+      t.beat();
+      expect(column(t, 0, 0, 20), `battement ${k}`).toEqual(range(20 - k, 20));
+    }
+    expect(20 * BEAT_STEPS * 0.05).toBe(5);
+    expect(t.level(1, 0, 0)).toBe(0);
+    onlyRises(t.run());
+    for (const y of range(0, 20)) expect(t.level(0, y, 0)).toBe(FLUID_LEVELS);
+    expect(t.level(1, 0, 0)).toBe(14);
+    expect(t.level(0, 0, 7)).toBe(2);
+    expect(t.level(1, 5, 0)).toBe(0);
+  });
+
+  test("chute de 60 blocs : peu de cases calculées, rien au repos", () => {
+    const t = make();
+    t.set(0, 60, 0, t.source);
+    onlyRises(t.run());
+    expect(t.level(7, 0, 0)).toBe(2);
+    expect(t.engine.water.work.cells).toBeLessThan(2500);
+    const before = { ...t.engine.water.work };
+    t.beat(20);
+    expect(t.engine.water.work).toEqual(before);
+  });
+
+  test("coupée, elle s'efface de haut en bas et son pied alimente jusqu'à la dernière case", () => {
+    const t = make();
+    t.set(0, 10, 0, t.source);
+    t.run();
+    t.set(0, 10, 0, AIR);
+    for (let k = 1; k <= 10; k++) {
+      t.beat();
+      expect(column(t, 0, 0, 10), `battement ${k}`).toEqual(range(0, 10 - k));
+      // Tant que le pied est sous de l'eau, sa nappe est entière.
+      if (k <= 9) expect(t.level(1, 0, 0), `battement ${k}`).toBe(14);
+    }
+    expect(t.level(7, 0, 0)).toBe(2);
+    t.run();
+    expect(t.snapshot().size).toBe(0);
+  });
+
+  test("bord en pente : la case au-dessus du vide garde son niveau et fait sa chute", () => {
+    const t = make(cliff(5));
+    t.set(-2, 5, 0, t.source);
+    onlyRises(t.run());
+    expect([t.level(-1, 5, 0), t.level(0, 5, 0), t.level(1, 5, 0), t.level(2, 5, 0)]).toEqual([14, 12, 10, 0]);
+    expect(column(t, 1, 0, 5)).toEqual(range(0, 5));
+    expect(t.level(2, 0, 0)).toBe(14); // la nappe du pied
+    expect(t.level(8, 0, 0)).toBe(2);
+    t.set(-2, 5, 0, AIR);
+    t.run();
+    expect(t.snapshot().size).toBe(0);
+  });
+
+  test("escalier ouvert de 10 marches : la nappe repart à chaque marche", () => {
+    const t = make(stairs);
+    t.set(0, 0, 0, t.source);
+    onlyRises(t.run(400));
+    const wet = [...t.snapshot().keys()].map((k) => k.split(",").map(Number) as [number, number, number]);
+    const across = wet.filter(([x, y]) => x === 10 && y === -10).map(([, , z]) => z);
+    expect(Math.max(...across)).toBe(-Math.min(...across));
+    expect(t.level(10, -10, 0)).toBeGreaterThan(0);
+    t.set(0, 0, 0, AIR);
+    t.run(600);
+    expect(t.snapshot().size).toBe(0);
+  });
+
+  test("escalier entre murs : la largeur des murs", () => {
+    const t = make((x, y, z) => stairs(x, y, z) || (Math.abs(z) === 2 && y >= -11 && y <= 2) || (x === -1 && y === 0));
+    t.set(0, 0, 0, t.source);
+    onlyRises(t.run());
+    expect([...t.snapshot().keys()].every((k) => Math.abs(Number(k.split(",")[2])) <= 1)).toBe(true);
+    for (const z of [-1, 0, 1]) expect(t.level(10, -10, z)).toBeGreaterThan(0);
+    expect(t.level(17, -10, 0)).toBeGreaterThan(0);
+  });
+
+  test("arrivée dans un lac : absorbée, sans étalement", () => {
+    const t = make();
+    for (let z = -8; z <= 8; z++) for (let x = -8; x <= 8; x++) t.set(x, 0, z, t.source);
+    t.set(0, 6, 0, t.source);
+    t.run();
+    expect(column(t, 0, 0, 6)).toEqual(range(1, 6));
+    expect(t.level(1, 1, 0)).toBe(0);
+    expect(t.world.getBlock(0, 0, 0)).toBe(t.source);
+  });
+
+  test("deux chutes voisines : en couper une ne fait ni baisser ni clignoter l'autre", () => {
+    const t = make();
+    t.set(0, 8, 0, t.source);
+    t.set(1, 8, 0, t.source);
+    t.run();
+    t.set(0, 8, 0, AIR);
+    for (let k = 0; k < 40; k++) {
+      t.beat();
+      expect(column(t, 1, 0, 8)).toEqual(range(0, 8));
+      expect(t.level(2, 0, 0)).toBe(14);
+    }
+    t.run();
+    expect(column(t, 0, 0, 8).filter((y) => y > 0)).toEqual([]);
+    expect(t.level(0, 0, 0)).toBe(14); // la nappe de l'autre pied
+  });
+
+  test("un bloc posé dans la chute la coupe et forme un pied ; retiré, elle reprend", () => {
+    const t = make();
+    t.set(0, 10, 0, t.source);
+    t.run();
+    const whole = t.snapshot();
+    t.set(0, 5, 0, t.stone);
+    t.run();
+    expect(column(t, 0, 0, 10)).toEqual([0, 6, 7, 8, 9]); // au sol, la nappe des chutes voisines
+    expect(t.level(1, 6, 0)).toBe(14); // le pied, sur le bloc en (0, 5, 0)
+    expect(column(t, 1, 0, 6)).toEqual(range(0, 6)); // qui déborde à son tour
+    t.set(0, 5, 0, AIR);
+    t.run();
+    expect(t.snapshot()).toEqual(whole);
+  });
+
+  test("pied enfermé modifié de l'extérieur : même résultat qu'à froid", () => {
+    const pool = (t: ReturnType<typeof make>, size: number) => {
+      for (let z = -size; z <= size; z++) for (let x = -size; x <= size; x++) t.set(x, 4, z, t.source);
+    };
+    for (const size of [2, 3]) {
+      // Un bloc dans la chute, un appui cassé, un pied remplacé, une source retirée au-dessus de tout.
+      const edits: [number, "stone" | "air"][] = [[1, "stone"], [-1, "air"], [0, "stone"], [4, "air"]];
+      for (const [y, block] of edits) {
+        const solid: Solid = (_x, sy) => sy === -1 || sy === -2;
+        const [t, cold] = [make(solid), make(solid)];
+        const id = block === "stone" ? t.stone : AIR;
+        pool(t, size);
+        t.run();
+        t.set(0, y, 0, id);
+        t.run();
+        pool(cold, size);
+        cold.set(0, y, 0, id);
+        cold.run();
+        expect(t.snapshot(), `${size}, y = ${y}`).toEqual(cold.snapshot());
+      }
+    }
+  });
+
+  test("source retirée juste au-dessus d'un pied enfermé : même résultat qu'à froid", () => {
+    const [t, cold] = [make(), make()];
+    for (const w of [t, cold]) for (let z = -3; z <= 3; z++) for (let x = -3; x <= 3; x++) w.set(x, 1, z, w.source);
+    t.run();
+    t.set(0, 1, 0, AIR);
+    t.run();
+    cold.set(0, 1, 0, AIR);
+    cold.run();
+    expect(t.snapshot()).toEqual(cold.snapshot());
+  });
+
+  test("un bloc posé loin de l'eau ne réveille que ses voisines", () => {
+    const t = make();
+    t.set(0, 0, 0, t.stone);
+    expect(t.engine.water.activeCount).toBeLessThanOrEqual(12);
+  });
+
+  test("bords de chunk et tore : la chute les traverse, la nappe aussi", () => {
+    for (const [x, z, torus] of [[15, 16, undefined], [0, 0, new Torus(2)], [31, 31, new Torus(2)]] as const) {
+      const t = make(ground, { torus });
+      t.set(x, 20, z, t.source);
+      t.run();
+      for (const y of range(0, 20)) expect(t.level(x, y, z), `${x},${y},${z}`).toBe(FLUID_LEVELS);
+      for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) expect(t.level(x + dx * 3, 0, z + dz * 3)).toBe(10);
+    }
+  });
+
+  test("terrain modifié en plein battement : même résultat qu'à froid", () => {
+    for (const phase of [1, 2, 3, 4]) {
+      const t = make();
+      t.set(0, 10, 0, t.source);
+      t.beat(4);
+      for (let i = 0; i < phase; i++) t.engine.step();
+      t.set(0, 4, 0, t.stone);
+      for (let i = phase; i < BEAT_STEPS; i++) t.engine.step(); // fin du battement
+      t.run();
+      const cold = make();
+      cold.set(0, 4, 0, cold.stone);
+      cold.set(0, 10, 0, cold.source);
+      cold.run();
+      expect(t.snapshot()).toEqual(cold.snapshot());
+    }
+  });
+
+  test("rechargement en pleine chute : elle se termine ; au repos : aucune écriture", () => {
+    const whole = make(cliff(8));
+    whole.set(-2, 8, 0, whole.source);
+    whole.run();
+    for (const beats of [3, 6, 12, 14]) {
+      const t = make(cliff(8));
+      t.set(-2, 8, 0, t.source);
+      t.beat(beats);
+      const saved = make(cliff(8), { from: t });
+      for (let i = 0; i < 600; i++) saved.engine.step();
+      expect(saved.snapshot(), `${beats}`).toEqual(whole.snapshot());
+    }
+    const saved = make(cliff(8), { from: whole });
+    for (let i = 0; i < 200; i++) saved.engine.step();
+    expect(saved.engine.drainChanges()).toEqual([]);
+    expect(saved.engine.water.activeCount).toBe(0);
+    saved.set(-2, 8, 0, AIR);
+    saved.run();
+    expect(saved.snapshot().size).toBe(0);
+  });
+
+  test("rechargement d'une chute dont la source vient de disparaître : tout se vide", () => {
+    const t = make(cliff(8));
+    t.set(-2, 8, 0, t.source);
+    t.run();
+    const saved = make(cliff(8), { from: t });
+    saved.set(-2, 8, 0, AIR);
+    for (let i = 0; i < 1500; i++) saved.engine.step();
+    expect(saved.snapshot().size).toBe(0);
+  });
+
+  test("des blocs d'eau posés ne s'entretiennent pas, même empilés", () => {
+    const t = make();
+    const water = t.registry.fluidBlock("base:water", FLUID_LEVELS);
+    for (const y of range(0, 4)) t.set(0, y, 0, water);
+    t.run();
+    expect(t.snapshot().size).toBe(0);
+  });
+
+  test("hors de portée verticale rien n'avance ; la chute reprend à l'approche", () => {
+    const t = make();
+    t.set(0, 200, 0, t.source);
+    for (let i = 0; i < 2000; i++) t.engine.step(2048, [[0, 200, 0]]);
+    const reached = Math.min(...column(t, 0, 0, 200));
+    expect(reached).toBeGreaterThan(0);
+    for (let i = 0; i < 2000; i++) t.engine.step(2048, [[0, 60, 0]]);
+    expect(t.level(0, 0, 0)).toBe(FLUID_LEVELS);
+    expect(t.level(1, 0, 0)).toBe(14);
+  });
+
+  test("falaise de 60 cases : toutes les cases du bord tombent, à coût borné", () => {
+    const t = make(cliff(6));
+    for (let z = 0; z < 60; z++) t.set(0, 6, z, t.source);
+    onlyRises(t.run(400));
+    for (let z = 0; z < 60; z++) expect(column(t, 1, z, 6), `${z}`).toEqual(range(0, 6));
+    expect(t.level(8, 0, 30)).toBe(2);
+    expect(t.engine.water.work.cells).toBeLessThan(40_000);
+    const before = { ...t.engine.water.work };
+    t.beat(20);
+    expect(t.engine.water.work).toEqual(before);
+    for (let z = 0; z < 60; z++) t.set(0, 6, z, AIR);
+    t.run(600);
+    expect(t.snapshot().size).toBe(0);
+  });
+});
+
+describe("maillage d'une chute", () => {
+  const faces = (t: ReturnType<typeof make>) => meshChunk(t.world, t.world.getChunk(0, 0, 0)).fluid!;
+
+  test("de la pente à la nappe, la paroi est continue et le bas des chutes peut descendre", () => {
+    const t = make((x, y) => y === -1 || (x <= 2 && y >= 0 && y < 5));
+    t.set(1, 5, 4, t.source);
+    t.run();
+    const f = faces(t);
+    // Face est de la colonne de chute (x = 3 → plan x = 4), case z = 4 : une bande par bloc, sans trou de 0 à 5.
+    const spans: [number, number][] = [];
+    for (let q = 0; q < f.tops.length; q += 4) {
+      const xs = [0, 1, 2, 3].map((j) => f.positions[(q + j) * 3]!);
+      const ys = [0, 1, 2, 3].map((j) => f.positions[(q + j) * 3 + 1]!);
+      const zs = [0, 1, 2, 3].map((j) => f.positions[(q + j) * 3 + 2]!);
+      if (xs.every((x) => x === 4) && Math.min(...zs) === 4 && Math.max(...zs) === 5) spans.push([Math.min(...ys), Math.max(...ys)]);
+    }
+    // La nappe du pied s'étale au-delà : la bande du bas n'a plus de paroi, celles du dessus se suivent.
+    spans.sort((a, b) => a[0] - b[0]);
+    for (let i = 1; i < spans.length; i++) expect(spans[i]![0]).toBeCloseTo(spans[i - 1]![1]);
+    expect(spans[spans.length - 1]![1]).toBeGreaterThanOrEqual(5);
+    expect(spans[0]![0]).toBeLessThanOrEqual(1);
+    expect([...f.tops].some((k) => k >= HANG_KEY && k < FOLLOW_KEY)).toBe(true);
+  });
+});

@@ -1,4 +1,4 @@
-import { AIR, type BlockDef } from "../blocks";
+import { AIR, FLUID_LEVELS, type BlockDef } from "../blocks";
 
 /** Fluide calculé en nappe ; la lave et les fluides des mods gardent l'ancien moteur. */
 export const WATER = "base:water";
@@ -17,3 +17,6 @@ export function natureOf(id: number, def: BlockDef): Nature {
 
 /** Eau alimentée : celle que la nappe écrit, et retire quand plus aucune source ne l'atteint. */
 export const isFed = (def: BlockDef): boolean => def.fluid?.fluid === WATER && !def.fluid.source;
+
+/** Eau alimentée qui remplit sa case. */
+export const isFullDef = (def: BlockDef): boolean => isFed(def) && def.fluid!.level === FLUID_LEVELS;

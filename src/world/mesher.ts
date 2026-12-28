@@ -413,6 +413,7 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
           // Une case qui se vide ne compte pour personne : ses voisines se dessinent déjà sans elle, et sa surface (avec ses parois à
           // l'air libre) descend seule jusqu'au sol. Elle peut donc disparaître sans que rien ne saute.
           const drained = fl.level === 0;
+          const hangs = fdef.sheet === true && !fl.source && fl.level === FLUID_LEVELS && aboveSame;
           // Une cellule sous du même fluide est une colonne pleine (rideau) : plus de cellule suspendue, un trou et une cascade se dessinent pareil.
           for (const face of FACES) {
             const [dx, dy, dz] = face.dir;
@@ -462,7 +463,10 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
                 fTops.push(cy ? -1 : corner);
               } else {
                 fPositions.push3(x + cx, y + (cy ? (aboveSame ? 1 : cornerHeight(x + cx, y, z + cz, fl.fluid)) : 0), z + cz);
-                if (cy) {
+                // Chute en nappe : son bas descend du plafond de la case quand elle apparaît.
+                if (!cy && hangs) {
+                  fTops.push(HANG_KEY + corner);
+                } else if (cy) {
                   // Sommet de paroi au plafond d'une cellule sous du fluide : il suit le coin de surface voisin au lieu de sauter.
                   fTops.push(aboveSame ? FOLLOW_KEY + corner : corner);
                 } else if (y >= 1 && belowSame && cornerHeight(x + cx, y - 1, z + cz, fl.fluid) >= 1 - 1e-3) {

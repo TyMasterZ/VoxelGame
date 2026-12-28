@@ -218,16 +218,23 @@ describe("nappe sur sol naturel", () => {
     expect(t.level(R, 0)).toBe(14);
   });
 
-  test("au bord du vide l'eau s'arrête ; une source suspendue ne s'étale pas", () => {
+  test("au bord du vide l'eau tombe et ne s'étale plus ; une source suspendue ne fait que tomber", () => {
     const t = make();
-    for (let z = -R; z <= R; z++) t.set(3, z, AIR, -1);
+    // Une tranchée d'un bloc de large, profonde d'un bloc.
+    for (let z = -R; z <= R; z++) {
+      t.set(3, z, AIR, -1);
+      t.set(3, z, t.stone, -2);
+    }
     t.set(0, 0, t.source);
-    t.set(0, 10, t.source, 5);
+    t.set(0, 12, t.source, 5);
     t.settle();
-    expect(t.level(3, 0)).toBe(10); // la case au-dessus du vide est mouillée
+    expect(t.level(3, 0)).toBe(10); // la case au-dessus du vide garde sa pente
     expect(t.level(4, 0)).toBe(0);
-    expect(t.level(3, 0, -1)).toBe(0); // les chutes viendront ensuite
-    expect(t.level(1, 10, 5)).toBe(0);
+    expect(t.level(3, 0, -1)).toBe(FLUID_LEVELS); // la chute, qui repart au fond de la tranchée
+    expect(t.level(3, 7, -1)).toBeGreaterThan(0);
+    expect(t.level(1, 12, 5)).toBe(0); // rien ne s'étale en l'air
+    for (let y = 0; y < 5; y++) expect(t.level(0, 12, y), `${y}`).toBe(FLUID_LEVELS);
+    expect(t.level(1, 12)).toBe(14); // son pied, au sol
   });
 
   test("un bloc d'eau posé sans source se retire", () => {
@@ -329,9 +336,11 @@ describe("nappe sur sol naturel", () => {
     const t = make();
     t.set(0, 0, t.source);
     t.settle();
+    t.set(0, 0, t.stone, -2); // l'eau tombera dans un trou fermé
     t.set(0, 0, AIR, -1);
     t.settle();
     expect(t.snapshot().size).toBe(0);
+    expect(t.level(0, 0, -1)).toBe(FLUID_LEVELS);
     t.set(0, 0, t.stone, -1);
     t.settle();
     expect(t.snapshot()).toEqual(diamond([0, 0]));

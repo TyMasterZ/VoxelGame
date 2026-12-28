@@ -515,7 +515,13 @@ export class ChunkRenderer {
           const old = previous?.get(k * 2 + hot) ?? (k >= DRAIN_KEY ? previous?.get((k - DRAIN_KEY) * 2 + hot) : undefined);
           // L'eau en nappe qui arrive dans un chunk déjà affiché monte aussi, même s'il n'avait aucun fluide.
           if (!previous && !(sheet && existed)) top = { prev: y, cur: y, birth: 0, pace, sheet }; // premier maillage du chunk : pas d'animation
-          else if (!old) top = { prev: drained ? y : Math.floor((hung ? k - HANG_KEY : k) / (17 * 17)) + (hung ? 1 : 0), cur: y, birth: now, pace, sheet }; // coin nouveau : monte depuis le fond de sa couche (dessous d'une cellule suspendue : part du plafond)
+          else if (!old) {
+            const floor = Math.floor((hung ? k - HANG_KEY : k) / (17 * 17));
+            // Coin nouveau : monte depuis le fond de sa couche. Le dessous d'une cellule suspendue part du plafond ; en nappe, une surface déjà
+            // au plafond (haut d'une chute qu'on coupe) y reste, comme le bas d'une case déjà mouillée qui reçoit une chute.
+            const still = drained || (sheet && (hung ? previous?.has((k - HANG_KEY) * 2 + hot) === true : y === floor + 1));
+            top = { prev: still ? y : floor + (hung ? 1 : 0), cur: y, birth: now, pace, sheet };
+          }
           else if (old.cur === y) top = old; // inchangé : l'animation en cours continue
           else top = { prev: morphed(old, now), cur: y, birth: now, pace, sheet }; // repart de la hauteur réellement affichée
           tops.set(k * 2 + hot, top);
