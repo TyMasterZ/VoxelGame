@@ -79,14 +79,14 @@ Déclare des fluides qui coulent et s'étalent (volume conservé). Chaque fluide
 ```
 
 - `color` (obligatoire) : couleur #rrggbb ; `alpha` (]0 ; 1], défaut 0,6) : opacité ;
-- `viscosity` (entier 1 à 20, défaut 1) : la cellule s'écoule tous les N pas de simulation (20 pas par seconde) ; l'eau vaut 1, la lave 8 ;
-- `hot` (défaut false) : un fluide brûlant renvoie le joueur au point d'apparition et réagit avec les fluides non brûlants (la lave devient de l'obsidienne au contact de l'eau).
+- `viscosity` (entier 1 à 20, défaut 1) : épaisseur du fluide ; l'eau vaut 1, la lave 8. Au-delà de 1, le fluide avance plus lentement, garde une pente plus forte, va moins loin (portée de 10 divisée par la racine cubique de la viscosité : 5 cases pour la lave) et ne forme pas de cours d'eau ;
+- `hot` (défaut false) : un fluide brûlant renvoie le joueur au point d'apparition et réagit avec les fluides non brûlants. Une case brûlante touchée par une face cesse de couler et se solidifie en 1 à 3 secondes : obsidienne pour une source ou une case pleine, pierre sinon ; l'eau perd un niveau par case solidifiée.
 
 La simulation tourne chez l'hôte (et en solo), autour des joueurs seulement. `/fluide <eau|lave|nom> [quantité]` donne des blocs pleins à l'hôte ou au joueur solo. Un fluide ne contient jamais deux fluides dans la même cellule.
 
 Chaque cellule garde un volume fractionnaire (en mémoire chez l'hôte) ; le bloc affiché et envoyé aux joueurs en est l'arrondi à 16 niveaux (`<fluide>_1` à `<fluide>_16`). Le débit entre deux cellules est proportionnel à leur différence de charge (altitude + volume). La règle est la même en milieu clos et ouvert ; seule compte l'origine de l'eau :
 
-- **alimentée** (reliée à une source du monde) : elle descend et s'étale avec une pente d'environ 2 niveaux par case, à 10 cases au plus de la source ou du pied de la dernière chute. Ce qui déborderait plus loin s'infiltre dans le sol. Elle ne remonte jamais : elle ne peut pas inonder la carte. Son étalement est calculé en 8 passes par pas (divisées par la viscosité : la lave en garde une) : chaque passe reste stable, en milieu ouvert comme en canal, et le débit est multiplié d'autant (un canal de 4 cases remplit une fosse de 27 blocs en 14 s environ) ;
+- **alimentée** (reliée à une source du monde) : elle descend et s'étale avec une pente d'environ 2 niveaux par case, à 10 cases au plus de la source ou du pied de la dernière chute. Ce qui déborderait plus loin s'infiltre dans le sol. Elle ne remonte jamais : elle ne peut pas inonder la carte. Son étalement est calculé en 8 passes par pas (moins pour un fluide visqueux) : chaque passe reste stable, en milieu ouvert comme en canal, et le débit est multiplié d'autant (un canal de 4 cases remplit une fosse de 27 blocs en 14 s environ) ;
 - **finie** (versée par un joueur) : elle s'aplanit, s'arrête quand la couche atteint un neuvième de bloc (un bloc d'eau couvre environ 9 cases) et reste en place (3 passes d'étalement par pas). Si sa nappe ne touche aucune source, elle remonte par vases communicants jusqu'à égaliser les surfaces ; le volume est déplacé, jamais créé.
 
 De l'eau alimentée dont la source est coupée devient finie. Seules les traces de moins d'un demi-niveau s'évaporent. Niveau de la mer (y = 24) : l'eau d'une case juste au-dessus d'un lac ou de la mer est absorbée ; un bassin creusé par un joueur à cette hauteur garde la sienne.

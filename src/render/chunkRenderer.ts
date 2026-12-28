@@ -25,11 +25,13 @@ interface FluidTop {
   prev: number;
   cur: number;
   birth: number;
+  /** Allure du fluide : 1 pour l'eau, moins pour un fluide visqueux. */
+  pace: number;
 }
 
 const MORPH_SECONDS = 0.12;
 const morphed = (t: FluidTop, now: number): number => {
-  const u = Math.min(1, Math.max(0, (now - t.birth) / MORPH_SECONDS));
+  const u = Math.min(1, Math.max(0, ((now - t.birth) * t.pace) / MORPH_SECONDS));
   return t.prev + (t.cur - t.prev) * u * u * (3 - 2 * u);
 };
 
@@ -81,10 +83,12 @@ const NEIGHBORS: readonly (readonly [number, number, number])[] = [[0, 0, 0], [1
 /**
  * Rides, filets et écume, calculés dans le shader à partir du courant de chaque sommet. Les rides glissent dans le sens du courant : deux copies
  * décalées d'une demi-période se relaient, pour que le motif ne s'étire jamais là où le courant tourne. Une eau sans courant reste calme.
+ * `vTrait` : allure du fluide (valeur absolue), négative s'il est brûlant : croûte sombre, veines claires et reflets orangés.
  */
 const CURRENT_GLSL = `
 varying vec3 vFlow;
 varying vec3 vWater;
+varying float vTrait;
 uniform float uTime;
 float waterHash(vec2 p) {
   return fract(sin(dot(mod(p, 64.0), vec2(12.9898, 78.233))) * 43758.5453);
@@ -100,22 +104,29 @@ float waterStreak(vec2 p, vec2 dir) {
   return (waterNoise((p - dir * 0.22) * 5.0) + waterNoise(p * 5.0) + waterNoise((p + dir * 0.22) * 5.0)) / 3.0;
 }
 vec4 withCurrent(vec4 color) {
+  float pace = abs(vTrait);
+  vec3 tint = vec3(0.9, 0.96, 1.0);
+  if (vTrait < 0.0) {
+    float n = waterNoise((vWater.xz + vec2(vWater.y, -vWater.y)) * 1.7 + uTime * 0.04);
+    color.rgb *= mix(0.45, 1.35, 1.0 - smoothstep(0.03, 0.16, abs(n - 0.5)));
+    tint = vec3(1.0, 0.7, 0.25);
+  }
   float light = 0.0;
   if (vFlow.z < -0.5) {
-    light = 0.4 * smoothstep(0.5, 0.9, waterNoise(vec2((vWater.x + vWater.z) * 6.0, vWater.y * 1.2 + uTime * 5.0)));
+    light = 0.4 * smoothstep(0.5, 0.9, waterNoise(vec2((vWater.x + vWater.z) * 6.0, vWater.y * 1.2 + uTime * 5.0 * pace)));
   } else {
     float speed = length(vFlow.xy);
     if (speed > 0.02) {
       vec2 dir = vFlow.xy / speed;
-      float a = fract(uTime * 0.6);
-      float b = fract(uTime * 0.6 + 0.5);
+      float a = fract(uTime * 0.6 * pace);
+      float b = fract(uTime * 0.6 * pace + 0.5);
       float ripple = mix(waterStreak(vWater.xz - vFlow.xy * a * 2.0, dir), waterStreak(vWater.xz - vFlow.xy * b * 2.0 + 7.3, dir), abs(1.0 - 2.0 * a));
       light = 0.36 * speed * smoothstep(0.5, 0.75, ripple);
     }
     float foam = vFlow.z * vFlow.z;
     if (foam > 0.01) light = max(light, 0.75 * foam * smoothstep(0.3, 0.7, waterNoise(vWater.xz * 7.0 + vec2(sin(uTime * 1.1), uTime * 0.9))));
   }
-  return vec4(mix(color.rgb, vec3(0.9, 0.96, 1.0), light), mix(color.a, 1.0, light * 0.6));
+  return vec4(mix(color.rgb, tint, light), mix(color.a, 1.0, light * 0.6));
 }
 `;
 
@@ -158,25 +169,29 @@ export class ChunkRenderer {
     this.fluidMaterial.onBeforeCompile = (shader) => {
       shader.uniforms.uTime = this.fluidUniforms.uTime;
       shader.vertexShader = shader.vertexShader
-        .replace("#include <common>", "#include <common>\nattribute float aPrev;\nattribute float aBirth;\nattribute float aTop;\nattribute vec3 aFlow;\nvarying vec3 vFlow;\nvarying vec3 vWater;\nuniform float uTime;")
+        .replace("#include <common>", "#include <common>\nattribute float aPrev;\nattribute float aBirth;\nattribute float aTop;\nattribute vec3 aFlow;\nattribute float aTrait;\nvarying vec3 vFlow;\nvarying vec3 vWater;\nvarying float vTrait;\nuniform float uTime;")
         .replace(
           "#include <begin_vertex>",
           `#include <begin_vertex>
           vFlow = aFlow;
+          vTrait = aTrait;
+          float pace = abs(aTrait);
           vWater = (modelMatrix * vec4(transformed, 1.0)).xyz;
           if (aTop > 0.5) {
-            float k = clamp((uTime - aBirth) / ${MORPH_SECONDS.toFixed(2)}, 0.0, 1.0);
+            float k = clamp((uTime - aBirth) * pace / ${MORPH_SECONDS.toFixed(2)}, 0.0, 1.0);
             transformed.y = mix(aPrev, transformed.y, k * k * (3.0 - 2.0 * k));
             vec4 wp = modelMatrix * vec4(transformed, 1.0);
             if (aTop < 1.5) {
               // L'ondulation s'éteint aux hauteurs entières (plafond / fond de case) : là, la surface rejoint des sommets fixes et ne doit pas s'en écarter.
               float fr = fract(transformed.y + 0.0005);
               float calm = smoothstep(0.0, 0.08, min(fr, 1.0 - fr));
-              transformed.y += calm * 0.02 * (sin(wp.x * 1.7 + uTime * 1.3) + sin(wp.z * 2.1 - uTime * 1.7 + wp.x * 0.6));
+              transformed.y += calm * 0.02 * (sin(wp.x * 1.7 + uTime * 1.3 * pace) + sin(wp.z * 2.1 - uTime * 1.7 * pace + wp.x * 0.6));
             }
           }`,
         );
-      shader.fragmentShader = shader.fragmentShader.replace("#include <common>", `#include <common>\n${CURRENT_GLSL}`).replace("#include <color_fragment>", "#include <color_fragment>\ndiffuseColor = withCurrent(diffuseColor);");
+      shader.fragmentShader = shader.fragmentShader.replace("#include <common>", `#include <common>\n${CURRENT_GLSL}`).replace("#include <color_fragment>", "#include <color_fragment>\ndiffuseColor = withCurrent(diffuseColor);")
+        // La lave luit : sa couleur s'ajoute à la lumière reçue.
+        .replace("#include <emissivemap_fragment>", "#include <emissivemap_fragment>\nif (vTrait < 0.0) totalEmissiveRadiance += 0.6 * diffuseColor.rgb;");
     };
   }
 
@@ -471,6 +486,9 @@ export class ChunkRenderer {
       for (let i = 0; i < n; i++) {
         const k = data.fluid.tops[i]!;
         const y = data.fluid.positions[i * 3 + 1]!;
+        const trait = data.fluid.traits[i]!;
+        const pace = Math.abs(trait);
+        const hot = trait < 0 ? 1 : 0; // l'eau et la lave d'un même coin ont chacune leur animation
         if (k < 0) {
           aPrev[i] = y;
           continue;
@@ -482,21 +500,21 @@ export class ChunkRenderer {
         }
         const hung = k >= HANG_KEY;
         aTop[i] = hung ? 2 : 1;
-        let top = tops.get(k);
+        let top = tops.get(k * 2 + hot);
         if (!top) {
-          const old = previous?.get(k);
-          if (!previous) top = { prev: y, cur: y, birth: 0 }; // premier maillage du chunk : pas d'animation
-          else if (!old) top = { prev: Math.floor((hung ? k - HANG_KEY : k) / (17 * 17)) + (hung ? 1 : 0), cur: y, birth: now }; // coin nouveau : monte depuis le fond de sa couche (dessous d'une cellule suspendue : part du plafond)
+          const old = previous?.get(k * 2 + hot);
+          if (!previous) top = { prev: y, cur: y, birth: 0, pace }; // premier maillage du chunk : pas d'animation
+          else if (!old) top = { prev: Math.floor((hung ? k - HANG_KEY : k) / (17 * 17)) + (hung ? 1 : 0), cur: y, birth: now, pace }; // coin nouveau : monte depuis le fond de sa couche (dessous d'une cellule suspendue : part du plafond)
           else if (old.cur === y) top = old; // inchangé : l'animation en cours continue
-          else top = { prev: morphed(old, now), cur: y, birth: now }; // repart de la hauteur réellement affichée
-          tops.set(k, top);
+          else top = { prev: morphed(old, now), cur: y, birth: now, pace }; // repart de la hauteur réellement affichée
+          tops.set(k * 2 + hot, top);
         }
         aPrev[i] = top.prev;
         aBirth[i] = top.birth;
       }
       // Les suiveurs partagent le départ et l'horaire du coin qu'ils suivent (s'il est animé dans ce maillage) ; sinon ils restent fixes.
       for (const i of followers) {
-        const lead = tops.get(data.fluid.tops[i]! - FOLLOW_KEY);
+        const lead = tops.get((data.fluid.tops[i]! - FOLLOW_KEY) * 2 + (data.fluid.traits[i]! < 0 ? 1 : 0));
         if (!lead) continue;
         aTop[i] = 1;
         aPrev[i] = lead.prev;
@@ -510,6 +528,7 @@ export class ChunkRenderer {
       fg.setAttribute("aBirth", new THREE.BufferAttribute(aBirth, 1));
       fg.setAttribute("aTop", new THREE.BufferAttribute(aTop, 1));
       fg.setAttribute("aFlow", new THREE.BufferAttribute(data.fluid.flows, 3));
+      fg.setAttribute("aTrait", new THREE.BufferAttribute(data.fluid.traits, 1));
       fg.setIndex(new THREE.BufferAttribute(data.fluid.indices, 1));
       fg.computeBoundingSphere();
       fluid = new THREE.Mesh(fg, this.fluidMaterial);

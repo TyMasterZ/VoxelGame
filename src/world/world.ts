@@ -47,6 +47,8 @@ export class World {
   onChange?: (x: number, y: number, z: number, previous: number, next: number) => void;
   /** Persistance visuelle : cellules d'air d'un rideau d'eau gardées dessinées en filet (niveau 1), sans effet sur le monde ni la simulation. */
   private ghosts = new Map<number, { x: number; y: number; z: number; id: number; until: number }>();
+  /** Heure de la dernière montée d'une cellule d'eau : une baisse qui la suit aussitôt est une ondulation, qu'on ne dessine pas. */
+  private rises = new Map<number, number>();
   /** Horloge des fantômes (ms) ; remplaçable dans les tests. */
   ghostClock: () => number = () => Date.now();
   private changeListeners: ((x: number, y: number, z: number, previous: number, next: number) => void)[] = [];
@@ -193,7 +195,9 @@ export class World {
     this.editedSinceSave.add(key);
     this.revision++;
 
-    this.markDirtyAround(x, y, z);
+    // La surface d'un fluide se dessine d'après des cases situées jusqu'à deux cases de là.
+    const wet = this.registry.get(previous).fluid || this.registry.get(id).fluid || (this.contains(y + 1) && this.registry.get(this.getBlock(x, y + 1, z)).fluid);
+    this.markDirtyAround(x, y, z, wet ? 2 : 1);
     this.onChange?.(x, y, z, previous, id);
     for (const fn of this.changeListeners) fn(x, y, z, previous, id);
     return true;
@@ -207,17 +211,23 @@ export class World {
     const f = this.registry.get(previous).fluid;
     if (!f || f.source) return;
     const nf = next === AIR ? undefined : this.registry.get(next).fluid;
-    if (next !== AIR && !(nf && nf.fluid === f.fluid && !nf.source && nf.level < f.level)) return; // seulement une baisse
+    const same = nf?.fluid === f.fluid && !nf.source;
+    const key = ghostKey(x, y, z);
+    const now = this.ghostClock();
+    if (same && nf.level > f.level) {
+      if (this.rises.size > 4096) this.rises.clear();
+      this.rises.set(key, now);
+    }
+    if (next !== AIR && !(same && nf.level < f.level)) return; // seulement une baisse
+    const ripple = now - (this.rises.get(key) ?? -Infinity) < GHOST_MS && this.registry.fluidDef(f.fluid)?.viscosity === 1;
     const above = this.registry.get(this.shownBlock(x, y + 1, z)).fluid;
     const belowId = this.shownBlock(x, y - 1, z);
     const below = this.registry.get(belowId).fluid;
     // Écoulement : sous de l'eau, au-dessus d'un filet qui continue de couler, ou au bord d'un vide.
     const fed = above?.fluid === f.fluid;
     const feeds = below?.fluid === f.fluid && !below.source && below.level < FLUID_LEVELS;
-    if (!fed && !feeds && belowId !== AIR) return;
+    if (!ripple && !fed && !feeds && belowId !== AIR) return;
     if (this.ghosts.size > 4096) this.pruneGhosts();
-    const key = ghostKey(x, y, z);
-    const now = this.ghostClock();
     const old = this.ghosts.get(key);
     const oldLevel = old && old.until > now ? (this.registry.get(old.id).fluid?.level ?? 0) : 0;
     this.ghosts.set(key, { x, y, z, id: this.registry.fluidBlock(f.fluid, Math.max(f.level, oldLevel)), until: now + GHOST_MS });
@@ -228,7 +238,7 @@ export class World {
     for (const [k, g] of this.ghosts) {
       if (g.until > now) continue;
       this.ghosts.delete(k);
-      this.markDirtyAround(g.x, g.y, g.z);
+      this.markDirtyAround(g.x, g.y, g.z, 2);
     }
   }
 
@@ -264,8 +274,8 @@ export class World {
     return this.ghosts.size;
   }
 
-  /** Marque à remailler le chunk de la cellule (coordonnées canoniques) et les chunks voisins si elle est au bord. */
-  markDirtyAround(x: number, y: number, z: number): void {
+  /** Marque à remailler le chunk de la cellule (coordonnées canoniques) et les chunks voisins si elle est à moins de `reach` cases du bord. */
+  markDirtyAround(x: number, y: number, z: number, reach = 1): void {
     const cx = floorDiv(x, CHUNK_SIZE);
     const cy = floorDiv(y, CHUNK_SIZE);
     const cz = floorDiv(z, CHUNK_SIZE);
@@ -273,6 +283,17 @@ export class World {
     const ly = mod(y, CHUNK_SIZE);
     const lz = mod(z, CHUNK_SIZE);
     this.dirty.add(chunkKey(cx, cy, cz));
+    if (reach > 1) {
+      // Fluide : tous les voisins touchés, coins compris.
+      for (const dy of [-1, 0, 1]) {
+        const ny = floorDiv(y + dy, CHUNK_SIZE);
+        if (dy !== 0 && ny === cy) continue;
+        for (const dx of [-reach, 0, reach]) for (const dz of [-reach, 0, reach]) {
+          if ((dx === 0 || floorDiv(x + dx, CHUNK_SIZE) !== cx) && (dz === 0 || floorDiv(z + dz, CHUNK_SIZE) !== cz)) this.markLateral(x + dx, ny, z + dz);
+        }
+      }
+      return;
+    }
     if (lx === 0) this.markLateral(x - 1, cy, z);
     if (lx === CHUNK_SIZE - 1) this.markLateral(x + 1, cy, z);
     if (ly === 0) this.dirty.add(chunkKey(cx, cy - 1, cz));

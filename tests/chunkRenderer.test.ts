@@ -131,3 +131,14 @@ describe("rendu des chunks", () => {
     expect(shown.length).toBe(11); // 13 cases du disque, dont 2 paires qui sont le même chunk du tore
   });
 });
+
+describe("surface des fluides", () => {
+  test("chaque sommet porte l'allure de son fluide", () => {
+    const t = setup();
+    t.world.setBlock(2, 1, 2, createDefaultRegistry().require("base:water_8"));
+    t.world.setBlock(9, 1, 9, createDefaultRegistry().require("base:lava_8"));
+    t.settle(8, 8);
+    const traits = t.scene.children.flatMap((o) => (o instanceof THREE.Mesh && o.geometry.getAttribute("aTrait") ? Array.from(o.geometry.getAttribute("aTrait").array) : []));
+    expect(new Set(traits)).toEqual(new Set([1, -0.25]));
+  });
+});

@@ -38,7 +38,7 @@ export interface FluidSpec {
   color: number;
   /** Opacité 0..1. */
   alpha: number;
-  /** Écoulement tous les N pas de simulation (1 = comme l'eau, 4 = comme la lave). */
+  /** Épaisseur du fluide, de 1 à 20 (1 = comme l'eau, 8 = comme la lave). */
   viscosity: number;
   /** Brûlant : réagit avec les fluides non brûlants et renvoie le joueur au point d'apparition. */
   hot: boolean;

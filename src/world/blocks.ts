@@ -30,6 +30,8 @@ export interface BlockDef {
   fluid?: { fluid: string; level: number; /** Source naturelle (générée par le monde) : cellule pleine inépuisable. */ source?: boolean };
 }
 
+/** Viscosité maximale d'un fluide (l'eau vaut 1). */
+export const MAX_VISCOSITY = 20;
 /** Nombre de niveaux d'un fluide dans une cellule (16 = cellule pleine) : plus fin, des pentes plus douces. */
 export const FLUID_LEVELS = 16;
 
@@ -40,7 +42,7 @@ export interface FluidDef {
   /** Couleur de rendu (0xRRGGBB) et opacité (0..1). */
   color: number;
   alpha: number;
-  /** Une cellule s'écoule tous les `viscosity` pas de simulation (1 = fluide, plus grand = visqueux). */
+  /** Épaisseur du fluide (1 = l'eau, plus grand = plus lent et plus épais) : voir `viscosity.ts`. */
   viscosity: number;
   /** Brûlant : réagit au contact d'un fluide non brûlant (lave) et renvoie le joueur au point d'apparition. */
   hot: boolean;
@@ -135,7 +137,7 @@ export class BlockRegistry {
   /** Enregistre un fluide et ses blocs niveau ; renvoie les ids (indice = niveau − 1). */
   registerFluid(def: FluidDef): number[] {
     if (this.fluidDefs.has(def.name)) throw new Error(`Fluide déjà enregistré : ${def.name}`);
-    if (!Number.isInteger(def.viscosity) || def.viscosity < 1) throw new Error(`Viscosité invalide pour ${def.name}`);
+    if (!Number.isInteger(def.viscosity) || def.viscosity < 1 || def.viscosity > MAX_VISCOSITY) throw new Error(`Viscosité invalide pour ${def.name}`);
     const ids: number[] = [];
     this.ops.push({ fluid: def });
     this.inFluid = true;

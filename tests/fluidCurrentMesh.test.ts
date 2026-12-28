@@ -18,6 +18,7 @@ function drawn(place: (set: (x: number, y: number, z: number, block: string) => 
     z: f.positions[i * 3 + 2]!,
     flow: [f.flows[i * 3]!, f.flows[i * 3 + 1]!] as const,
     foam: f.flows[i * 3 + 2]!,
+    trait: f.traits[i]!,
   }));
 }
 
@@ -53,11 +54,19 @@ describe("courant dessiné", () => {
     expect(v.some((p) => p.side && p.y >= 3 && p.foam === FALLING)).toBe(true);
   });
 
-  it("la lave n'a ni rides ni écume", () => {
+  it("la lave a un courant, sans écume", () => {
     const v = drawn((set) => {
       for (let x = 2; x <= 6; x++) set(x, 1, 4, `base:lava_${16 - x}`);
       set(2, 2, 4, "base:lava_8");
     });
-    for (const p of v) expect([...p.flow, p.foam]).toEqual([0, 0, 0]);
+    expect(v.some((p) => p.top && p.flow[0] > 0)).toBe(true);
+    for (const p of v) expect(p.foam === 0 || p.foam === FALLING).toBe(true);
+    for (const p of v.filter((p) => p.top)) expect(p.foam).toBe(0);
+  });
+
+  it("l'allure suit la viscosité, et son signe dit si le fluide brûle", () => {
+    const traits = (block: string) => new Set(drawn((set) => set(2, 1, 4, block)).map((p) => p.trait));
+    expect(traits("base:water_8")).toEqual(new Set([1]));
+    expect(traits("base:lava_8")).toEqual(new Set([-0.25]));
   });
 });

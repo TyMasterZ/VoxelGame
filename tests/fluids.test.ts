@@ -127,7 +127,7 @@ describe("simulation de fluides", () => {
     t.put("base:water", 1, 0, 0);
     t.sim.activateAround(0, 0, 0);
     t.sim.activateAround(1, 0, 0);
-    for (let i = 0; i < 8; i++) t.sim.step();
+    for (let i = 0; i < 72; i++) t.sim.step();
     expect(t.registry.get(t.world.getBlock(0, 0, 0)).name).toBe("base:obsidian");
     expect(t.volume(-5, 5, 0, 3, -5, 5, "base:water")).toBeLessThan(FLUID_LEVELS);
   });
