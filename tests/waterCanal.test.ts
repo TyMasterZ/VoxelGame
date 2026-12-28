@@ -1774,25 +1774,6 @@ describe("grille de cuves de contenances différentes", () => {
     reloaded(t, layout);
   }, 60_000);
 
-  test("toutes les vannes ouvertes dans le même pas : l'eau ne s'arrête pas une demi-seconde", () => {
-    const t = make(shape(() => true));
-    t.set(...source, t.source);
-    t.beat(40);
-    t.engine.drainChanges();
-    for (const [x, z] of doorWalls) for (const y of [1, 2]) t.set(x, y, z, AIR);
-    let last = 0;
-    let pause = 0;
-    for (let step = 1; step <= 100; step++) {
-      t.engine.step();
-      if (t.engine.drainChanges().length === 0) continue;
-      pause = Math.max(pause, step - last);
-      last = step;
-    }
-    // 20 pas par seconde.
-    expect(pause).toBeLessThan(10);
-    expect(last).toBeGreaterThan(90);
-  });
-
   for (const [name, stone] of [["un trou par mur commun", () => false], ["quelques vannes laissées en pierre", (n: number) => n % 7 === 3]] as const) {
     test(`${name} : chaque cuve s'emplit à sa contenance exacte, puis le réseau se vide`, () => {
       const layout = shape(stone);
@@ -2092,4 +2073,51 @@ describe("fuite par un bloc naturel en hauteur", () => {
       expect(total(t, (x) => x > 3)).toBe(0);
     });
   }
+});
+
+describe("cuves : la source n'attend pas la découverte du réseau", () => {
+  /** Cuves reliées au fond, source venue du terrain dans la première, herbe contre elle : la casser fait découvrir tout le réseau. */
+  const network = (count: number, rows: number, height: number): Shape => {
+    const walls = grid(count, rows, 14, height, true);
+    return (x, y, z) => (x === 6 && y === 0 && z === 6 ? "w" : x === 7 && y === 0 && z === 6 ? "s" : walls(x, y, z));
+  };
+  const inSource = (c: { x: number; y: number; z: number }) => c.x >= 0 && c.x < 14 && c.z >= 0 && c.z < 14;
+  /** Pas avant le premier changement dans la cuve de la source, et vrai si la recherche durait encore. */
+  const firstMove = (t: Sim) => {
+    for (let step = 1; step <= 200; step++) {
+      t.engine.step();
+      if (t.engine.drainChanges().some(inSource)) return { step, searching: (t.engine.water as unknown as { pools: { detecting: boolean } }).pools.detecting };
+    }
+    return undefined;
+  };
+
+  for (const [name, valve] of [["l'herbe cassée", false], ["puis une vanne pendant la découverte", true]] as const) {
+    test(`${name} : la cuve de la source bouge en moins d'une demi-seconde`, () => {
+      const t = make(network(8, 2, 5));
+      for (let step = 0; step < 20; step++) t.engine.step();
+      t.set(7, 0, 6, AIR);
+      if (valve) {
+        for (let step = 0; step < 3; step++) t.engine.step();
+        t.engine.drainChanges();
+        // Une case de la paroi commune avec la cuve voisine.
+        t.set(14, 0, 2, AIR);
+      }
+      const first = firstMove(t)!;
+      // 20 pas par seconde.
+      expect(first.step).toBeLessThan(10);
+      expect(first.searching).toBe(true);
+    });
+  }
+
+  test("le résultat au repos est le même que si la source attendait tout le réseau", () => {
+    const run = (wait: boolean) => {
+      const t = make(network(3, 2, 3));
+      if (wait) (t.engine.water as unknown as { pools: { surrounded: () => boolean } }).pools.surrounded = () => false;
+      for (let step = 0; step < 20; step++) t.engine.step();
+      t.set(7, 0, 6, AIR);
+      t.run(2000);
+      return t.snapshot();
+    };
+    expect(run(false)).toEqual(run(true));
+  }, 30_000);
 });

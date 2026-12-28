@@ -356,7 +356,7 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
   };
   /**
    * Vrai si, à ce coin, une surface penchée passe de la couche y à celle du dessus : d'un côté une eau peu profonde posée sur de l'eau, de
-   * l'autre une eau de la couche y à l'air libre. Une chute, dont la case du haut est pleine, n'en est pas une.
+   * l'autre une eau de la couche y sans eau au-dessus (à l'air ou sous un bloc). Une chute, dont la case du haut est pleine, n'en est pas une.
    */
   const crossing = (x: number, y: number, z: number, fluid: string): boolean => {
     let over = false;
@@ -366,7 +366,7 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
       const cz = z - (k >> 1);
       if (fluidAt(cx, y, cz)?.fluid !== fluid) continue;
       const above = fluidAt(cx, y + 1, cz);
-      if (above?.fluid !== fluid) open ||= vacant(cx, y + 1, cz);
+      if (above?.fluid !== fluid) open = true;
       else over ||= !above.source && above.level < FLUID_LEVELS && fluidAt(cx, y + 2, cz)?.fluid !== fluid;
     }
     return over && open;
@@ -516,7 +516,12 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
             const g = srgbToLinear((fdef.color >> 8) & 255) * shade;
             const b = srgbToLinear(fdef.color & 255) * shade;
             for (const [cx, cy, cz] of face.corners) {
-              const corner = (y * 17 + z + cz) * 17 + x + cx;
+              // Au passage d'une couche à l'autre, les deux surfaces sont le même coin : un seul et même mouvement, sinon une marche le temps qu'il dure.
+              // À la limite de deux chunks, qui n'animent pas ensemble, ce coin ne glisse pas.
+              const height = cornerHeight(x + cx, y, z + cz, fl.fluid);
+              const joined = height === 0 && crossing(x + cx, y - 1, z + cz, fl.fluid);
+              const corner = ((joined ? y - 1 : y) * 17 + z + cz) * 17 + x + cx;
+              const fixed = (joined && y === 0) || (y === CHUNK_SIZE - 1 && height === 1 && crossing(x + cx, y, z + cz, fl.fluid));
               if (exposed) {
                 // Bande de paroi : du niveau de la surface voisine (coin partagé) jusqu'au plafond de la case.
                 const low = cornerHeight(x + cx, y, z + cz, fl.fluid);
@@ -528,7 +533,8 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
                 // Chute en nappe : son bas descend du plafond de la case quand elle apparaît.
                 if (!cy && hangs) {
                   fTops.push(HANG_KEY + corner);
-                } else if (cy) {
+                } else if (cy && fixed) fTops.push(-1);
+                else if (cy) {
                   // Sommet de paroi au plafond d'une cellule sous du fluide : il suit le coin de surface voisin au lieu de sauter.
                   fTops.push(aboveSame ? FOLLOW_KEY + corner : corner);
                 } else if (y >= 1 && belowSame && cornerHeight(x + cx, y - 1, z + cz, fl.fluid) >= 1 - 1e-3) {

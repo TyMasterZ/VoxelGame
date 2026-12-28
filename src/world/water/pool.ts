@@ -287,6 +287,10 @@ export class Pools {
   private work?: Generator<number, Result>;
   private far = new Set<Cuve>();
   private farBeats = 0;
+  /** Le battement en cours a commencé avant la fin d'une recherche : il ne touche pas aux écoulements, pas tous connus. */
+  private early = false;
+  /** Un bloc a changé depuis le chargement : l'eau n'est plus forcément celle d'un monde au repos qu'on relit. */
+  private edited = false;
   private out = new Map<number, Outflow>();
   /** Période du monde (tore), 0 sinon. */
   period = 0;
@@ -435,6 +439,7 @@ export class Pools {
   changed(x: number, y: number, z: number): void {
     this.waiting = undefined;
     this.sky.clear();
+    this.edited = true;
     const near = (box: Box) =>
       y >= box[2] - 2 && y <= box[3] + 2 &&
       Math.abs(nearest(x - (box[0] + box[1]) / 2, this.period)) <= (box[1] - box[0]) / 2 + 2 &&
@@ -454,11 +459,15 @@ export class Pools {
       this.farBeats = 0;
       while (this.work) this.advance(Infinity);
       this.cuves = this.cuves.filter((cuve) => !dropped.includes(cuve));
+      // Elles se cherchent avant le reste d'un réseau en cours de découverte.
+      const later = [...this.queue];
+      this.queue.clear();
       for (const cuve of dropped) {
         this.drop(cuve);
         for (const col of cuve.columns) this.queue.add(col.keys[0]!);
         this.host.freed(cuve.cells);
       }
+      for (const key of later) this.queue.add(key);
       this.unlinked = true;
     }
     // Un bloc posé ou retiré peut clore une cuve, ou en ouvrir une vers une autre : les sources reliées, même lointaines, se retrouvent de cuve en cuve.
@@ -499,13 +508,25 @@ export class Pools {
     this.flush();
   }
 
-  /** Un battement : chaque cuve suit son bilan. Loin des joueurs, les battements s'enchaînent. */
+  /**
+   * Un battement : chaque cuve suit son bilan. Loin des joueurs, les battements s'enchaînent. Pendant une recherche, les cuves à source dont
+   * toutes les voisines sont connues montent déjà : la découverte d'un grand réseau ne les retient pas. Pas avant qu'un bloc ait changé : au
+   * chargement, un bilan incomplet dérangerait une eau au repos.
+   */
   beat(viewers: readonly Viewer[] | undefined): void {
-    if (this.writes.size > 0 || this.work || !this.moving || this.detecting) return;
-    this.far = new Set(viewers ? this.cuves.filter((cuve) => !this.isNear(cuve, viewers)) : []);
-    this.farBeats = FAR_BEATS;
+    if (this.writes.size > 0 || this.work) return;
+    let only: Set<Cuve> | undefined;
+    if (this.detecting) {
+      if (!this.edited) return;
+      this.adopt();
+      only = new Set(this.cuves.filter((cuve) => cuve.sources.size > 0 && this.surrounded(cuve)));
+      if (only.size === 0) return;
+    } else if (!this.moving) return;
+    this.early = only !== undefined;
+    this.far = new Set(viewers && !only ? this.cuves.filter((cuve) => !this.isNear(cuve, viewers)) : []);
+    this.farBeats = only ? 0 : FAR_BEATS;
     this.tick++;
-    this.work = this.balance(true);
+    this.work = this.balance(true, only);
     this.advance(SLICE);
     this.flush();
   }
@@ -519,10 +540,23 @@ export class Pools {
       }
       const { moved, out } = next.value;
       this.work = undefined;
-      this.moving = moved.length > 0;
-      this.publish(out);
+      if (!this.early) {
+        this.moving = moved.length > 0;
+        this.publish(out);
+      }
       if (--this.farBeats > 0 && budget > 0 && moved.some((cuve) => this.far.has(cuve))) this.work = this.balance(true, this.far);
     }
+  }
+
+  /** Vrai si ce que chaque ouverture de la cuve touche est connu : une autre cuve, ou le dehors. */
+  private surrounded(cuve: Cuve): boolean {
+    return cuve.openings.every((opening) =>
+      opening.cells.every(({ beyond }) => {
+        if (this.byCell.has(beyond) || this.behind.has(beyond) || this.missed.has(beyond)) return true;
+        const [x, y, z] = decode(beyond);
+        return this.host.nature(x, y, z) !== "sol" && !this.canalUnder(x, y, z);
+      }),
+    );
   }
 
   private miss(box: Box, keys: number[]): void {
@@ -1357,7 +1391,7 @@ export class Pools {
     }
     const states = [...byCuve.values()];
     const moved = new Set<Cuve>();
-    if (apply) {
+    if (apply && !this.early) {
       for (const s of states) {
         if ((!only || only.has(s.cuve)) && this.trim(s)) moved.add(s.cuve);
       }
@@ -1372,7 +1406,7 @@ export class Pools {
       if (!active(s)) continue;
       const net = s.inflow + s.linked - s.out;
       if (net > 0 && this.rise(s, net)) moved.add(s.cuve);
-      else if (net < 0 && this.drain(s, -net)) moved.add(s.cuve);
+      else if (net < 0 && !this.early && this.drain(s, -net)) moved.add(s.cuve);
       if (net !== 0) yield s.cuve.cells.size;
     }
     // Une cuve sans apport ni vidange se répartit avec ses voisines et revient à plat.
