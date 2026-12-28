@@ -415,6 +415,26 @@ describe("maillage d'une chute", () => {
     for (const h of heights) expect(h).toBeLessThanOrEqual(2 / FLUID_LEVELS + 1e-6);
   });
 
+  test("couloir qui débouche sur le vide : l'eau garde sa hauteur jusqu'au bord, puis penche au-dessus de la chute", () => {
+    // Couloir d'une ou deux cases de large, source à 1, 3 ou 5 cases du bord (x = 8).
+    for (const width of [1, 2]) for (const far of [1, 3, 5]) {
+      const t = make((x, y, z) => y === 0 || (y > 0 && y <= 6 && x < 8 && (y < 6 || z < 8 || z >= 8 + width)));
+      t.set(8 - far, 6, 8, t.source);
+      t.run();
+      const f = meshChunk(t.world, t.world.getChunk(0, 0, 0)).fluid!;
+      const at = (x: number, z: number) => {
+        const ys = range(0, f.positions.length / 3).filter((i) => f.normals[i * 3 + 1] === 1 && f.positions[i * 3] === x && f.positions[i * 3 + 2] === z && f.positions[i * 3 + 1]! >= 6);
+        return Math.max(...ys.map((i) => f.positions[i * 3 + 1]!)) - 6;
+      };
+      for (const z of [8, 9]) {
+        const name = `largeur ${width}, source à ${far}, z = ${z}`;
+        expect(at(8, z), name).toBeGreaterThan(0.25); // au bord
+        expect(at(8, z), name).toBeLessThanOrEqual(at(7, z)); // sans remonter
+        expect(at(9, z), name).toBe(0); // au-dessus de la chute
+      }
+    }
+  });
+
   test("bord d'une cascade : au pied de chaque chute, la surface monte jusqu'à l'eau du dessus, sans trou", () => {
     const t = make((x, y) => y <= 9 - Math.min(6, Math.max(0, x - 1)) && y >= 0);
     t.set(1, 10, 8, t.source);

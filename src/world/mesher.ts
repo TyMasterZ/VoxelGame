@@ -333,8 +333,27 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
     }
     return ends && edge;
   };
+  /**
+   * Vrai si, à ce coin, une nappe passe le bord d'un vide entre deux parois : une case posée et une case suspendue s'y touchent, sans sol à
+   * découvert à côté. L'eau garde sa hauteur jusque-là : c'est la case au-dessus de la chute qui penche.
+   */
+  const crossesLip = (x: number, y: number, z: number, fluid: string): boolean => {
+    if (registry.fluidDef(fluid)?.sheet !== true) return false;
+    let ends = false;
+    let hangs = false;
+    for (let k = 0; k < 4; k++) {
+      const cx = x - (k & 1);
+      const cz = z - (k >> 1);
+      if (fluidAt(cx, y, cz)?.fluid === fluid) {
+        if (posed(cx, y, cz)) ends = true;
+        else hangs = true;
+      } else if (vacant(cx, y, cz) && posed(cx, y, cz)) return false;
+    }
+    return ends && hangs;
+  };
   const cornerHeightOf = (x: number, y: number, z: number, fluid: string): number => {
-    if (spills(x, y, z, fluid) || brink(x, y, z, fluid)) return 0;
+    const lip = crossesLip(x, y, z, fluid);
+    if (!lip && (spills(x, y, z, fluid) || brink(x, y, z, fluid))) return 0;
     let sum = 0;
     let squares = 0;
     let n = 0;
@@ -358,7 +377,7 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
     const mean = n > 0 ? sum / n : 0;
     const height = sum > 0 ? squares / sum : 0;
     const sheet = registry.fluidDef(fluid)?.sheet === true;
-    if (air && !full && sheet) return Math.min(height, EDGE_HEIGHT);
+    if (air && !full && !lip && sheet) return Math.min(height, EDGE_HEIGHT);
     // Une couche d'eau posée au-dessus commence au plafond de cette case : la surface la rejoint, sans vide entre les deux. En nappe, toujours au
     // pied d'une chute : même au bord d'une marche, où l'eau est basse.
     if ((mean >= JOIN_HEIGHT || (sheet && full)) && mean < 1) for (let k = 0; k < 4; k++) if (fluidAt(x - (k & 1), y + 1, z - (k >> 1))?.fluid === fluid) return 1;
