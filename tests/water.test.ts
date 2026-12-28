@@ -1,12 +1,13 @@
 import { describe, expect, test } from "vitest";
 import { AIR, createDefaultRegistry, FLUID_LEVELS } from "../src/world/blocks";
 import { Bounded } from "../src/world/bounded";
+import { keyOf } from "../src/world/cellKey";
 import { CHUNK_SIZE } from "../src/world/chunk";
 import { FluidEngine } from "../src/world/fluidEngine";
 import { DRAIN_KEY, meshChunk, type MeshData } from "../src/world/mesher";
 import type { Topology } from "../src/world/topology";
 import { Torus } from "../src/world/torus";
-import { sheetLevel } from "../src/world/water/sheet";
+import { sheet, SHADOW_EXTRA, type SheetCells } from "../src/world/water/sheet";
 import { createTerrain } from "../src/world/terrain";
 import { BEAT_STEPS, WaterSim, type WaterLimits } from "../src/world/water/waterSim";
 import { DRAIN_MAX, DRAIN_MS, World } from "../src/world/world";
@@ -72,11 +73,6 @@ function diamond(...sources: [number, number][]): Map<string, number> {
 }
 
 describe("nappe sur sol naturel", () => {
-  test("le niveau affiché est le meilleur des 8 directions", () => {
-    expect(sheetLevel(0)).toBe(0);
-    expect(sheetLevel(((6 << 28) | (12 << 4) | 4) >>> 0)).toBe(12);
-  });
-
   test("une source donne un losange de 7 cases (112 cases), une case de plus tous les 5 pas", () => {
     const t = make();
     t.set(0, 0, t.source);
@@ -92,14 +88,16 @@ describe("nappe sur sol naturel", () => {
     expect(t.engine.water.activeCount).toBe(0);
   });
 
-  test("obstacle : l'eau passe à côté sans revenir vers la source, zone sèche derrière", () => {
+  test("obstacle : un mur se contourne, avec moins d'eau derrière", () => {
     const t = make();
     for (let z = -1; z <= 1; z++) t.set(2, z, t.stone);
     t.set(0, 0, t.source);
     t.settle();
-    for (let x = 3; x <= 7; x++) for (let z = -1; z <= 1; z++) expect(t.level(x, z), `${x},${z}`).toBe(0);
-    expect(t.level(3, -2)).toBe(6); // contourné par le nord, à distance de Manhattan 5
     expect(t.level(1, 0)).toBe(14);
+    expect(t.level(1, -2)).toBe(10); // en vue : le losange
+    expect(t.level(3, -2)).toBe(2); // à l'ombre : distance de Manhattan 5, comptée 7
+    expect(t.level(3, 0)).toBe(0); // sans voisine plus haute
+    expect(t.level(4, 0)).toBe(0);
   });
 
   test("plusieurs sources : la plus forte gagne ; en couper une ne retire que ses cases", () => {
@@ -145,8 +143,8 @@ describe("nappe sur sol naturel", () => {
     t.beat();
     t.set(1, 0, t.stone);
     t.settle();
-    expect(t.level(2, 0)).toBe(0); // tout droit derrière le bloc
-    expect(t.level(2, 1)).toBe(10);
+    expect(t.level(2, 0)).toBe(4); // droit derrière : après ses voisines à l'ombre, sans ligne sèche
+    expect(t.level(2, 1)).toBe(6); // à l'ombre : 3 pas de chemin, comptés 3 + 2
     t.set(1, 0, AIR);
     t.settle();
     expect(t.snapshot()).toEqual(diamond([0, 0]));
@@ -208,14 +206,14 @@ describe("nappe sur sol naturel", () => {
   test("mer et lac : rien au repos, et un changement au bord ne fait pas recalculer toute l'étendue", () => {
     const t = make();
     for (let z = -R; z <= R; z++) for (let x = -R; x <= R; x++) t.set(x, z, t.source);
+    for (let i = 0; i < 200; i++) t.engine.step();
+    expect(t.engine.water.activeCount).toBe(0);
+    const before = t.engine.water.work.cells;
     for (let i = 0; i < 100; i++) t.engine.step();
+    expect(t.engine.water.work.cells).toBe(before); // au repos : aucun calcul
     t.set(R, 0, AIR);
-    let most = 0;
-    for (let i = 0; i < 100; i++) {
-      t.engine.step();
-      most = Math.max(most, t.engine.water.activeCount);
-    }
-    expect(most).toBeLessThan(30);
+    for (let i = 0; i < 100; i++) t.engine.step();
+    expect(t.engine.water.work.cells - before).toBeLessThan(600); // le rivage proche, pas les 1 089 cases
     expect(t.engine.water.activeCount).toBe(0);
     expect(t.level(R, 0)).toBe(14);
   });
@@ -269,7 +267,86 @@ describe("nappe sur sol naturel", () => {
     t.set(0, 0, t.source);
     for (let i = 0; i < 60; i++) t.engine.step();
     expect(t.level(1, 0)).toBe(14);
-    for (const c of t.engine.drainChanges()) expect(c.x >= 0 && c.z >= 0).toBe(true);
+    // Le mur ne renvoie rien : le quart de losange, et rien de l'autre côté.
+    const quarter = new Map([...diamond([0, 0])].filter(([cell]) => !cell.includes("-")));
+    expect(t.snapshot()).toEqual(quarter);
+  });
+
+  test("terrain modifié en plein battement : rien de périmé n'est écrit", () => {
+    for (const phase of [1, 2, 3, 4]) {
+      const t = make();
+      t.set(0, 0, t.source);
+      t.beat();
+      t.beat();
+      for (let i = 0; i < phase; i++) t.engine.step();
+      t.set(3, 0, t.stone); // case qui allait se mouiller
+      for (let i = 0; i < 100; i++) t.engine.step();
+      expect(t.world.getBlock(3, 0, 0)).toBe(t.stone);
+      const walled = make();
+      walled.set(3, 0, walled.stone);
+      walled.set(0, 0, walled.source);
+      walled.settle();
+      expect(t.snapshot()).toEqual(walled.snapshot());
+      for (let i = 0; i < phase; i++) t.engine.step();
+      t.set(0, 0, AIR);
+      for (let i = 0; i < 100; i++) t.engine.step();
+      expect(t.snapshot().size).toBe(0);
+    }
+  });
+
+  test("un bloc posé et cassé sans arrêt près de la source ne fige pas la nappe", () => {
+    const t = make();
+    t.set(0, 0, t.source);
+    let put = false;
+    const agitate = (steps: number) => {
+      for (let i = 0; i < steps; i++) {
+        if (i % 3 === 0) t.set(5, 0, (put = !put) ? t.stone : AIR);
+        t.engine.step();
+      }
+    };
+    agitate(80);
+    expect(t.level(-7, 0)).toBe(2);
+    expect(t.level(0, 7)).toBe(2);
+    t.set(0, 0, AIR);
+    agitate(80);
+    expect(t.snapshot().size).toBe(0);
+  });
+
+  test("des blocs changés près d'un rivage ne font pas relire les sources", () => {
+    const t = make();
+    for (let x = -R; x <= R; x++) t.set(x, 0, t.source);
+    t.settle();
+    const before = t.engine.water.work.tiles;
+    for (let i = 0; i < 200; i++) t.set((i % 20) - 10, 4, i % 40 < 20 ? t.stone : AIR);
+    expect(t.engine.water.work.tiles - before).toBeLessThanOrEqual(12);
+    // Les sources qui changent ensuite sont bien vues.
+    for (let x = -R; x <= R; x++) t.set(x, 0, AIR);
+    t.settle();
+    expect(t.snapshot().size).toBe(0);
+  });
+
+  test("source qui perd ou retrouve son appui", () => {
+    const t = make();
+    t.set(0, 0, t.source);
+    t.settle();
+    t.set(0, 0, AIR, -1);
+    t.settle();
+    expect(t.snapshot().size).toBe(0);
+    t.set(0, 0, t.stone, -1);
+    t.settle();
+    expect(t.snapshot()).toEqual(diamond([0, 0]));
+  });
+
+  test("joueur parti en plein écoulement, puis revenu : la nappe se termine", () => {
+    const t = make();
+    t.set(0, 0, t.source);
+    for (let i = 0; i < 17; i++) t.engine.step(2048, [[0, 1, 0]]);
+    const left = t.snapshot().size;
+    expect(left).toBeGreaterThan(0);
+    for (let i = 0; i < 60; i++) t.engine.step(2048, [[500, 1, 0]]);
+    expect(t.snapshot().size).toBeLessThan(diamond([0, 0]).size);
+    for (let i = 0; i < 60; i++) t.engine.step(2048, [[0, 1, 0]]);
+    expect(t.snapshot()).toEqual(diamond([0, 0]));
   });
 
   test("loin des joueurs rien n'avance ; la nappe reprend à leur approche", () => {
@@ -282,7 +359,410 @@ describe("nappe sur sol naturel", () => {
   });
 });
 
-describe("réveil d'une eau enregistrée", () => {
+/**
+ * Formes de référence, source au centre : rangées z = -1 à 7, colonnes x = -7 à 7 (les rangées z < -1 sont celles du losange). « S » la
+ * source, « # » un bloc, « . » une case sèche, sinon le niveau en hexadécimal.
+ */
+const SHAPES: { name: string; walls: [number, number][]; rows: string[] }[] = [
+  {
+    name: "bloc (2,2)",
+    walls: [[2, 2]],
+    rows: [
+      ".2468aceca8642.",
+      "2468aceSeca8642",
+      ".2468aceca8642.",
+      "..2468aca#242..",
+      "...2468a82.....",
+      "....246864.....",
+      ".....24642.....",
+      "......242......",
+      ".......2.......",
+    ],
+  },
+  {
+    name: "bloc (1,1)",
+    walls: [[1, 1]],
+    rows: [
+      ".2468aceca8642.",
+      "2468aceSeca8642",
+      ".2468ace#68642.",
+      "..2468ac642....",
+      "...2468a82.....",
+      "....24686......",
+      ".....2464......",
+      "......242......",
+      ".......2.......",
+    ],
+  },
+  {
+    name: "bloc (3,3)",
+    walls: [[3, 3]],
+    rows: [
+      ".2468aceca8642.",
+      "2468aceSeca8642",
+      ".2468aceca8642.",
+      "..2468aca8642..",
+      "...2468a86#....",
+      "....246864.....",
+      ".....24642.....",
+      "......242......",
+      ".......2.......",
+    ],
+  },
+  {
+    name: "bloc (3,1)",
+    walls: [[3, 1]],
+    rows: [
+      ".2468aceca8642.",
+      "2468aceSeca8642",
+      ".2468aceca#2...",
+      "..2468aca86....",
+      "...2468a8642...",
+      "....2468642....",
+      ".....24642.....",
+      "......242......",
+      ".......2.......",
+    ],
+  },
+  {
+    name: "bloc dans l'axe (0,2)",
+    walls: [[0, 2]],
+    rows: [
+      ".2468aceca8642.",
+      "2468aceSeca8642",
+      ".2468aceca8642.",
+      "..2468a#a8642..",
+      "...246868642...",
+      "....2424242....",
+      ".....2.2.2.....",
+      "...............",
+      "...............",
+    ],
+  },
+  {
+    name: "photo 1",
+    walls: [[-1, 2], [0, 2], [-2, 3], [1, 4]],
+    rows: [
+      ".2468aceca8642.",
+      "2468aceSeca8642",
+      ".2468aceca8642.",
+      "..2468##a8642..",
+      "...24#468642...",
+      "......24#42....",
+      ".......2.......",
+      "...............",
+      "...............",
+    ],
+  },
+  {
+    name: "mur de 3 à 4 cases",
+    walls: [[-1, 4], [0, 4], [1, 4]],
+    rows: [
+      ".2468aceca8642.",
+      "2468aceSeca8642",
+      ".2468aceca8642.",
+      "..2468aca8642..",
+      "...2468a8642...",
+      "....24###42....",
+      "...............",
+      "...............",
+      "...............",
+    ],
+  },
+  {
+    name: "diagonale courte, sans îlot",
+    walls: [[1, 3], [2, 2], [3, 1]],
+    rows: [
+      ".2468aceca8642.",
+      "2468aceSeca8642",
+      ".2468aceca#2...",
+      "..2468aca#.....",
+      "...2468a#......",
+      "....24682......",
+      ".....246.......",
+      "......24.......",
+      ".......2.......",
+    ],
+  },
+  {
+    name: "diagonale longue",
+    walls: [[0, 4], [1, 3], [2, 2], [3, 1], [4, 0]],
+    rows: [
+      ".2468aceca8642.",
+      "2468aceSeca#2..",
+      ".2468aceca#....",
+      "..2468aca#.....",
+      "...2468a#......",
+      "....246#.......",
+      ".....242.......",
+      "......2........",
+      "...............",
+    ],
+  },
+  {
+    name: "2 blocs (2,1) et (2,2)",
+    walls: [[2, 1], [2, 2]],
+    rows: [
+      ".2468aceca8642.",
+      "2468aceSeca8642",
+      ".2468acec#4242.",
+      "..2468aca#2....",
+      "...2468a82.....",
+      "....246864.....",
+      ".....24642.....",
+      "......242......",
+      ".......2.......",
+    ],
+  },
+  {
+    name: "bloc collé à la source",
+    walls: [[0, 1]],
+    rows: [
+      ".2468aceca8642.",
+      "2468aceSeca8642",
+      ".2468ac#ca8642.",
+      "..24686468642..",
+      "...242424242...",
+      "......2.2......",
+      "...............",
+      "...............",
+      "...............",
+    ],
+  },
+  {
+    name: "mur de 3 à 2 cases",
+    walls: [[-1, 2], [0, 2], [1, 2]],
+    rows: [
+      ".2468aceca8642.",
+      "2468aceSeca8642",
+      ".2468aceca8642.",
+      "..2468###8642..",
+      "...242...242...",
+      "...............",
+      "...............",
+      "...............",
+      "...............",
+    ],
+  },
+  {
+    name: "passage d'une case entre deux murs (l'eau continue tout droit)",
+    walls: [[0, 3], [1, 3], [3, 2], [3, 3]],
+    rows: [
+      ".2468aceca8642.",
+      "2468aceSeca8642",
+      ".2468aceca8642.",
+      "..2468aca8#.2..",
+      "...2468##6#....",
+      "....246424.....",
+      ".....242.2.....",
+      "...............",
+      "...............",
+    ],
+  },
+  {
+    name: "passage de 2 cases",
+    walls: [[-1, 2], [2, 2]],
+    rows: [
+      ".2468aceca8642.",
+      "2468aceSeca8642",
+      ".2468aceca8642.",
+      "..2468#ca#242..",
+      "...2424a82.....",
+      "......2864.....",
+      "......4642.....",
+      "......242......",
+      ".......2.......",
+    ],
+  },
+  {
+    name: "passage de 3 cases",
+    walls: [[-2, 2], [2, 2]],
+    rows: [
+      ".2468aceca8642.",
+      "2468aceSeca8642",
+      ".2468aceca8642.",
+      "..242#aca#242..",
+      ".....28a82.....",
+      ".....46864.....",
+      ".....24642.....",
+      "......242......",
+      ".......2.......",
+    ],
+  },
+  {
+    name: "V",
+    walls: [[-2, 4], [-1, 3], [0, 2], [1, 3], [2, 4]],
+    rows: [
+      ".2468aceca8642.",
+      "2468aceSeca8642",
+      ".2468aceca8642.",
+      "..2468a#a8642..",
+      "...246#.#642...",
+      "....2#...#2....",
+      "...............",
+      "...............",
+      "...............",
+    ],
+  },
+];
+
+/** Terrain de la nappe seule : sol à y = -1 et les blocs donnés. */
+function flat(walls: [number, number][]): SheetCells {
+  return {
+    nature: (x, y, z) => (y < 0 || walls.some(([wx, wz]) => wx === x && wz === z) ? "sol" : "vide"),
+    canon: (x, z) => ({ x, z }),
+  };
+}
+
+/** Vérifie que chaque case ne change que dans un sens au fil des battements. */
+function monotone(history: Map<string, number>[]): void {
+  for (const cell of new Set(history.flatMap((h) => [...h.keys()]))) {
+    const levels = history.map((h) => h.get(cell) ?? 0);
+    const sorted = [...levels].sort((a, b) => a - b);
+    if (levels[0]! > levels[levels.length - 1]!) sorted.reverse();
+    expect(levels, `case ${cell}`).toEqual(sorted);
+  }
+}
+
+describe("obstacles", () => {
+  /** Bat jusqu'au repos et renvoie l'état de chaque battement. */
+  const run = (t: ReturnType<typeof make>) => {
+    const history = [t.snapshot()];
+    for (let i = 0; i < 80 && t.engine.water.activeCount > 0; i++) {
+      t.beat();
+      history.push(t.snapshot());
+    }
+    expect(t.engine.water.activeCount).toBe(0);
+    return history;
+  };
+
+  test.each(SHAPES)("$name", ({ walls, rows }) => {
+    const t = make();
+    for (const [x, z] of walls) t.set(x, z, t.stone);
+    t.set(0, 0, t.source);
+    t.settle();
+    const drawn = rows.map((_, j) =>
+      Array.from({ length: 15 }, (_, i) => {
+        const [x, z] = [i - 7, j - 1];
+        if (walls.some(([wx, wz]) => wx === x && wz === z)) return "#";
+        if (x === 0 && z === 0) return "S";
+        return t.level(x, z) > 0 ? t.level(x, z).toString(16) : ".";
+      }).join(""),
+    );
+    expect(drawn).toEqual(rows);
+    const above = (levels: Map<string, number>) => new Map([...levels].filter(([cell]) => Number(cell.split(",")[1]) < -1));
+    expect(above(t.snapshot())).toEqual(above(diamond([0, 0])));
+  });
+
+  test("les mêmes formes par rotation et par miroir", () => {
+    const turns: ((x: number, z: number) => [number, number])[] = [
+      (x, z) => [-z, x],
+      (x, z) => [-x, -z],
+      (x, z) => [z, -x],
+      (x, z) => [-x, z],
+      (x, z) => [x, -z],
+      (x, z) => [z, x],
+      (x, z) => [-z, -x],
+    ];
+    const levels = (walls: [number, number][], turn: (x: number, z: number) => [number, number]) => {
+      const out = sheet(flat(walls), 0, 0, 0, FLUID_LEVELS);
+      const lines: string[] = [];
+      for (let z = -7; z <= 7; z++) for (let x = -7; x <= 7; x++) {
+        const level = out.get(keyOf(x, 0, z));
+        if (level !== undefined) lines.push(`${turn(x, z)} ${level}`);
+      }
+      return lines.sort();
+    };
+    for (const { walls } of SHAPES) {
+      for (const turn of turns) expect(levels(walls.map(([x, z]) => turn(x, z)), (x, z) => [x, z])).toEqual(levels(walls, turn));
+    }
+    expect(SHADOW_EXTRA).toBe(2);
+  });
+
+  test("deux sources dont une à l'ombre : le maximum des nappes, puis chacune coupée sans creux dans l'autre", () => {
+    const walls: [number, number][] = [[2, -1], [2, 0], [2, 1]];
+    const alone = (source: [number, number]) => {
+      const t = make();
+      for (const [x, z] of walls) t.set(x, z, t.stone);
+      t.set(...source, t.source);
+      t.settle();
+      return t.snapshot();
+    };
+    const sources: [number, number][] = [[0, 0], [4, 2]];
+    for (const [cut, kept] of [sources, [...sources].reverse()] as [number, number][][]) {
+      const t = make();
+      for (const [x, z] of walls) t.set(x, z, t.stone);
+      for (const s of sources) t.set(...s, t.source);
+      t.settle();
+      for (const [cell, level] of [...alone(sources[0]!), ...alone(sources[1]!)]) {
+        if (cell !== "0,0" && cell !== "4,2") expect(t.snapshot().get(cell), cell).toBeGreaterThanOrEqual(level);
+      }
+      t.set(...cut!, AIR);
+      const history = t.settle();
+      // Hors de la case coupée, qui se remplit depuis l'autre source.
+      for (const h of history) h.delete(`${cut}`);
+      monotone(history);
+      const rest = alone(kept!);
+      rest.delete(`${cut}`);
+      expect(history[history.length - 1]).toEqual(rest);
+    }
+  });
+
+  test.each([0, 2, 4, 20])("bloc posé puis cassé après %i battements : chaque case ne change que dans un sens", (beats) => {
+    const t = make();
+    t.set(0, 0, t.source);
+    for (let i = 0; i < beats; i++) t.beat();
+    const walls: [number, number][] = [[1, 0], [1, 1], [0, 2]];
+    for (const [x, z] of walls) t.set(x, z, t.stone);
+    const placed = run(t);
+    // Les cases sèches sous les blocs ont disparu à la pose ; les autres avancent ou reculent sans revenir.
+    monotone(placed);
+    const reference = make();
+    for (const [x, z] of walls) reference.set(x, z, reference.stone);
+    reference.set(0, 0, reference.source);
+    reference.settle();
+    expect(t.snapshot()).toEqual(reference.snapshot());
+
+    for (const [x, z] of walls) t.set(x, z, AIR);
+    monotone(run(t));
+    expect(t.snapshot()).toEqual(diamond([0, 0]));
+  });
+
+  test("bloc cassé pendant que la coupure avance : rien ne remonte", () => {
+    const t = make();
+    t.set(1, 0, t.stone);
+    t.set(0, 0, t.source);
+    t.settle();
+    t.set(0, 0, AIR);
+    t.beat();
+    t.beat();
+    t.set(1, 0, AIR);
+    monotone(run(t));
+    expect(t.snapshot().size).toBe(0);
+  });
+
+  test("rivage de 100 sources : le travail reste borné, et nul au repos", () => {
+    const t = make();
+    for (let x = 0; x < 100; x++) t.set(x, 0, t.source);
+    for (let i = 0; i < 200; i++) t.engine.step();
+    expect(t.engine.water.activeCount).toBe(0);
+    expect(t.level(50, 7)).toBe(2);
+    expect(t.level(50, -7)).toBe(2);
+    // 1 500 cases à portée : quelques calculs par case, une nappe par source et par battement au plus.
+    expect(t.engine.water.work.cells).toBeLessThan(15000);
+    expect(t.engine.water.work.sheets).toBeLessThan(2000);
+    const before = { ...t.engine.water.work };
+    for (let i = 0; i < 100; i++) t.engine.step();
+    expect(t.engine.water.work).toEqual(before);
+    // Une coupure au milieu ne recalcule que ses alentours.
+    t.set(50, 0, AIR);
+    for (let i = 0; i < 100; i++) t.engine.step();
+    expect(t.engine.water.work.cells - before.cells).toBeLessThan(2000);
+    expect(t.level(50, 0)).toBe(14);
+  });
+});
+
+describe("reprise d'une eau enregistrée", () => {
   /** Nouveau monde avec le même journal, et un moteur neuf. */
   function reload(t: ReturnType<typeof make>, limits?: Partial<WaterLimits>) {
     const world = new World(t.registry, t.generate);
@@ -303,6 +783,16 @@ describe("réveil d'une eau enregistrée", () => {
     t.settle();
     return t;
   };
+
+  test("avec des obstacles, la nappe rechargée n'est pas réécrite, même après un calcul", () => {
+    for (const { walls } of SHAPES) {
+      const t = make();
+      for (const [x, z] of walls) t.set(x, z, t.stone);
+      t.set(0, 0, t.source);
+      t.settle();
+      expect(reload(t).run(), `${walls}`).toEqual([]);
+    }
+  });
 
   test("une nappe conforme n'est pas réécrite", () => {
     const t = flowing();
@@ -325,7 +815,7 @@ describe("réveil d'une eau enregistrée", () => {
     expect(resumed.world.getBlock(7, 0, 0)).toBe(early.registry.fluidBlock("base:water", 2));
   });
 
-  test("grande nappe rechargée, une tuile réveillée par pas : rien ne bouge, puis coupure et nouvelle source agissent", () => {
+  test("grande nappe rechargée, petits lots : rien ne bouge, puis coupure et nouvelle source agissent", () => {
     const t = make();
     // Des sources tous les 12 blocs : une nappe d'un seul tenant sur plusieurs tuiles.
     const at = [-24, -12, 0, 12, 24];
@@ -336,7 +826,7 @@ describe("réveil d'une eau enregistrée", () => {
       for (let z = -12; z <= 12; z++) for (let x = -34; x <= 34; x++) out.push(world.getBlock(x, 0, z));
       return out;
     };
-    const saved = reload(t, { wakes: 1, batch: 16 });
+    const saved = reload(t, { batch: 16 });
     const before = wet(saved.world);
     for (let i = 0; i < 200; i++) {
       saved.engine.step();
@@ -355,17 +845,17 @@ describe("réveil d'une eau enregistrée", () => {
     expect(wet(saved.world).every((id) => id === AIR)).toBe(true);
   });
 
-  test("coupure juste après le chargement, avant tout réveil : toute la nappe se vide", () => {
+  test("coupure juste après le chargement, avant tout calcul : toute la nappe se vide", () => {
     const t = make();
     for (const x of [-12, 0, 12]) t.set(x, 0, t.source);
     for (let i = 0; i < 100; i++) t.engine.step();
-    const saved = reload(t, { wakes: 1 });
+    const saved = reload(t, { batch: 16 });
     for (const x of [-12, 0, 12]) saved.world.setBlock(x, 0, 0, AIR);
     for (let i = 0; i < 600; i++) saved.engine.step();
     for (let z = -12; z <= 12; z++) for (let x = -24; x <= 24; x++) expect(saved.world.getBlock(x, 0, z), `${x},${z}`).toBe(AIR);
   });
 
-  test("beaucoup d'air au journal loin de l'eau : rien n'est réveillé", () => {
+  test("beaucoup d'air au journal loin de l'eau : rien n'est calculé", () => {
     const t = make();
     for (let z = 0; z < 48; z++) for (let x = 0; x < 48; x++) {
       t.set(x, z, t.stone);
@@ -376,6 +866,7 @@ describe("réveil d'une eau enregistrée", () => {
       saved.engine.step();
       expect(saved.engine.water.activeCount).toBe(0);
     }
+    expect(saved.engine.water.work.cells).toBe(0);
   });
 
   test("un bloc posé près d'une eau pas encore connue ne la vide pas", () => {
