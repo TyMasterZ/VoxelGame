@@ -23,7 +23,7 @@ export const GAP_MAX = 3;
 /** Perte de niveau par pas. */
 const SLOPE = 2;
 
-/** Sens d'arrivée de l'eau d'un pied de chute (bits, dans l'ordre de `HORIZONTAL`) ; 0 si elle n'en a pas. */
+/** Sens d'arrivée de l'eau d'un pied de chute (bits, dans l'ordre de `HORIZONTAL`) ; 0 si elle n'en a pas, ou tombe de plus d'un bloc. */
 export type Flow = number;
 /** Niveau maximal d'une case selon son écart de côté, sur une marche : l'eau gagne une case de chaque côté par marche. */
 const SIDES: readonly number[] = [8];
@@ -66,7 +66,7 @@ for (let dz = -REACH; dz <= REACH; dz++) {
 /**
  * Niveaux de la nappe d'une source de niveau `level` en (x, y, z), par clé de case ; la source n'y figure pas. L'eau passe par les autres
  * sources. Au-dessus du vide ou d'une source, une case mouillée ne s'étale plus ; une source suspendue ne s'étale pas. `flow` : pied de chute,
- * dont la nappe reste étroite sur une marche d'une case de profondeur ; ailleurs (palier, bas de l'escalier), elle s'étale en entier.
+ * dont la nappe reste étroite sur une marche d'une case de profondeur et d'un bloc de haut ; ailleurs (palier, bas de l'escalier), elle s'étale en entier.
  */
 export function sheet(cells: SheetCells, x: number, y: number, z: number, level: number, flow?: Flow): Map<number, number> {
   const out = new Map<number, number>();
@@ -95,11 +95,11 @@ export function sheet(cells: SheetCells, x: number, y: number, z: number, level:
       return false;
     });
   const dirs = HORIZONTAL.filter((_, i) => flow !== undefined && flow > 0 && (flow & (1 << i)) !== 0);
-  /** Vrai si l'eau retombe dès la case suivante : une marche d'une case. Sur un palier plus profond, rien ne l'attire vers le vide. */
+  /** Vrai si l'eau retombe d'un seul bloc dès la case suivante : une marche. Un palier ou une chute plus haute ne la resserrent pas. */
   const dropsAhead = ([ax, az]: readonly [number, number]): boolean => {
     if (wall(ax, az)) return false;
     const c = cells.canon(x + ax, z + az)!;
-    return cells.nature(c.x, y - 1, c.z) !== "sol";
+    return cells.nature(c.x, y - 1, c.z) === "vide" && cells.nature(c.x, y - 2, c.z) === "sol";
   };
   const narrow = dirs.length > 0 && dirs.every(dropsAhead);
   /** Niveau maximal d'une case d'après son écart de côté (le recul compte comme un écart). */

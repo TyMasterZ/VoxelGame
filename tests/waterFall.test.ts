@@ -168,6 +168,38 @@ describe("chutes", () => {
     }
   });
 
+  test("marches de 2 ou 3 blocs de haut : l'eau s'étale en entier sur chacune", () => {
+    const half = (height: number) => {
+      const t = make((x, y) => y <= -1 - height * Math.min(4, Math.max(0, x)) && y >= -1 - height * 4);
+      t.set(0, 0, 0, t.source);
+      t.run(400);
+      // Demi-largeur des pieds de chaque marche.
+      return range(1, 4).map((x) => Math.max(...range(0, 40).filter((z) => t.level(x, -height * x, z) === FLUID_LEVELS && t.level(x, -height * x + 1, z) > 0)));
+    };
+    expect(half(1)).toEqual([6, 7, 8]);
+    expect(half(2)).toEqual([6, 12, 18]);
+    expect(half(3)).toEqual([6, 12, 18]);
+  });
+
+  test("hauteur d'une marche changée en jeu : même résultat qu'à froid", () => {
+    // Sous le bord de la première marche, le sol est creusé puis rebouché.
+    const solid: Solid = (x, y) => y <= -1 - Math.min(3, Math.max(0, x)) && y >= -8;
+    const [t, cold, whole] = [make(solid), make(solid), make(solid)];
+    whole.set(0, 0, 0, whole.source);
+    whole.run(400);
+    t.set(0, 0, 0, t.source);
+    t.run(400);
+    for (const w of [t, cold]) for (let z = -9; z <= 9; z++) w.set(2, -3, z, AIR);
+    t.run(400);
+    cold.set(0, 0, 0, cold.source);
+    cold.run(400);
+    expect(t.snapshot()).toEqual(cold.snapshot());
+    expect(t.snapshot()).not.toEqual(whole.snapshot());
+    for (let z = -9; z <= 9; z++) t.set(2, -3, z, t.stone);
+    t.run(400);
+    expect(t.snapshot()).toEqual(whole.snapshot());
+  });
+
   test("escalier modifié en route : même résultat qu'à froid", () => {
     // Un bloc posé puis retiré, et une seconde source plus bas.
     const t = make(stairs);

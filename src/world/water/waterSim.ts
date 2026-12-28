@@ -167,6 +167,7 @@ export class WaterSim {
       // Une tuile pas encore lue ne dit rien : la voisine est peut-être un pied.
       else if (previous !== next && this.isFull(c.x, y + dy, c.z)) this.disk(c.x, y + dy, c.z);
     }
+    if (previous !== next) this.stepsAbove(x, y, z);
     for (const cy of [y, y + 1]) {
       this.touch(x, cy, z, this.active);
       this.touch(x, cy, z, this.stale);
@@ -178,6 +179,14 @@ export class WaterSim {
         const c = this.world.canon(x + dx, z + dz);
         if (c && (this.nature(c.x, cy, c.z) === "source" || (dx === 0 && dz === 0 && cy === y && previous === "source"))) this.disk(c.x, cy, c.z);
       }
+    }
+  }
+
+  /** Pieds voisins, deux couches plus haut : la hauteur de la marche devant eux vient peut-être de changer. */
+  private stepsAbove(x: number, y: number, z: number): void {
+    for (const [dx, dz] of HORIZONTAL) {
+      const c = this.world.canon(x + dx, z + dz);
+      if (c && this.isFoot(c.x, y + 2, c.z)) this.disk(c.x, y + 2, c.z);
     }
   }
 
@@ -339,7 +348,8 @@ export class WaterSim {
         if ((c.x === s.x && c.z === s.z) || (levels.get(keyOf(c.x, top, c.z)) ?? 0) > here) dirs |= 1 << i;
       });
     }
-    return fed ? dirs : (before ?? UNKNOWN);
+    if (!fed) return before ?? UNKNOWN;
+    return top === y + 1 ? dirs : 0; // une marche ne fait qu'un bloc de haut
   }
 
   /** Relit l'origine des pieds sous les chutes de `tops`, `FEET_PER_STEP` au plus. Vrai quand il n'en reste plus. */
