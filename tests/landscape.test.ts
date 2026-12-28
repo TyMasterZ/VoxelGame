@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { createDefaultRegistry, FLUID_LEVELS } from "../src/world/blocks";
+import { oldWaterRegistry } from "./helpers/oldWater";
+import { FLUID_LEVELS } from "../src/world/blocks";
 import { FluidSim } from "../src/world/fluids";
 import { newProfile, parseProfile } from "../src/world/profile";
 import { Hydrology, LAND_TOP, SEA_SURFACE } from "../src/world/rivers";
@@ -7,7 +8,7 @@ import { createTerrain } from "../src/world/terrain";
 import { World } from "../src/world/world";
 
 function land(seed: number) {
-  const registry = createDefaultRegistry();
+  const registry = oldWaterRegistry();
   const { generate, topology } = createTerrain({ seed, profile: newProfile("bounded", 64), ores: [] }, registry);
   const world = new World(registry, generate);
   world.topology = topology;
@@ -136,7 +137,7 @@ describe("version du relief", () => {
 describe("brèche dans une eau inépuisable", () => {
   /** Plateau de pierre à y = 10, creusé d'un lac de sources (z 4 à 8) ; `dig` : cases enlevées dans la couche du lac. */
   const breach = (dig: readonly [number, number][], edge: number) => {
-    const registry = createDefaultRegistry();
+    const registry = oldWaterRegistry();
     const stone = registry.require("base:stone");
     const source = registry.require("base:water_source");
     const world = new World(registry, (chunk) => {

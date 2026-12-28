@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { createDefaultRegistry, FLUID_LEVELS } from "../src/world/blocks";
+import { oldWaterRegistry } from "./helpers/oldWater";
+import { FLUID_LEVELS } from "../src/world/blocks";
 import { FluidSim } from "../src/world/fluids";
 import { meshChunk } from "../src/world/mesher";
 import { createTerrain } from "../src/world/terrain";
@@ -8,7 +9,7 @@ import { World } from "../src/world/world";
 
 /** Monde de test, horloge des fantômes calée sur la simulation (50 ms par pas). `gate` : vanne à casser, relative au centre du monde. */
 function open(gate: readonly [number, number, number]) {
-  const registry = createDefaultRegistry();
+  const registry = oldWaterRegistry();
   const { generate, topology } = createTerrain({ seed: 1, profile: { kind: "test", faceChunks: 8 }, ores: [] }, registry);
   const world = new World(registry, generate);
   world.topology = topology;
@@ -91,7 +92,7 @@ describe("rivière en escalier qui débouche dans un lac", () => {
 
 describe("raccord entre deux couches d'eau", () => {
   it("la surface du dessous rejoint le pied de l'eau posée au-dessus", () => {
-    const registry = createDefaultRegistry();
+    const registry = oldWaterRegistry();
     const world = new World(registry, () => {});
     const water = (n: number) => registry.fluidBlock("base:water", n);
     world.setBlock(2, 0, 2, water(16));

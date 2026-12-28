@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { createDefaultRegistry } from "../src/world/blocks";
+import { oldWaterRegistry } from "./helpers/oldWater";
 import { FluidSim } from "../src/world/fluids";
 import { meshChunk } from "../src/world/mesher";
 import { GHOST_MS, World } from "../src/world/world";
 
 /** Monde vide où l'on pose des blocs, et la surface des fluides dessinée par un chunk (coordonnées du monde). */
 function drawn(place: (set: (x: number, y: number, z: number, block: string) => void) => void) {
-  const registry = createDefaultRegistry();
+  const registry = oldWaterRegistry();
   const world = new World(registry, () => {});
   place((x, y, z, block) => world.setBlock(x, y, z, registry.require(block)));
   return (cx: number) => {
@@ -73,7 +73,7 @@ describe("pente à la sortie d'un cours d'eau", () => {
   });
 
   it("contre une vitre, la surface reste plate", () => {
-    const registry = createDefaultRegistry();
+    const registry = oldWaterRegistry();
     registry.register({ name: "m:vitre", solid: true, transparent: true, top: 0, side: 0, bottom: 0 });
     const world = new World(registry, () => {});
     for (let x = 2; x <= 8; x++) for (let z = 2; z <= 8; z++) {
@@ -87,7 +87,7 @@ describe("pente à la sortie d'un cours d'eau", () => {
   });
 
   it("un sol retiré à deux cases du bord remaille aussi le chunk voisin", () => {
-    const registry = createDefaultRegistry();
+    const registry = oldWaterRegistry();
     const world = new World(registry, () => {});
     world.setBlock(14, 1, 5, registry.require("base:stone"));
     for (const x of [14, 15, 16]) world.setBlock(x, 2, 5, registry.require("base:water_4"));
@@ -125,7 +125,7 @@ describe("pente à la sortie d'un cours d'eau", () => {
 
 describe("sortie d'un cours d'eau sur un lac", () => {
   it("elle reste mouillée et stable sans nappe sur le lac, puis se vide à la coupure", () => {
-    const registry = createDefaultRegistry();
+    const registry = oldWaterRegistry();
     const stone = registry.require("base:stone");
     const water = registry.require("base:water_source");
     const shore = 7; // plaine de pierre jusqu'à x = 6, lac de sources en contrebas à partir de x = 7
@@ -162,7 +162,7 @@ describe("sortie d'un cours d'eau sur un lac", () => {
 
 describe("chute qui frappe un bloc", () => {
   it("la colonne va jusqu'au bloc, sans case vide, puis tout se vide à la coupure", () => {
-    const registry = createDefaultRegistry();
+    const registry = oldWaterRegistry();
     const stone = registry.require("base:stone");
     const world = new World(registry, (chunk) => {
       if (chunk.cy === -1) for (let y = 0; y < 16; y++) for (let z = 0; z < 16; z++) for (let x = 0; x < 16; x++) chunk.set(x, y, z, stone);
@@ -184,7 +184,7 @@ describe("chute qui frappe un bloc", () => {
 
 describe("canal qui se vide dans un trou", () => {
   it("la nappe recule d'un seul tenant, sans case sèche au milieu", () => {
-    const registry = createDefaultRegistry();
+    const registry = oldWaterRegistry();
     const stone = registry.require("base:stone");
     const world = new World(registry, () => {});
     // Canal fermé de 12 cases (x = 1 à 12), le trou à x = 0.
@@ -208,7 +208,7 @@ describe("canal qui se vide dans un trou", () => {
 
 describe("ondulation non dessinée", () => {
   const make = () => {
-    const registry = createDefaultRegistry();
+    const registry = oldWaterRegistry();
     const world = new World(registry, () => {});
     let now = 1000;
     world.ghostClock = () => now;

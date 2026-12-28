@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { CHUNK_SIZE, chunkKey } from "../world/chunk";
 import { IDENTITY, type ChunkRef, type Placement } from "../world/topology";
-import { FOLLOW_KEY, HANG_KEY, meshChunk, type MeshData } from "../world/mesher";
+import { DRAIN_KEY, FOLLOW_KEY, HANG_KEY, meshChunk, type MeshData } from "../world/mesher";
 import type { AreaChunk } from "../world/meshJob";
 import type { World } from "../world/world";
 import type { MeshPool } from "./meshPool";
@@ -21,18 +21,23 @@ export interface ChunkRendererOptions {
 
 /** Un chunk traité : son maillage, ou `null` s'il n'a aucune face visible (air, roche pleine). */
 /** État d'animation d'un coin de surface : on glisse de `prev` à `cur` depuis `birth` (secondes). */
-interface FluidTop {
+export interface FluidTop {
   prev: number;
   cur: number;
   birth: number;
   /** Allure du fluide : 1 pour l'eau, moins pour un fluide visqueux. */
   pace: number;
+  /** Fluide en nappe : glissement linéaire sur un battement. */
+  sheet: boolean;
 }
 
 const MORPH_SECONDS = 0.12;
-const morphed = (t: FluidTop, now: number): number => {
-  const u = Math.min(1, Math.max(0, ((now - t.birth) * t.pace) / MORPH_SECONDS));
-  return t.prev + (t.cur - t.prev) * u * u * (3 - 2 * u);
+/** Eau en nappe : la surface glisse pendant tout le battement, pour un mouvement continu. */
+export const SHEET_MORPH_SECONDS = 0.25;
+/** Hauteur affichée à l'instant `now` (secondes) ; le shader fait le même calcul. */
+export const morphed = (t: FluidTop, now: number): number => {
+  const u = Math.min(1, Math.max(0, ((now - t.birth) * t.pace) / (t.sheet ? SHEET_MORPH_SECONDS : MORPH_SECONDS)));
+  return t.prev + (t.cur - t.prev) * (t.sheet ? u : u * u * (3 - 2 * u));
 };
 
 interface Entry {
@@ -169,7 +174,7 @@ export class ChunkRenderer {
     this.fluidMaterial.onBeforeCompile = (shader) => {
       shader.uniforms.uTime = this.fluidUniforms.uTime;
       shader.vertexShader = shader.vertexShader
-        .replace("#include <common>", "#include <common>\nattribute float aPrev;\nattribute float aBirth;\nattribute float aTop;\nattribute vec3 aFlow;\nattribute float aTrait;\nvarying vec3 vFlow;\nvarying vec3 vWater;\nvarying float vTrait;\nuniform float uTime;")
+        .replace("#include <common>", "#include <common>\nattribute float aPrev;\nattribute float aBirth;\nattribute float aTop;\nattribute vec3 aFlow;\nattribute float aTrait;\nattribute float aSheet;\nvarying vec3 vFlow;\nvarying vec3 vWater;\nvarying float vTrait;\nuniform float uTime;")
         .replace(
           "#include <begin_vertex>",
           `#include <begin_vertex>
@@ -178,8 +183,8 @@ export class ChunkRenderer {
           float pace = abs(aTrait);
           vWater = (modelMatrix * vec4(transformed, 1.0)).xyz;
           if (aTop > 0.5) {
-            float k = clamp((uTime - aBirth) * pace / ${MORPH_SECONDS.toFixed(2)}, 0.0, 1.0);
-            transformed.y = mix(aPrev, transformed.y, k * k * (3.0 - 2.0 * k));
+            float k = clamp((uTime - aBirth) * pace / (aSheet > 0.5 ? ${SHEET_MORPH_SECONDS.toFixed(2)} : ${MORPH_SECONDS.toFixed(2)}), 0.0, 1.0);
+            transformed.y = mix(aPrev, transformed.y, aSheet > 0.5 ? k : k * k * (3.0 - 2.0 * k));
             vec4 wp = modelMatrix * vec4(transformed, 1.0);
             if (aTop < 1.5) {
               // L'ondulation s'éteint aux hauteurs entières (plafond / fond de case) : là, la surface rejoint des sommets fixes et ne doit pas s'en écarter.
@@ -327,7 +332,8 @@ export class ChunkRenderer {
           const key = chunkKey(cx, cy, cz);
           if (keys.has(key)) continue; // petit tore : un même chunk de plusieurs côtés
           keys.add(key);
-          chunks.push({ cx, cy, cz, edits: this.world.chunkEdits(key) });
+          // Les cases qui se vident passent après le journal : le Worker les dessine à leur place.
+          chunks.push({ cx, cy, cz, edits: [...this.world.chunkEdits(key), ...this.world.drainingCells(key)] });
         }
     }
     return { chunks, keys };
@@ -472,6 +478,7 @@ export class ChunkRenderer {
   private apply(cx: number, cy: number, cz: number, key: Key, place: Placement, data: MeshData): void {
     const old = this.entries.get(key);
     const previous = old?.tops;
+    const existed = old !== undefined;
     if (old) this.dispose(key, old);
     let fluid: THREE.Mesh | undefined;
     let tops: Map<number, FluidTop> | undefined;
@@ -493,20 +500,24 @@ export class ChunkRenderer {
           aPrev[i] = y;
           continue;
         }
-        if (k >= FOLLOW_KEY) {
+        if (k >= FOLLOW_KEY && k < DRAIN_KEY) {
           aPrev[i] = y;
           followers.push(i);
           continue;
         }
-        const hung = k >= HANG_KEY;
+        const drained = k >= DRAIN_KEY;
+        const hung = k >= HANG_KEY && !drained;
+        const sheet = data.fluid.sheets[i] === 1;
         aTop[i] = hung ? 2 : 1;
         let top = tops.get(k * 2 + hot);
         if (!top) {
-          const old = previous?.get(k * 2 + hot);
-          if (!previous) top = { prev: y, cur: y, birth: 0, pace }; // premier maillage du chunk : pas d'animation
-          else if (!old) top = { prev: Math.floor((hung ? k - HANG_KEY : k) / (17 * 17)) + (hung ? 1 : 0), cur: y, birth: now, pace }; // coin nouveau : monte depuis le fond de sa couche (dessous d'une cellule suspendue : part du plafond)
+          // Case qui se vide : au premier maillage, elle part de la hauteur affichée du coin qu'elle quitte.
+          const old = previous?.get(k * 2 + hot) ?? (k >= DRAIN_KEY ? previous?.get((k - DRAIN_KEY) * 2 + hot) : undefined);
+          // L'eau en nappe qui arrive dans un chunk déjà affiché monte aussi, même s'il n'avait aucun fluide.
+          if (!previous && !(sheet && existed)) top = { prev: y, cur: y, birth: 0, pace, sheet }; // premier maillage du chunk : pas d'animation
+          else if (!old) top = { prev: drained ? y : Math.floor((hung ? k - HANG_KEY : k) / (17 * 17)) + (hung ? 1 : 0), cur: y, birth: now, pace, sheet }; // coin nouveau : monte depuis le fond de sa couche (dessous d'une cellule suspendue : part du plafond)
           else if (old.cur === y) top = old; // inchangé : l'animation en cours continue
-          else top = { prev: morphed(old, now), cur: y, birth: now, pace }; // repart de la hauteur réellement affichée
+          else top = { prev: morphed(old, now), cur: y, birth: now, pace, sheet }; // repart de la hauteur réellement affichée
           tops.set(k * 2 + hot, top);
         }
         aPrev[i] = top.prev;
@@ -529,6 +540,7 @@ export class ChunkRenderer {
       fg.setAttribute("aTop", new THREE.BufferAttribute(aTop, 1));
       fg.setAttribute("aFlow", new THREE.BufferAttribute(data.fluid.flows, 3));
       fg.setAttribute("aTrait", new THREE.BufferAttribute(data.fluid.traits, 1));
+      fg.setAttribute("aSheet", new THREE.BufferAttribute(data.fluid.sheets, 1));
       fg.setIndex(new THREE.BufferAttribute(data.fluid.indices, 1));
       fg.computeBoundingSphere();
       fluid = new THREE.Mesh(fg, this.fluidMaterial);

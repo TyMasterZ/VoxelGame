@@ -56,6 +56,34 @@ describe("pseudos", () => {
   });
 });
 
+describe("fluides posés par un client", () => {
+  test("la source et le bloc plein sont acceptés, un niveau calculé par l'hôte est refusé", () => {
+    const host = makeHost();
+    const y = groundY(host.world) + 2;
+    const a = rawClient(host, "A");
+    host.clock.t += 100;
+    a.conn.send(state(0.5, y - 1, 0.5));
+    for (const [x, b] of [[1, "base:water_7"], [2, "base:water_0"], [3, "base:water_river_5"], [-1, "base:water_source"], [-2, "base:water_16"]] as const) a.conn.send({ t: "setBlock", x, y, z: 0, b });
+    const names = [1, 2, 3, -1, -2].map((x) => host.registry.get(host.world.getBlock(x, y, 0)).name);
+    expect(names).toEqual(["base:air", "base:air", "base:air", "base:water_source", "base:water_16"]);
+  });
+});
+
+describe("blocs incassables", () => {
+  test("un client ne peut pas en poser", () => {
+    const host = makeHost();
+    const y = groundY(host.world) + 2;
+    const a = rawClient(host, "A");
+    host.clock.t += 100;
+    a.conn.send(state(0.5, y - 1, 0.5));
+    a.got.length = 0;
+    a.conn.send({ t: "setBlock", x: 1, y, z: 0, b: "base:bedrock" });
+    a.conn.send({ t: "setBlock", x: 2, y, z: 0, b: "base:barrier" });
+    expect([1, 2].map((x) => host.world.getBlock(x, y, 0))).toEqual([0, 0]);
+    expect(a.got.filter((m) => m.t === "setBlock").map((m) => m.b)).toEqual(["base:air", "base:air"]); // correction renvoyée
+  });
+});
+
 describe("position : pas de téléportation", () => {
   test("une position hors de portée de vitesse est ignorée : le setBlock lointain n'est pas appliqué et aucun chunk n'est généré", () => {
     const host = makeHost();

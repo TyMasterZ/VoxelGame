@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { beforeEach, describe, expect, test, vi } from "vitest";
-import { ChunkRenderer, type ChunkRendererOptions } from "../src/render/chunkRenderer";
+import { ChunkRenderer, morphed, SHEET_MORPH_SECONDS, type ChunkRendererOptions } from "../src/render/chunkRenderer";
 import { createDefaultRegistry } from "../src/world/blocks";
 import { CHUNK_SIZE } from "../src/world/chunk";
 import { meshChunk } from "../src/world/mesher";
@@ -133,6 +133,25 @@ describe("rendu des chunks", () => {
 });
 
 describe("surface des fluides", () => {
+  test("l'eau en nappe glisse régulièrement sur un battement, les autres fluides comme avant", () => {
+    const top = { prev: 0, cur: 1, birth: 10, pace: 1 };
+    expect(SHEET_MORPH_SECONDS).toBe(0.25);
+    expect(morphed({ ...top, sheet: true }, 10.0625)).toBeCloseTo(0.25);
+    expect(morphed({ ...top, sheet: true }, 10.25)).toBe(1);
+    expect(morphed({ ...top, sheet: false }, 10.03)).toBeCloseTo(0.15625);
+    expect(morphed({ ...top, sheet: false }, 10.12)).toBe(1);
+  });
+
+  test("une eau qui arrive dans un chunk déjà affiché monte depuis le sol", () => {
+    const t = setup();
+    t.settle(8, 8);
+    t.world.setBlock(2, 1, 2, t.world.registry.fluidBlock("base:water", 8));
+    t.settle(8, 8);
+    const prev = t.scene.children.flatMap((o) => (o instanceof THREE.Mesh && o.geometry.getAttribute("aPrev") ? Array.from(o.geometry.getAttribute("aPrev").array) : []));
+    expect(prev.length).toBeGreaterThan(0);
+    expect(Math.min(...(prev as number[]))).toBe(1);
+  });
+
   test("chaque sommet porte l'allure de son fluide", () => {
     const t = setup();
     t.world.setBlock(2, 1, 2, createDefaultRegistry().require("base:water_8"));

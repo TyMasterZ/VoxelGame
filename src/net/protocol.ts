@@ -2,7 +2,7 @@
  * Protocole hôte autoritaire. Tout message reçu vient d'un pair non fiable : il est
  * validé strictement (`parseClientMsg` / `parseHostMsg`) avant toute utilisation.
  */
-export const PROTOCOL_VERSION = 6;
+export const PROTOCOL_VERSION = 7;
 export const MAX_CHAT_LENGTH = 200;
 const MAX_MODS = 32;
 export const MAX_PLAYERS = 8;

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { createDefaultRegistry, FLUID_LEVELS } from "../src/world/blocks";
+import { oldWaterRegistry } from "./helpers/oldWater";
+import { FLUID_LEVELS } from "../src/world/blocks";
 import { FluidSim } from "../src/world/fluids";
 import { Bounded } from "../src/world/bounded";
 import { parseProfile } from "../src/world/profile";
@@ -8,7 +9,7 @@ import { withBedrockFloor } from "../src/world/worldgen";
 import { World } from "../src/world/world";
 
 function make() {
-  const registry = createDefaultRegistry();
+  const registry = oldWaterRegistry();
   const bounded = new Bounded(32);
   const world = new World(registry, withBedrockFloor(registry, createTestGenerator(registry, bounded.half, bounded.half)));
   world.topology = bounded;

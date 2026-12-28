@@ -1,12 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { createDefaultRegistry, FLUID_LEVELS } from "../src/world/blocks";
+import { oldWaterRegistry } from "./helpers/oldWater";
+import { FLUID_LEVELS } from "../src/world/blocks";
 import { FluidSim } from "../src/world/fluids";
 import { flowOf } from "../src/world/viscosity";
 import { World } from "../src/world/world";
 
 /** Sol de pierre sous y = 0, le reste vide ; `seaLevel` : surface de la mer. */
 function make(seaLevel = -100) {
-  const registry = createDefaultRegistry();
+  const registry = oldWaterRegistry();
   const stone = registry.require("base:stone");
   const world = new World(registry, (chunk) => {
     if (chunk.cy === -1) for (let y = 0; y < 16; y++) for (let z = 0; z < 16; z++) for (let x = 0; x < 16; x++) chunk.set(x, y, z, stone);
@@ -103,7 +104,7 @@ describe("viscosités de 2 à 20", () => {
   }
 
   it("au-delà de 20, le fluide est refusé", () => {
-    expect(() => createDefaultRegistry().registerFluid({ name: "m:mur", color: 0xffffff, alpha: 1, viscosity: 21, hot: false })).toThrow("Viscosité invalide");
+    expect(() => oldWaterRegistry().registerFluid({ name: "m:mur", color: 0xffffff, alpha: 1, viscosity: 21, hot: false })).toThrow("Viscosité invalide");
   });
 });
 

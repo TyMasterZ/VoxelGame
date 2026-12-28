@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { createDefaultRegistry, FLUID_LEVELS } from "../src/world/blocks";
+import { oldWaterRegistry } from "./helpers/oldWater";
+import { FLUID_LEVELS } from "../src/world/blocks";
 import { findRoute, type Ground, type Water } from "../src/world/current";
 import { FluidSim, type Viewer } from "../src/world/fluids";
 import { createTerrain } from "../src/world/terrain";
@@ -78,7 +79,7 @@ type Box = readonly [number, number, number, number];
 
 /** Monde de test (carte officielle), vanne cassée. Coordonnées relatives au centre ; `watch` : zone copiée au rechargement. */
 function open(gate: Cell) {
-  const registry = createDefaultRegistry();
+  const registry = oldWaterRegistry();
   const { generate, topology } = createTerrain({ seed: 1, profile: { kind: "test", faceChunks: 32 }, ores: [], map: parseTestMap(officialMap) }, registry);
   const c = topology.half;
   const viewers: Viewer[] = [[c + gate[0], gate[1], c + gate[2]]];
@@ -325,7 +326,7 @@ describe("cours d'eau en terrain ouvert", () => {
 describe("chute tout près d'un trou", () => {
   it("cours de 0 à 2 cases sur une plaine : l'eau coule par la sortie, sans erreur", () => {
     for (const length of [0, 1, 2]) {
-      const registry = createDefaultRegistry();
+      const registry = oldWaterRegistry();
       const stone = registry.require("base:stone");
       const hole = length + 1;
       const world = new World(registry, (chunk) => {

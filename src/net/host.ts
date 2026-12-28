@@ -2,6 +2,7 @@ import { EYE_HEIGHT } from "../player/controller";
 import { Game, REACH } from "../game";
 import type { ModRef } from "../modding/api";
 import { RateLimit } from "../modding/scripted";
+import { FLUID_LEVELS } from "../world/blocks";
 import { CHUNK_SIZE } from "../world/chunk";
 import {
   MAX_BATCH_CELLS,
@@ -367,7 +368,10 @@ export class HostSession implements Session {
       if (++entry.invalid > MAX_INVALID_MESSAGES) entry.conn.close();
       return;
     }
-    if (dist > REACH + REACH_SLACK || blockId === undefined || !world.contains(y)) {
+    // Un client ne pose pas de bloc incassable ; d'un fluide, seulement la source ou un bloc plein (les autres niveaux sont calculés par l'hôte).
+    const def = blockId === undefined ? undefined : world.registry.get(blockId);
+    const forbidden = def?.unbreakable === true || (def?.fluid !== undefined && def.fluid.level !== FLUID_LEVELS);
+    if (dist > REACH + REACH_SLACK || blockId === undefined || forbidden || !world.contains(y)) {
       this.correct(entry, x, y, z);
       return;
     }

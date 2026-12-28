@@ -22,7 +22,7 @@ ctx.onmessage = (e) => {
     const data = job(m.req);
     // Les tableaux sont transférés (pas copiés) : chacun a son propre tampon.
     for (const a of [data.positions, data.normals, data.colors, data.uvs, data.indices]) transfer.push(a.buffer);
-    if (data.fluid) for (const a of [data.fluid.positions, data.fluid.normals, data.fluid.colors, data.fluid.indices, data.fluid.tops, data.fluid.flows, data.fluid.traits]) transfer.push(a.buffer);
+    if (data.fluid) for (const a of [data.fluid.positions, data.fluid.normals, data.fluid.colors, data.fluid.indices, data.fluid.tops, data.fluid.flows, data.fluid.traits, data.fluid.sheets]) transfer.push(a.buffer);
     reply = { seq, data };
   } catch (err) {
     reply = { seq, error: err instanceof Error ? err.message : String(err) };

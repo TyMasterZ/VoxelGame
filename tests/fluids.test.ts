@@ -1,10 +1,11 @@
+import { oldWaterRegistry } from "./helpers/oldWater";
 import { createGenerator, SEA_LEVEL, terrainHeight } from "../src/world/worldgen";
 import { createTorusGenerator } from "../src/world/torusGen";
 import { Game } from "../src/game";
 import { FOLLOW_KEY, HANG_KEY, meshChunk } from "../src/world/mesher";
 import { describe, expect, it } from "vitest";
 import { Bounded } from "../src/world/bounded";
-import { createDefaultRegistry, FLUID_LEVELS } from "../src/world/blocks";
+import { FLUID_LEVELS } from "../src/world/blocks";
 import { CHUNK_SIZE } from "../src/world/chunk";
 import { FED_REACH, FluidSim } from "../src/world/fluids";
 import { createTerrain } from "../src/world/terrain";
@@ -14,7 +15,7 @@ import { World } from "../src/world/world";
 
 /** Monde de test : un sol de pierre à y = -1 (la couche de chunks cy = -1, ligne locale 15), le reste est de l'air. */
 function make(topology?: Bounded | Torus) {
-  const registry = createDefaultRegistry();
+  const registry = oldWaterRegistry();
   const stone = registry.require("base:stone");
   const world = new World(registry, (chunk) => {
     if (chunk.cy !== -1) return;
@@ -45,7 +46,7 @@ function make(topology?: Bounded | Torus) {
 
 describe("registre des fluides", () => {
   it("16 blocs niveau par fluide, non solides, identifiés par leur nom", () => {
-    const r = createDefaultRegistry();
+    const r = oldWaterRegistry();
     for (let l = 1; l <= FLUID_LEVELS; l++) {
       const id = r.fluidBlock("base:water", l);
       expect(r.get(id).name).toBe(`base:water_${l}`);
@@ -246,7 +247,7 @@ describe("fluides de mods et mers", () => {
       ["fluids.json", JSON.stringify({ fluids: [{ name: "acide", color: "#33ff44", viscosity: 2 }] })],
     ]));
     if (!r.ok) throw new Error(r.error);
-    const registry = createDefaultRegistry();
+    const registry = oldWaterRegistry();
     new ActiveMods([r.pkg], new Map(), null, []).registerBlocks(registry);
     expect(registry.fluidNames).toContain("chimie:acide");
     expect(registry.get(registry.fluidBlock("chimie:acide", 3)).name).toBe("chimie:acide_3");
@@ -254,7 +255,7 @@ describe("fluides de mods et mers", () => {
   });
 
   it("monde borné et tore : l'eau comble les creux jusqu'au niveau de la mer", () => {
-    const registry = createDefaultRegistry();
+    const registry = oldWaterRegistry();
     const water = registry.fluidBlock("base:water", "source");
     const gen = createGenerator(3, registry);
     const world = new World(registry, gen);
@@ -655,7 +656,7 @@ describe("joint vertical", () => {
 
 describe("débit de l'eau alimentée", () => {
   it("monde de test : le canal de 4 cases remplit les 3 couches du fond de la fosse en moins de 20 s", () => {
-    const registry = createDefaultRegistry();
+    const registry = oldWaterRegistry();
     const { generate, topology } = createTerrain({ seed: 1, profile: { kind: "test", faceChunks: 8 }, ores: [] }, registry);
     const world = new World(registry, generate);
     world.topology = topology;

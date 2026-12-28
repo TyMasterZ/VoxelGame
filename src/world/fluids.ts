@@ -214,9 +214,14 @@ export class FluidSim {
     world.addChangeListener((x, y, z, previous, next) => {
       this.forget(x, y, z);
       if (this.applying) return;
+      const key = keyOf(x, y, z);
+      // La nappe d'eau qui change loin de nos fluides ne nous concerne pas : sinon chacune de ses cases relancerait les cours d'eau.
+      if (this.isSheetOrAir(previous) && this.isSheetOrAir(next) && !this.oldFluidAround(x, y, z)) {
+        this.precise.delete(key);
+        return;
+      }
       this.flows.clear();
       this.currents.invalidate();
-      const key = keyOf(x, y, z);
       const old = this.volumeOf(key, previous);
       this.precise.delete(key); // modifié de l'extérieur (joueur, mod) : le bloc fait foi
       this.activateAround(x, y, z);
@@ -224,11 +229,29 @@ export class FluidSim {
     });
   }
 
+  /** Vrai pour un bloc que ce moteur ne gère pas : fluide calculé en nappe. */
+  private isSheet(id: number): boolean {
+    const f = this.world.registry.get(id).fluid;
+    return f !== undefined && this.world.registry.fluidDef(f.fluid)!.sheet === true;
+  }
+
+  private isSheetOrAir(id: number): boolean {
+    return id === 0 || this.isSheet(id);
+  }
+
+  /** Vrai si l'une des 6 voisines contient un fluide de ce moteur. */
+  private oldFluidAround(x: number, y: number, z: number): boolean {
+    return AROUND.some(([dx, dy, dz]) => {
+      const id = this.world.getBlock(x + dx, y + dy, z + dz);
+      return this.world.registry.get(id).fluid !== undefined && !this.isSheet(id);
+    });
+  }
+
   /** Volume (0..1) et fluide de l'eau finie que contenait la cellule avant la modification, ou null. */
   private volumeOf(key: number, previous: number): { fluid: string; v: number } | null {
     const precise = this.precise.get(key);
     const f = this.world.registry.get(previous).fluid;
-    if (f && !f.source) return { fluid: f.fluid, v: precise && precise.fluid === f.fluid ? precise.v : f.level / FLUID_LEVELS };
+    if (f && !f.source && !this.isSheet(previous)) return { fluid: f.fluid, v: precise && precise.fluid === f.fluid ? precise.v : f.level / FLUID_LEVELS };
     if (previous === 0 && precise && precise.v > 0) return { fluid: precise.fluid, v: precise.v };
     return null;
   }
@@ -360,7 +383,7 @@ export class FluidSim {
       if (this.awake.has(key)) continue;
       this.awake.add(key);
       for (const [index, id] of world.chunkEdits(key)) {
-        if (!world.registry.get(id).fluid) continue;
+        if (!world.registry.get(id).fluid || this.isSheet(id)) continue;
         this.calmUntil = this.tickCount + CALM_TICKS;
         this.activateAround(cx * CHUNK_SIZE + (index % CHUNK_SIZE), cy * CHUNK_SIZE + Math.floor(index / (CHUNK_SIZE * CHUNK_SIZE)), cz * CHUNK_SIZE + (Math.floor(index / CHUNK_SIZE) % CHUNK_SIZE));
       }
@@ -481,6 +504,8 @@ export class FluidSim {
     if (id === 0) return precise && precise.v > 0 ? { kind: "fluid", fluid: precise.fluid, v: precise.v, source: false } : EMPTY;
     const fluid = this.world.registry.get(id).fluid;
     if (fluid) {
+      // La nappe d'eau est un obstacle : eau et lave se bloquent sans réagir.
+      if (this.isSheet(id)) return BLOCKED;
       if (fluid.source === true) return { kind: "fluid", fluid: fluid.fluid, v: fluid.level / FLUID_LEVELS, source: true };
       const v = precise && precise.fluid === fluid.fluid ? precise.v : fluid.level / FLUID_LEVELS;
       return { kind: "fluid", fluid: fluid.fluid, v, source: false };

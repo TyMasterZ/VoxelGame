@@ -18,7 +18,7 @@ export interface MeshData {
   indices: Uint32Array;
   faceCount: number;
   /** Surfaces des fluides (couleurs RGBA, maillage translucide à part) ; absent si le chunk n'en contient pas. */
-  fluid?: { positions: Float32Array; normals: Float32Array; colors: Float32Array; indices: Uint32Array; faceCount: number; /** Par sommet : clé du coin de surface (stable d'un maillage à l'autre, pour animer les hauteurs) ou -1 si le sommet n'est pas en surface. */ tops: Float32Array; /** Par sommet : courant (x, z ; longueur 0 à 1) et écume (0 à 1), ou `FALLING` sur la paroi d'une chute. */ flows: Float32Array; /** Par sommet : allure de l'animation (1 = l'eau, 1/c² pour un fluide visqueux), négative pour un fluide brûlant. */ traits: Float32Array };
+  fluid?: { positions: Float32Array; normals: Float32Array; colors: Float32Array; indices: Uint32Array; faceCount: number; /** Par sommet : clé du coin de surface (stable d'un maillage à l'autre, pour animer les hauteurs) ou -1 si le sommet n'est pas en surface. */ tops: Float32Array; /** Par sommet : courant (x, z ; longueur 0 à 1) et écume (0 à 1), ou `FALLING` sur la paroi d'une chute. */ flows: Float32Array; /** Par sommet : allure de l'animation (1 = l'eau, 1/c² pour un fluide visqueux), négative pour un fluide brûlant. */ traits: Float32Array; /** Par sommet : 1 pour un fluide en nappe (la hauteur glisse sur un battement), 0 sinon. */ sheets: Float32Array };
 }
 
 interface Face {
@@ -42,6 +42,8 @@ const FACES: Face[] = [
 export const HANG_KEY = 8192;
 /** Un sommet « suiveur » partage l'animation du coin dont la clé est (valeur - FOLLOW_KEY), mais garde sa hauteur fixe : il glisse avec lui au lieu de sauter. */
 export const FOLLOW_KEY = 1 << 20;
+/** Sommet d'une case qui se vide : il part de la hauteur du coin dont la clé est (valeur - DRAIN_KEY) et glisse jusqu'au sol, sans toucher à ce coin. */
+export const DRAIN_KEY = 1 << 21;
 /** Hauteur de surface (fraction de case) à partir de laquelle un coin qui touche de l'eau posée au-dessus la rejoint ; plus bas, une paroi est dessinée. */
 const JOIN_HEIGHT = 0.6;
 
@@ -152,6 +154,7 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
   const fTops = new Floats(128);
   const fFlows = new Floats(384);
   const fTraits = new Floats(128);
+  const fSheets = new Floats(128);
   let fluidFaces = 0;
 
   /** Couleurs et UV par face d'un bloc : calculés à la première rencontre du bloc dans ce chunk. */
@@ -233,11 +236,14 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
     return shown(x, y, z);
   };
 
-  /** Fluide présent dans une cellule (coordonnées locales au chunk, voisins compris), d'après le monde. */
-  const fluidAt = (x: number, y: number, z: number): ShownFluid | undefined => registry.get(blockAt(x, y, z)).fluid;
+  /** Fluide présent dans une cellule (coordonnées locales au chunk, voisins compris), d'après le monde. Une case qui se vide n'en a plus. */
+  const fluidAt = (x: number, y: number, z: number): ShownFluid | undefined => {
+    const f = registry.get(blockAt(x, y, z)).fluid;
+    return f?.level === 0 ? undefined : f;
+  };
 
-  /** Vide où l'eau peut aller : seulement l'air. Un bloc transparent (vitre) la retient comme un autre. */
-  const vacant = (x: number, y: number, z: number): boolean => blockAt(x, y, z) === AIR;
+  /** Vide où l'eau peut aller : l'air (ou une case qui se vide). Un bloc transparent (vitre) la retient comme un autre. */
+  const vacant = (x: number, y: number, z: number): boolean => blockAt(x, y, z) === AIR || registry.get(blockAt(x, y, z)).fluid?.level === 0;
   /** Posée sur un sol : ni fluide ni vide dessous. */
   const posed = (x: number, y: number, z: number): boolean => !vacant(x, y - 1, z) && !fluidAt(x, y - 1, z);
 
@@ -404,9 +410,29 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
           const belowSame = fluidAt(x, y - 1, z)?.fluid === fl.fluid;
           const foams = fdef.viscosity === 1; // la lave a un courant, sans écume
           const trait = (fdef.hot ? -1 : 1) / Math.cbrt(fdef.viscosity) ** 2;
+          // Une case qui se vide ne compte pour personne : ses voisines se dessinent déjà sans elle, et sa surface (avec ses parois à
+          // l'air libre) descend seule jusqu'au sol. Elle peut donc disparaître sans que rien ne saute.
+          const drained = fl.level === 0;
           // Une cellule sous du même fluide est une colonne pleine (rideau) : plus de cellule suspendue, un trou et une cascade se dessinent pareil.
           for (const face of FACES) {
             const [dx, dy, dz] = face.dir;
+            if (drained) {
+              if (dy < 0 || (dy === 0 && !vacant(x + dx, y, z + dz))) continue;
+              const base = fPositions.n / 3;
+              for (const [cx, cy, cz] of face.corners) {
+                fPositions.push3(x + cx, y, z + cz);
+                fTops.push(cy ? DRAIN_KEY + (y * 17 + z + cz) * 17 + x + cx : -1);
+                fFlows.push3(0, 0, 0);
+                fTraits.push(trait);
+                fSheets.push(1);
+                fNormals.push3(dx, dy, dz);
+                fColors.push3(srgbToLinear((fdef.color >> 16) & 255) * face.shade, srgbToLinear((fdef.color >> 8) & 255) * face.shade, srgbToLinear(fdef.color & 255) * face.shade);
+                fColors.push(fdef.alpha);
+              }
+              fIndices.quad(base);
+              fluidFaces++;
+              continue;
+            }
             const nd = registry.get(blockAt(x + dx, y + dy, z + dz));
             const sameSide = fluidAt(x + dx, y + dy, z + dz)?.fluid === fl.fluid;
             // Une cellule sous du fluide dont la voisine est moins remplie (et sans fluide au-dessus d'elle) a une paroi à l'air libre
@@ -449,6 +475,7 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
                 fFlows.push3(fx, fz, foams ? foam : 0);
               } else fFlows.push3(0, 0, falling ? FALLING : 0);
               fTraits.push(trait);
+              fSheets.push(fdef.sheet ? 1 : 0);
               fNormals.push3(dx, dy, dz);
               fColors.push3(r, g, b);
               fColors.push(fdef.alpha);
@@ -497,7 +524,7 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
     indices: indices.done(),
     faceCount,
     ...(fluidFaces > 0
-      ? { fluid: { positions: fPositions.done(), normals: fNormals.done(), colors: fColors.done(), indices: fIndices.done(), faceCount: fluidFaces, tops: fTops.done(), flows: fFlows.done(), traits: fTraits.done() } }
+      ? { fluid: { positions: fPositions.done(), normals: fNormals.done(), colors: fColors.done(), indices: fIndices.done(), faceCount: fluidFaces, tops: fTops.done(), flows: fFlows.done(), traits: fTraits.done(), sheets: fSheets.done() } }
       : {}),
   };
 }
