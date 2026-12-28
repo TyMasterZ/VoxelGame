@@ -147,9 +147,10 @@ export function parseBlockSpec(raw: unknown, where: string): BlockSpec {
   const side = raw.side === undefined ? top : parseColor(raw.side);
   const bottom = raw.bottom === undefined ? (side ?? top) : parseColor(raw.bottom);
   if (side === null || bottom === null) throw new Error(`${where} : couleur invalide pour "${raw.name}"`);
-  for (const k of ["solid", "transparent"] as const) {
+  for (const k of ["solid", "transparent", "canal"] as const) {
     if (raw[k] !== undefined && typeof raw[k] !== "boolean") throw new Error(`${where} : "${k}" doit être un booléen`);
   }
+  if (raw.canal === true && raw.solid === false) throw new Error(`${where} : un bloc "canal" doit être solide`);
   return {
     name: raw.name,
     solid: raw.solid === undefined ? true : (raw.solid as boolean),
@@ -158,6 +159,7 @@ export function parseBlockSpec(raw: unknown, where: string): BlockSpec {
     side,
     bottom,
     ...(textures ? { textures } : {}),
+    ...(raw.canal === true ? { canal: true } : {}),
   };
 }
 

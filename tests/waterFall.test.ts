@@ -444,6 +444,16 @@ describe("chutes", () => {
 });
 
 describe("maillage d'une chute", () => {
+  test("eau basse seule entre deux vides (trou d'une cuve vidée) : elle garde sa hauteur au lieu de se confondre avec le sol", () => {
+    // Un seul bloc en (5, 4, 5) ; l'eau posée dessus n'a que du vide autour d'elle.
+    const t = make((x, y, z) => x === 5 && y === 4 && z === 5);
+    t.set(5, 5, 5, t.world.registry.fluidBlock("base:water", 2));
+    const f = meshChunk(t.world, t.world.getChunk(0, 0, 0)).fluid!;
+    const heights: number[] = [];
+    for (let i = 0; i < f.positions.length; i += 3) if (f.normals[i + 1] === 1) heights.push(f.positions[i + 1]!);
+    expect(heights).toEqual([5.125, 5.125, 5.125, 5.125]);
+  });
+
   test("bord d'une nappe dans l'air : la surface y descend en biseau, sans paroi", () => {
     // Marches vers l'est ; le côté de la cascade est à l'air libre sur chaque marche.
     const t = make((x, y) => y <= 9 - Math.min(6, Math.max(0, x - 1)) && y >= 0);
@@ -573,4 +583,16 @@ describe("maillage d'une chute", () => {
     expect(spans[0]![0]).toBeLessThanOrEqual(1);
     expect([...f.tops].some((k) => k >= HANG_KEY && k < FOLLOW_KEY)).toBe(true);
   });
+});
+
+test("canal pas encore calculé en haut d'une chute : le profil n'est pas pris pour celui d'un canal, et sera relu", () => {
+  const t = make(cliff(1));
+  t.set(-3, 1, 0, t.source);
+  t.run();
+  const water = t.engine.water as unknown as { canals: { level(): number | undefined }; readFlow(x: number, y: number, z: number, before?: number): number; unread: Set<number> };
+  const known = water.readFlow(1, 0, 0);
+  water.canals.level = () => undefined; // région en cours de calcul
+  expect(water.readFlow(1, 0, 0, known)).toBe(known);
+  expect(water.readFlow(1, 0, 0)).toBe(-1); // origine inconnue, et non 0 comme sous un canal
+  expect(water.unread.size).toBe(1);
 });

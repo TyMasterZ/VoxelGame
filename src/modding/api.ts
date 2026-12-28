@@ -30,6 +30,8 @@ export interface BlockSpec {
   bottom: number;
   /** Textures (noms courts, fichiers `textures/<nom>.png` du mod) par face. */
   textures?: { top?: string; side?: string; bottom?: string };
+  /** Canal : l'eau y coule à plat et un réservoir bordé de canal la garde. Exige `solid`. */
+  canal?: boolean;
 }
 
 export interface FluidSpec {
@@ -82,6 +84,7 @@ export interface ModApi {
     name: string;
     solid?: boolean;
     transparent?: boolean;
+    canal?: boolean;
     top?: number | string;
     side?: number | string;
     bottom?: number | string;

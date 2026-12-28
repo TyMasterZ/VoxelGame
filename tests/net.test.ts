@@ -596,3 +596,44 @@ describe("fluides : hôte et client", () => {
     expect(cells(late.world)).toEqual(cells(h.world));
   });
 });
+
+describe("taille des messages de l'hôte", () => {
+  /** Plus que cette taille, PeerJS en JSON refuse le message et la liaison tombe. */
+  const PEERJS_MAX = 16_300;
+
+  test("aucun message n'atteint la limite de PeerJS, même pour un chunk plein, et le client reçoit tout", async () => {
+    const h = makeHost();
+    const stone = h.registry.require("base:stone");
+    const sizes: number[] = [];
+    const addConnection = h.session.addConnection.bind(h.session);
+    h.session.addConnection = (conn) => {
+      const send = conn.send.bind(conn);
+      conn.send = (message) => {
+        sizes.push(new TextEncoder().encode(JSON.stringify(message)).length);
+        send(message);
+      };
+      addConnection(conn);
+    };
+    // Un chunk entier (4 096 cellules), et un second entamé : il suit dans le même lot.
+    for (let y = 0; y < 17; y++) for (let z = 0; z < 16; z++) for (let x = 0; x < 16; x++) h.world.setBlock(x, 32 + y, z, stone);
+    const c = await join(h, "Zoé");
+    // Un chunk découpé ne compte qu'une fois dans la progression.
+    expect(c.session.syncDoneChunks).toBe(2);
+    const same = () => {
+      for (let y = 0; y < 17; y++) for (let z = 0; z < 16; z++) for (let x = 0; x < 16; x++) if (c.world.getBlock(x, 32 + y, z) !== h.world.getBlock(x, 32 + y, z)) return `${x},${32 + y},${z}`;
+      return "";
+    };
+    expect(same()).toBe("");
+    // Autant de changements d'un coup par la simulation.
+    const water = h.registry.fluidBlock("base:water", 16);
+    const changes = [];
+    for (let y = 0; y < 17; y++) for (let z = 0; z < 16; z++) for (let x = 0; x < 16; x++) {
+      h.world.setBlock(x, 32 + y, z, water);
+      changes.push({ x, y: 32 + y, z, id: water });
+    }
+    h.session.sendBlocks(changes);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(same()).toBe("");
+    expect(Math.max(...sizes)).toBeLessThan(PEERJS_MAX);
+  });
+});

@@ -1,0 +1,431 @@
+/**
+ * Canal plat : une source, ou un pied de chute, posée sur un bloc `canal` couvre à 16/16 toute la région de canal reliée à la même hauteur,
+ * puis l'eau sort du bord : 7 cases dans l'axe de la source, 4 sur les côtés, 2 en diagonale aux coins. Les obstacles posés sur le canal ne
+ * changent rien à ces sorties. La forme ne dépend que du terrain et des sources. Une case de canal garde `RESIDUE` quand plus rien ne l'alimente.
+ */
+import { FLUID_LEVELS } from "../blocks";
+import { decode, HORIZONTAL, keyOf } from "../cellKey";
+import type { SheetCells } from "./sheet";
+
+/** Cases d'une région au plus. */
+export const CANAL_MAX = 16384;
+/** Seizièmes gardés par une case de canal plat que l'eau a couverte. */
+export const RESIDUE = 2;
+/** Portée d'une sortie dans l'axe de la source (et donc portée maximale depuis la région). */
+const AXIS = 7;
+/** Portée d'une sortie de côté ou de coin. */
+const SIDE = 4;
+const TILE = 16;
+/** Tuiles gardées en mémoire ; au-delà, la liste est refaite. */
+const TILES_MAX = 4096;
+/** Travail (cases lues) par pas : une grande région se calcule sur plusieurs pas. */
+export const CANAL_STEP = 4096;
+/** Régions neuves calculées en même temps au plus. */
+const BUILDS_MAX = 8;
+
+export interface CanalCells extends SheetCells {
+  /** Vrai si le bloc de la case a la propriété `canal`. */
+  canal(x: number, y: number, z: number): boolean;
+}
+
+/** Vrai si la case (source ou pied) alimente le canal ; undefined tant qu'on ne sait pas si elle est dans un réservoir. */
+export type Emits = (x: number, y: number, z: number) => boolean | undefined;
+
+export interface CanalZone {
+  y: number;
+  /** Cases dont le sol est en canal, obstacles compris. */
+  members: Set<number>;
+  emitters: number[];
+  /** Cases de la région que l'eau couvre. */
+  wet: Set<number>;
+  /** Niveau de chaque case alimentée : la région, puis les sorties. */
+  levels: Map<number, number>;
+}
+
+export interface Budget {
+  left: number;
+}
+
+/** Calcul en cours d'une région : ce qu'il a lu permet de savoir si un changement le concerne. */
+interface Build {
+  zone: CanalZone;
+  /** Sorties envisagées. */
+  offers: Map<number, number>;
+  work: Generator<void, boolean>;
+  /** Le terrain a changé pendant le calcul : à relire ensuite. */
+  stale: boolean;
+}
+
+/** Case de la région : sol en canal, et pas un mur de canal. */
+const isFloor = (cells: CanalCells, x: number, y: number, z: number): boolean => cells.canal(x, y - 1, z) && !cells.canal(x, y, z);
+
+/** Niveau d'une case à la distance normalisée `t` de la région. */
+const levelAt = (t: number): number => (t < 1 ? Math.round(FLUID_LEVELS * (1 - t)) : 0);
+
+/**
+ * Remplit `zone` avec la région de la case (x, y, z), qui doit être une case de canal, et ses sorties. Rend la main quand le budget est épuisé,
+ * ou tant que `emits` ne sait pas répondre. Faux si `taken` signale qu'un autre calcul couvre déjà la région.
+ */
+function* build(cells: CanalCells, zone: CanalZone, offers: Map<number, number>, x: number, z: number, emits: Emits, budget: Budget, taken: (key: number) => boolean): Generator<void, boolean> {
+  const { y, members } = zone;
+  members.add(keyOf(x, y, z));
+  const list: [number, number][] = [[x, z]];
+  for (let i = 0; i < list.length; i++) {
+    if (--budget.left < 0) yield;
+    for (const [dx, dz] of HORIZONTAL) {
+      const c = cells.canon(list[i]![0] + dx, list[i]![1] + dz);
+      if (!c || members.size >= CANAL_MAX) continue;
+      const key = keyOf(c.x, y, c.z);
+      if (members.has(key) || !isFloor(cells, c.x, y, c.z)) continue;
+      if (taken(key)) return false;
+      members.add(key);
+      list.push([c.x, c.z]);
+    }
+  }
+  for (const [mx, mz] of list) {
+    if (--budget.left < 0) yield;
+    let emitting = emits(mx, y, mz);
+    while (emitting === undefined) {
+      yield;
+      emitting = emits(mx, y, mz);
+    }
+    if (emitting) zone.emitters.push(keyOf(mx, y, mz));
+  }
+  if (zone.emitters.length === 0) return true;
+
+  for (const key of (yield* spread(cells, zone, zone.emitters, members, budget)).keys()) {
+    zone.wet.add(key);
+    zone.levels.set(key, FLUID_LEVELS);
+  }
+  // L'eau sort des cases couvertes, et des obstacles naturels qu'elles touchent : ils ne changent rien aux sorties.
+  const outlets = new Set<number>();
+  for (const key of zone.wet) {
+    if (--budget.left < 0) yield;
+    outlets.add(key);
+    const [wx, , wz] = decode(key);
+    for (const [dx, dz] of HORIZONTAL) {
+      const c = cells.canon(wx + dx, wz + dz);
+      if (c && members.has(keyOf(c.x, y, c.z))) outlets.add(keyOf(c.x, y, c.z));
+    }
+  }
+
+  const member = (mx: number, mz: number): boolean => {
+    const c = cells.canon(mx, mz);
+    return !!c && members.has(keyOf(c.x, y, c.z));
+  };
+  const offer = (ox: number, oz: number, level: number): void => {
+    const c = cells.canon(ox, oz);
+    if (!c || level <= 0) return;
+    const key = keyOf(c.x, y, c.z);
+    if (!members.has(key) && level > (offers.get(key) ?? 0)) offers.set(key, level);
+  };
+  for (const key of outlets) {
+    if (--budget.left < 0) yield;
+    const [ox, , oz] = decode(key);
+    for (let i = 0; i < HORIZONTAL.length; i++) {
+      const [ax, az] = HORIZONTAL[i]!;
+      if (member(ox + ax, oz + az)) continue;
+      budget.left -= SIDE;
+      for (let d = 1; d <= SIDE && !member(ox + d * ax, oz + d * az); d++) offer(ox + d * ax, oz + d * az, levelAt(d / (SIDE + 1)));
+      // Coin : la voisine du quart de tour suivant est libre aussi.
+      const [bx, bz] = HORIZONTAL[(i + 1) % HORIZONTAL.length]!;
+      if (member(ox + bx, oz + bz)) continue;
+      budget.left -= SIDE * SIDE;
+      for (let a = 1; a <= SIDE; a++) {
+        for (let b = 1; b <= SIDE; b++) offer(ox + a * ax + b * bx, oz + a * az + b * bz, levelAt(Math.max(Math.max(a, b) / (SIDE + 1), (a + b) / AXIS)));
+      }
+    }
+  }
+  // Axes : depuis la dernière case de canal dans chaque direction à partir de la source. Le bout d'une ligne n'est cherché et servi qu'une fois.
+  const tips = HORIZONTAL.map(() => new Map<number, number>());
+  const served = new Set<number>();
+  for (const source of zone.emitters) {
+    for (let i = 0; i < HORIZONTAL.length; i++) {
+      if (--budget.left < 0) yield;
+      const [ax, az] = HORIZONTAL[i]!;
+      const known = tips[i]!;
+      const path: number[] = [];
+      let key = source;
+      while (!known.has(key) && path.length < members.size) {
+        const [px, , pz] = decode(key);
+        const c = cells.canon(px + ax, pz + az);
+        if (!c || !members.has(keyOf(c.x, y, c.z))) break;
+        path.push(key);
+        key = keyOf(c.x, y, c.z);
+        if (--budget.left < 0) yield;
+      }
+      const tip = known.get(key) ?? key;
+      for (const passed of path) known.set(passed, tip);
+      known.set(key, tip);
+      if (served.has(tip * HORIZONTAL.length + i)) continue;
+      served.add(tip * HORIZONTAL.length + i);
+      const [tx, , tz] = decode(tip);
+      // Largeur du canal au bout de l'axe : au-delà, le débord latéral est limité à `SIDE`.
+      const run = (sign: number): number => {
+        let n = 0;
+        while (n < AXIS && member(tx - (n + 1) * sign * az, tz + (n + 1) * sign * ax)) n++;
+        return n;
+      };
+      const [low, high] = [run(-1), run(1)];
+      budget.left -= AXIS * AXIS;
+      for (let a = 1; a <= AXIS; a++) {
+        for (let b = a - AXIS; b <= AXIS - a; b++) {
+          const aside = Math.max(0, -low - b, b - high);
+          offer(tx + a * ax - b * az, tz + a * az + b * ax, levelAt(Math.max((a + Math.abs(b)) / (AXIS + 1), aside / (SIDE + 1))));
+        }
+      }
+    }
+  }
+  // Les sorties ne traversent pas un bloc, et ne s'étendent pas au-delà d'une case au-dessus du vide. Des plus hautes aux plus basses, chacune
+  // reste sous la case qui l'alimente : le niveau visé est toujours atteignable, quel que soit l'ordre des changements.
+  const fronts: number[][] = Array.from({ length: FLUID_LEVELS + 1 }, () => []);
+  fronts[FLUID_LEVELS] = [...outlets];
+  for (let level = FLUID_LEVELS; level > 1; level--) {
+    for (const from of fronts[level]!) {
+      if (level < FLUID_LEVELS && zone.levels.get(from) !== level) continue; // atteinte depuis plus haut
+      if (--budget.left < 0) yield;
+      const [qx, , qz] = decode(from);
+      for (const [dx, dz] of HORIZONTAL) {
+        const c = cells.canon(qx + dx, qz + dz);
+        if (!c) continue;
+        const key = keyOf(c.x, y, c.z);
+        const offered = offers.get(key);
+        if (offered === undefined || cells.nature(c.x, y, c.z) === "sol") continue;
+        const reached = Math.min(offered, level - 1);
+        if (reached <= (zone.levels.get(key) ?? 0)) continue;
+        zone.levels.set(key, reached);
+        if (cells.nature(c.x, y - 1, c.z) === "sol") fronts[reached]!.push(key);
+      }
+    }
+  }
+  return true;
+}
+
+/** Pas d'eau, depuis `from`, de chaque case de `within` qu'aucun bloc ne sépare d'elles. */
+function* spread(cells: CanalCells, zone: CanalZone, from: readonly number[], within: ReadonlySet<number>, budget: Budget): Generator<void, Map<number, number>> {
+  const out = new Map<number, number>(from.map((key) => [key, 0]));
+  const queue = [...from];
+  for (let i = 0; i < queue.length; i++) {
+    if (--budget.left < 0) yield;
+    const [x, , z] = decode(queue[i]!);
+    for (const [dx, dz] of HORIZONTAL) {
+      const c = cells.canon(x + dx, z + dz);
+      if (!c) continue;
+      const key = keyOf(c.x, zone.y, c.z);
+      if (out.has(key) || !within.has(key) || cells.nature(c.x, zone.y, c.z) === "sol") continue;
+      out.set(key, out.get(queue[i]!)! + 1);
+      queue.push(key);
+    }
+  }
+  return out;
+}
+
+/**
+ * Régions connues. Rien n'est enregistré : elles se relisent dans les blocs. Une région périmée reste servie telle quelle pendant que la
+ * nouvelle se calcule ; seules les cases d'une région jamais calculée attendent.
+ */
+export class Canals {
+  private readonly zones = new Set<CanalZone>();
+  private readonly byCell = new Map<number, CanalZone>();
+  /** Cases de canal par tuile. */
+  private readonly floors = new Map<number, number[]>();
+  /** Régions qui peuvent alimenter les cases d'une tuile. */
+  private readonly near = new Map<number, CanalZone[]>();
+  private builds: Build[] = [];
+  /** Régions à relire. */
+  private readonly stale = new Set<CanalZone>();
+  private renewal?: Generator<void, void>;
+  /** Le terrain a changé sous la relecture en cours : elle sera refaite. */
+  private renewalStale = false;
+  private renewing: Build[] = [];
+  /** Retrait en cours : battement à partir duquel une case de région peut baisser. */
+  readonly holds = new Map<number, number>();
+  private readonly budget: Budget = { left: CANAL_STEP };
+  private beat = 0;
+  private wake: (key: number) => void = () => {};
+
+  constructor(private readonly cells: CanalCells, private readonly emits: Emits) {}
+
+  get pending(): number {
+    return this.builds.length + this.stale.size + (this.renewal ? 1 : 0);
+  }
+
+  /** Niveau qu'un canal donne à la case ; undefined s'il faut attendre. */
+  level(x: number, y: number, z: number): number | undefined {
+    const zones = this.zonesNear(x, y, z);
+    if (!zones) return undefined;
+    const key = keyOf(x, y, z);
+    let best = 0;
+    for (const zone of zones) best = Math.max(best, zone.levels.get(key) ?? 0);
+    return best;
+  }
+
+  /** Terrain, source ou pied changé en (x, y, z) : les régions qui le touchent sont à relire. */
+  changed(x: number, y: number, z: number): void {
+    const keys: number[] = [];
+    for (const [dx, dz] of [[0, 0], ...HORIZONTAL] as const) {
+      const c = this.cells.canon(x + dx, z + dz);
+      if (c) keys.push(keyOf(c.x, y, c.z), keyOf(c.x, y + 1, c.z));
+    }
+    const own = this.cells.canon(x, z);
+    if (own) for (const cy of [y, y + 1]) this.floors.delete(this.tileOf(own.x, cy, own.z));
+    this.near.clear();
+    for (const zone of this.zones) if (keys.some((key) => zone.members.has(key) || zone.levels.has(key))) this.stale.add(zone);
+    const touches = (b: Build) => keys.some((key) => b.zone.members.has(key) || b.offers.has(key));
+    for (const b of this.builds) b.stale ||= touches(b);
+    if (this.renewal) this.renewalStale ||= this.renewing.some(touches);
+  }
+
+  /** Un pas : avance les calculs en cours. `wake` reçoit les cases dont le niveau change. */
+  step(beat: number, wake: (key: number) => void): void {
+    this.beat = beat;
+    this.wake = wake;
+    this.budget.left = CANAL_STEP;
+    this.builds = this.builds.filter((b) => {
+      const next = b.work.next();
+      if (!next.done) return true;
+      if (next.value) this.register(b);
+      return false;
+    });
+    if (!this.renewal && this.stale.size > 0) {
+      this.renewalStale = false;
+      this.renewing = [];
+      this.renewal = this.renew([...this.stale]);
+      this.stale.clear();
+    }
+    if (this.renewal?.next().done) this.renewal = undefined;
+  }
+
+  private register(b: Build): void {
+    this.zones.add(b.zone);
+    for (const member of b.zone.members) this.byCell.set(member, b.zone);
+    this.near.clear();
+    if (b.stale) this.stale.add(b.zone);
+  }
+
+  private start(x: number, y: number, z: number, others: readonly Build[]): Build {
+    const zone: CanalZone = { y, members: new Set(), emitters: [], wet: new Set(), levels: new Map() };
+    const offers = new Map<number, number>();
+    const taken = (key: number) => others.some((b) => b.zone.members.has(key));
+    return { zone, offers, stale: false, work: build(this.cells, zone, offers, x, z, this.emits, this.budget, taken) };
+  }
+
+  /** Relit les régions périmées, puis les remplace d'un coup : réveille les cases dont le niveau change et ordonne le retrait depuis la source perdue. */
+  private *renew(olds: CanalZone[]): Generator<void, void> {
+    const after: CanalZone[] = [];
+    for (const old of olds) {
+      for (const key of old.members) {
+        const [x, y, z] = decode(key);
+        if (!isFloor(this.cells, x, y, z) || after.some((zone) => zone.members.has(key))) continue;
+        const b = this.start(x, y, z, []);
+        this.renewing.push(b);
+        yield* b.work;
+        after.push(b.zone);
+      }
+    }
+    // Deux régions réunies : celles que les nouvelles recouvrent sont remplacées avec elles.
+    const before = new Set(olds);
+    for (const zone of after) for (const key of zone.members) if (this.byCell.has(key)) before.add(this.byCell.get(key)!);
+    const level = (zones: Iterable<CanalZone>, key: number) => {
+      let best = 0;
+      for (const zone of zones) best = Math.max(best, zone.levels.get(key) ?? 0);
+      return best;
+    };
+    const woken: number[] = [];
+    const seen = new Set<number>();
+    for (const zone of [...before, ...after]) {
+      for (const key of zone.levels.keys()) {
+        if (seen.has(key)) continue;
+        seen.add(key);
+        if (--this.budget.left < 0) yield;
+        if (level(before, key) !== level(after, key)) woken.push(key);
+      }
+    }
+    const held: [number, number][] = [];
+    for (const zone of before) {
+      const lost = zone.emitters.filter((key) => !after.some((z) => z.emitters.includes(key)));
+      if (lost.length === 0) continue;
+      for (const [key, steps] of yield* spread(this.cells, zone, lost, zone.wet, this.budget)) {
+        if (zone.wet.has(key) && !after.some((z) => z.wet.has(key))) held.push([key, steps]);
+      }
+    }
+    for (const zone of before) {
+      this.zones.delete(zone);
+      this.stale.delete(zone);
+      for (const key of zone.members) this.byCell.delete(key);
+    }
+    for (const zone of after) {
+      this.zones.add(zone);
+      for (const key of zone.members) this.byCell.set(key, zone);
+      if (this.renewalStale) this.stale.add(zone);
+    }
+    this.near.clear();
+    for (const [key, steps] of held) {
+      this.holds.set(key, this.beat + steps);
+      this.wake(key);
+    }
+    for (const key of woken) this.wake(key);
+    this.renewing = [];
+  }
+
+  private tileOf(x: number, y: number, z: number): number {
+    return keyOf(Math.floor(x / TILE), y, Math.floor(z / TILE));
+  }
+
+  private floorsOf(tile: number): number[] {
+    let list = this.floors.get(tile);
+    if (list) return list;
+    if (this.floors.size > TILES_MAX) this.floors.clear();
+    list = [];
+    const [tx, y, tz] = decode(tile);
+    for (let z = tz * TILE; z < (tz + 1) * TILE; z++) {
+      for (let x = tx * TILE; x < (tx + 1) * TILE; x++) {
+        const c = this.cells.canon(x, z);
+        if (c && c.x === x && c.z === z && isFloor(this.cells, x, y, z)) list.push(keyOf(x, y, z));
+      }
+    }
+    this.floors.set(tile, list);
+    return list;
+  }
+
+  /** Région d'une case de canal ; undefined tant qu'elle n'est pas calculée. */
+  private zoneOf(key: number): CanalZone | undefined {
+    const known = this.byCell.get(key);
+    if (known) return known;
+    if (this.builds.length >= BUILDS_MAX || this.builds.some((b) => b.zone.members.has(key))) return undefined;
+    const [x, y, z] = decode(key);
+    const b = this.start(x, y, z, this.builds);
+    const next = b.work.next();
+    if (!next.done) {
+      this.builds.push(b);
+      return undefined;
+    }
+    if (!next.value) return undefined;
+    this.register(b);
+    return b.zone;
+  }
+
+  private zonesNear(x: number, y: number, z: number): CanalZone[] | undefined {
+    const tile = this.tileOf(x, y, z);
+    let zones = this.near.get(tile);
+    if (zones) return zones;
+    const tiles = new Set<number>();
+    for (const dx of [-TILE, 0, TILE]) {
+      for (const dz of [-TILE, 0, TILE]) {
+        const c = this.cells.canon(x + dx, z + dz);
+        if (c) tiles.add(this.tileOf(c.x, y, c.z));
+      }
+    }
+    const found = new Set<CanalZone>();
+    for (const t of tiles) {
+      for (const key of this.floorsOf(t)) {
+        const zone = this.zoneOf(key);
+        if (!zone) return undefined;
+        found.add(zone);
+      }
+    }
+    zones = [...found];
+    this.near.set(tile, zones);
+    return zones;
+  }
+}

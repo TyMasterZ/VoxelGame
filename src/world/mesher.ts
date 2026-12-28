@@ -317,11 +317,13 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
   };
   /**
    * Vrai si ce coin est au bord d'un vide ou d'une eau en contrebas : une case posée le touche, et une case vide sans sol aussi. Toute la largeur
-   * d'un cours descend ainsi au ras du bord, au lieu de s'y arrêter par une paroi. Une source garde sa hauteur.
+   * d'un cours descend ainsi au ras du bord, au lieu de s'y arrêter par une paroi. Une source garde sa hauteur, et une nappe aussi basse
+   * que son bord aussi : à plat sur le sol, elle clignoterait avec lui.
    */
   const brink = (x: number, y: number, z: number, fluid: string): boolean => {
     let ends = false;
     let edge = false;
+    let high = registry.fluidDef(fluid)?.sheet !== true;
     for (let k = 0; k < 4; k++) {
       const cx = x - (k & 1);
       const cz = z - (k >> 1);
@@ -329,9 +331,10 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
       if (here?.fluid === fluid) {
         if (here.source || here.level === FLUID_LEVELS || fluidAt(cx, y + 1, cz)?.fluid === fluid) return false;
         ends ||= posed(cx, y, cz);
+        high ||= here.level > EDGE_HEIGHT * FLUID_LEVELS;
       } else if (!edge) edge = vacant(cx, y, cz) && !posed(cx, y, cz);
     }
-    return ends && edge;
+    return ends && edge && high;
   };
   /**
    * Vrai si, à ce coin, une nappe passe le bord d'un vide entre deux parois : une case posée et une case suspendue s'y touchent, sans sol à

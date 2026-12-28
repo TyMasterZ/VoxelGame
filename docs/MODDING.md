@@ -48,6 +48,7 @@ Seuls ces fichiers sont lus (le reste du dossier est ignoré) ; les fichiers tex
 - `top` : couleur (`"#rrggbb"` ou entier), obligatoire sauf si le bloc a une texture ; `side` et `bottom` valent `top` par défaut. La couleur sert aux faces sans texture.
 - `texture` : nom d'une texture appliquée à toutes les faces. `textures` : `{ "top": …, "side": …, "bottom": … }` pour les distinguer ; `side` vaut `top` par défaut, `bottom` vaut `side`. Un nom `rubis` désigne le fichier `textures/rubis.png` du mod.
 - `solid` (défaut `true`), `transparent` (défaut `false`).
+- `canal` (défaut `false`, exige `solid`) : sur ce bloc, l'eau couvre tout le canal à plat ; bordé de canal (fond et côtés), il fait un réservoir qui garde son eau.
 - Aucun plafond de nombre de blocs (par mod ni au total). Un bloc est identifié par son nom `mod:nom` ; l'entier interne n'est qu'un index local (jamais échangé ni enregistré). Seules les tailles en octets ci-dessous limitent un mod.
 
 ## Textures

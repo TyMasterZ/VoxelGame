@@ -5,6 +5,7 @@ import { RateLimit } from "../modding/scripted";
 import { FLUID_LEVELS } from "../world/blocks";
 import { CHUNK_SIZE } from "../world/chunk";
 import {
+  MAX_BATCH_BYTES,
   MAX_BATCH_CELLS,
   MAX_BATCH_CHUNKS,
   type EditChunkMsg,
@@ -23,6 +24,10 @@ import { nearest } from "../world/topology";
 import { RemotePlayer } from "./remotePlayers";
 import type { Session } from "./session";
 import type { Connection } from "./transport";
+
+/** Octets d'un nombre ou d'un texte dans un message JSON, virgule comprise. */
+const digits = (value: number): number => String(value).length + 1;
+const encodedSize = (text: string): number => new TextEncoder().encode(JSON.stringify(text)).length + 1;
 
 /** Marge sur la portée pour absorber la latence et les 20 Hz d'envoi de position. */
 const REACH_SLACK = 4;
@@ -72,7 +77,7 @@ interface ClientEntry {
   /** Date du dernier message reçu. */
   lastSeen: number;
   /** Synchronisation du journal en cours vers ce client : chunks modifiés restant à envoyer (plus proches d'abord). */
-  sync: { keys: string[]; pos: number } | null;
+  sync: { keys: string[]; pos: number; from: number } | null;
 }
 
 /**
@@ -151,24 +156,32 @@ export class HostSession implements Session {
     this.broadcast({ t: "setBlock", x, y, z, b: this.game.world.registry.get(blockId).name });
   }
 
-  /** Diffuse les changements de la simulation de fluides, par lots de MAX_BATCH_CELLS cellules. */
+  /** Diffuse les changements de la simulation de fluides, par lots de MAX_BATCH_CELLS cellules et de MAX_BATCH_BYTES octets au plus. */
   sendBlocks(changes: readonly { x: number; y: number; z: number; id: number }[]): void {
     const registry = this.game.world.registry;
-    for (let start = 0; start < changes.length; start += MAX_BATCH_CELLS) {
-      const names: string[] = [];
-      const index = new Map<number, number>();
-      const cells: number[] = [];
-      for (const c of changes.slice(start, start + MAX_BATCH_CELLS)) {
-        let n = index.get(c.id);
-        if (n === undefined) {
-          n = names.length;
-          names.push(registry.get(c.id).name);
-          index.set(c.id, n);
-        }
-        cells.push(c.x, c.y, c.z, n);
+    let names: string[] = [];
+    let index = new Map<number, number>();
+    let cells: number[] = [];
+    let bytes = 0;
+    for (const c of changes) {
+      // La cellule, et le nom du bloc s'il est nouveau dans le lot.
+      let size = digits(c.x) + digits(c.y) + digits(c.z) + digits(index.get(c.id) ?? names.length);
+      if (!index.has(c.id)) size += encodedSize(registry.get(c.id).name);
+      if (cells.length >= MAX_BATCH_CELLS * 4 || (cells.length > 0 && bytes + size > MAX_BATCH_BYTES)) {
+        this.broadcast({ t: "blocks", names, cells });
+        [names, index, cells, bytes] = [[], new Map(), [], 0];
+        size = digits(c.x) + digits(c.y) + digits(c.z) + digits(0) + encodedSize(registry.get(c.id).name);
       }
-      this.broadcast({ t: "blocks", names, cells });
+      let n = index.get(c.id);
+      if (n === undefined) {
+        n = names.length;
+        names.push(registry.get(c.id).name);
+        index.set(c.id, n);
+      }
+      cells.push(c.x, c.y, c.z, n);
+      bytes += size;
     }
+    if (cells.length > 0) this.broadcast({ t: "blocks", names, cells });
   }
 
   tick(dt: number): void {
@@ -192,7 +205,10 @@ export class HostSession implements Session {
     }
   }
 
-  /** Envoie au plus un lot de modifications : le journal est lu à l'envoi, donc jamais périmé par rapport aux modifications en direct déjà parties. */
+  /**
+   * Envoie au plus un lot de modifications : le journal est lu à l'envoi, donc jamais périmé par rapport aux modifications en direct déjà parties.
+   * Un chunk trop gros pour un message part en plusieurs lots, dans l'ordre de ses cellules.
+   */
   private syncStep(e: ClientEntry & { id: number }): void {
     const sync = e.sync!;
     const world = this.game.world;
@@ -200,28 +216,36 @@ export class HostSession implements Session {
     const nameIndex = new Map<string, number>();
     const chunks: EditChunkMsg[] = [];
     let cells = 0;
-    while (sync.pos < sync.keys.length && chunks.length < MAX_BATCH_CHUNKS) {
+    let bytes = 0;
+    let full = false;
+    while (!full && sync.pos < sync.keys.length && chunks.length < MAX_BATCH_CHUNKS) {
       const key = sync.keys[sync.pos]!;
-      const list = world.chunkEdits(key);
-      if (cells + list.length > MAX_BATCH_CELLS) {
-        if (chunks.length > 0) break;
-      }
-      sync.pos++;
-      if (list.length === 0) continue;
+      const list = world.chunkEdits(key).filter(([index]) => index >= sync.from).sort((a, b) => a[0] - b[0]);
       const [cx, cy, cz] = key.split(",").map(Number) as [number, number, number];
       const flat: number[] = [];
+      bytes += digits(cx) + digits(cy) + digits(cz) + 6;
       for (const [index, id] of list) {
         const name = world.registry.get(id).name;
         let n = nameIndex.get(name);
+        const size = digits(index) + digits(n ?? names.length) + (n === undefined ? encodedSize(name) : 0);
+        if (cells > 0 && (cells >= MAX_BATCH_CELLS || bytes + size > MAX_BATCH_BYTES)) {
+          full = true;
+          break;
+        }
         if (n === undefined) {
           n = names.length;
           names.push(name);
           nameIndex.set(name, n);
         }
         flat.push(index, n);
+        bytes += size;
+        cells++;
       }
-      chunks.push([cx, cy, cz, flat]);
-      cells += list.length;
+      if (flat.length > 0) chunks.push([cx, cy, cz, flat]);
+      if (!full) {
+        sync.pos++;
+        sync.from = 0;
+      } else if (flat.length > 0) sync.from = flat[flat.length - 2]! + 1;
     }
     if (chunks.length > 0) e.conn.send({ t: "edits", names, chunks } satisfies HostMsg);
     if (sync.pos >= sync.keys.length) {
@@ -321,7 +345,7 @@ export class HostSession implements Session {
       return { key, d: Math.hypot(cx - scx, cy - scy, cz - scz) };
     });
     keys.sort((a, b) => a.d - b.d);
-    entry.sync = { keys: keys.map((k) => k.key), pos: 0 };
+    entry.sync = { keys: keys.map((k) => k.key), pos: 0, from: 0 };
 
     entry.conn.send({ t: "welcome", v: PROTOCOL_VERSION, id, seed: this.seed, ...(world.profile ? { world: world.profile } : {}), name, players, editChunks: keys.length, mods: this.mods } satisfies HostMsg);
     this.broadcast({ t: "join", p: { id, name, state: spawn } }, id);
