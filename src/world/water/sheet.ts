@@ -1,8 +1,8 @@
 /**
  * Nappe d'UNE source sur sol naturel, dans son carré de 15 × 15. Le pas d'une case est le plus court chemin à 4 voisines depuis la source,
  * sans traverser de bloc. Ombre : si le segment droit source-case traverse l'intérieur d'un bloc, le pas vaut au moins la distance de
- * Manhattan + `SHADOW_EXTRA`. Niveau = celui de la source - 2 × pas. L'eau qui
- * sort d'un passage étroit entre deux blocs continue tout droit sans subir leur ombre. Une case a toujours un pas de plus au moins que la voisine qui l'alimente : ni îlot, ni trou sec au milieu de l'eau.
+ * Manhattan + `SHADOW_EXTRA`. Niveau = celui de la source - 2 × pas. Un bloc
+ * qui borde un passage étroit ne fait pas d'ombre : l'eau se rouvre derrière. Une case a toujours un pas de plus au moins que la voisine qui l'alimente : ni îlot, ni trou sec au milieu de l'eau.
  * La nappe ne dépend que du terrain et de la source : l'eau ne peut pas s'entretenir seule.
  */
 import { HORIZONTAL, keyOf } from "../cellKey";
@@ -18,7 +18,7 @@ export interface SheetCells {
 export const REACH = 7;
 /** Détour minimal (en pas, au-delà de la distance de Manhattan) d'une case cachée derrière un bloc. À régler en jeu. */
 export const SHADOW_EXTRA = 2;
-/** Largeur maximale d'un passage entre deux blocs : l'eau qui en sort continue tout droit, sans ombre. */
+/** Largeur maximale d'un passage entre deux blocs alignés : ceux qui le bordent ne font pas d'ombre. */
 export const GAP_MAX = 3;
 /** Perte de niveau par pas. */
 const SLOPE = 2;
@@ -76,22 +76,19 @@ export function sheet(cells: SheetCells, x: number, y: number, z: number, level:
     }
     return known;
   };
-  /** Vrai si la case est dans un passage d'au plus `GAP_MAX` cases entre deux blocs alignés selon (sx, sz). Un bloc hors de portée ne compte pas. */
-  const inGap = (dx: number, dz: number, sx: number, sz: number): boolean => {
-    const side = (sign: number): number => {
-      for (let n = 1; n <= GAP_MAX; n++) {
-        const bx = dx + sign * n * sx;
-        const bz = dz + sign * n * sz;
-        if (Math.abs(bx) + Math.abs(bz) > REACH) return Infinity;
-        if (wall(bx, bz)) return n;
+  /** Vrai si le bloc fait de l'ombre : il ne borde pas un passage de 1 à `GAP_MAX` cases. Un bloc hors de portée ne compte pas. */
+  const shades = (bx: number, bz: number): boolean =>
+    wall(bx, bz) &&
+    !HORIZONTAL.some(([ax, az]) => {
+      for (let n = 1; n <= GAP_MAX + 1; n++) {
+        const dx = bx + n * ax;
+        const dz = bz + n * az;
+        if (Math.abs(dx) + Math.abs(dz) > REACH) return false;
+        if (wall(dx, dz)) return n > 1;
       }
-      return Infinity;
-    };
-    return side(1) + side(-1) - 1 <= GAP_MAX;
-  };
+      return false;
+    });
   const steps: (number | undefined)[] = [];
-  /** Directions (un bit par voisine de `HORIZONTAL`) dans lesquelles l'eau d'une case continue sans ombre. */
-  const jets: number[] = [];
   steps[indexOf(0, 0)] = 0;
   // Cases par pas, du plus proche au plus lointain : chacune prend le plus petit pas possible, une de plus au moins que celle qui l'alimente.
   const fronts: [number, number][][] = Array.from({ length: REACH + 1 }, () => []);
@@ -107,19 +104,15 @@ export function sheet(cells: SheetCells, x: number, y: number, z: number, level:
         out.set(key, Math.max(out.get(key) ?? 0, reached));
         if (cells.nature(c.x, y - 1, c.z) !== "sol") continue;
       }
-      for (const [n, [ax, az]] of HORIZONTAL.entries()) {
+      for (const [ax, az] of HORIZONTAL) {
         const dx = fx + ax;
         const dz = fz + az;
         const direct = Math.abs(dx) + Math.abs(dz);
         if (direct > REACH || wall(dx, dz)) continue;
         const i = indexOf(dx, dz);
-        const jet = step > 0 && (((jets[indexOf(fx, fz)] ?? 0) >> n) % 2 === 1 || inGap(fx, fz, az, ax));
-        const shaded = !jet && CROSSED.get(i)!.some(([bx, bz]) => wall(bx, bz));
+        const shaded = CROSSED.get(i)!.some(([bx, bz]) => shades(bx, bz));
         const next = Math.max(step + 1, shaded ? direct + SHADOW_EXTRA : 0);
-        const known = steps[i] ?? Infinity;
-        if (next > REACH || known < next) continue;
-        jets[i] = (known === next ? (jets[i] ?? 0) : 0) | (jet ? 1 << n : 0);
-        if (known === next) continue;
+        if (next > REACH || (steps[i] ?? Infinity) <= next) continue;
         steps[i] = next;
         fronts[next]!.push([dx, dz]);
       }
