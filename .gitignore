@@ -1,3 +1,7 @@
+# Fichiers propres à Claude : en local seulement
+/CLAUDE.md
+/CLAUDE.local.md
+/.claude/
 node_modules
 dist
 sim/out
