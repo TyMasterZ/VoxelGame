@@ -1,4 +1,4 @@
-import { type BlockRegistry, FLUID_LEVELS } from "./blocks";
+import type { BlockRegistry } from "./blocks";
 import { CHUNK_SIZE, WORLD_MIN_Y, type Chunk } from "./chunk";
 import { hash2 } from "./noise";
 import { type Column, Hydrology, LAND_TOP, SEA_SURFACE } from "./rivers";
@@ -9,39 +9,41 @@ const WIDE = CHUNK_SIZE + 2;
 /** Altitudes à partir desquelles la roche, puis la neige, remplacent l'herbe. */
 const ROCK_LINE = 74;
 const SNOW_LINE = 96;
-/** Niveau d'eau du rideau d'une chute, et de la première case sous le bord. */
-const CURTAIN_LEVEL = 8;
 
 /** Colonne prête à être posée. */
 interface Built {
   /** Dernier bloc de sol. */
   top: number;
-  /** Altitude de la surface de l'eau (dessus du dernier bloc d'eau, en seizièmes de bloc), ou null. */
+  /** Altitude de la surface de l'eau (dessus du dernier bloc d'eau), ou null. */
   water: number | null;
-  /** Dernière case du rideau d'eau qui tombe d'une voisine plus haute, ou null. */
-  curtain: number | null;
+  /** Première case d'eau ouverte sur le côté (l'eau voisine est plus basse) ; au-dessus de la surface s'il n'y en a pas. */
+  open: number;
   surface: number;
   under: number;
 }
 
 const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]] as const;
 /** Dernière case d'eau d'une surface d'altitude `s`. */
-const topCell = (s: number): number => Math.ceil(s) - 1;
+const topCell = (s: number): number => s - 1;
+
+export interface Landscape {
+  generate: (chunk: Chunk) => void;
+  /** Sources d'une colonne de chunks ouvertes sur le côté : d'elles part la pente des dénivelés (voir `World.openSources`). */
+  openSources: (cx: number, cz: number) => [number, number, number][];
+}
 
 /**
- * Paysages : montagnes, vallées, rivières en pente, lacs, marais et mer. L'eau générée est faite de sources (au repos, sans aucun calcul) : pleines
- * dans les lacs, à hauteur réglée dans les rivières, dont la surface descend ainsi en continu. Seul le rideau des chutes est de l'eau ordinaire.
- * Aucune eau n'est suspendue : la berge monte toujours au moins aussi haut que l'eau qu'elle retient.
+ * Paysages : montagnes, vallées, rivières, lacs, marais et mer. L'eau générée n'est faite que de sources pleines, au repos sans aucun calcul.
+ * Une rivière descend par marches : la source du haut est ouverte sur la case au-dessus de l'eau du bas, où la physique dessine la pente à
+ * l'approche d'un joueur. Aucune eau n'est suspendue : la berge monte toujours au moins aussi haut que l'eau qu'elle retient.
  */
-export function createLandscape(seed: number, registry: BlockRegistry, ores: readonly OreRule[] = []): (chunk: Chunk) => void {
+export function createLandscape(seed: number, registry: BlockRegistry, ores: readonly OreRule[] = []): Landscape {
   const grass = registry.require("base:grass");
   const dirt = registry.require("base:dirt");
   const stone = registry.require("base:stone");
   const sand = registry.require("base:sand");
   const snow = registry.require("base:snow");
-  const river = Array.from({ length: FLUID_LEVELS }, (_, i) => registry.riverBlock("base:water", i + 1));
-  const full = river[FLUID_LEVELS - 1]!;
-  const falling = registry.fluidBlock("base:water", CURTAIN_LEVEL);
+  const water = registry.fluidBlock("base:water", "source");
   const hydrology = new Hydrology(seed);
 
   const build = (cx: number, cz: number): Built[] => {
@@ -53,13 +55,16 @@ export function createLandscape(seed: number, registry: BlockRegistry, ores: rea
     for (let lz = 0; lz < CHUNK_SIZE; lz++) for (let lx = 0; lx < CHUNK_SIZE; lx++) {
       const c = raw[(lz + 1) * WIDE + lx + 1]!;
       let highest = -Infinity;
-      for (const [dx, dz] of DIRS) highest = Math.max(highest, raw[(lz + 1 + dz) * WIDE + lx + 1 + dx]!.water ?? -Infinity);
+      let lowest = Infinity;
+      for (const [dx, dz] of DIRS) {
+        const beside = raw[(lz + 1 + dz) * WIDE + lx + 1 + dx]!.water;
+        highest = Math.max(highest, beside ?? -Infinity);
+        lowest = Math.min(lowest, beside ?? Infinity);
+      }
       let top = Math.round(c.ground) - 1;
-      let curtain: number | null = null;
-      if (c.water !== null) {
-        top = Math.min(Math.floor(c.ground) - 1, topCell(c.water) - 1); // toujours au moins une case d'eau
-        if (topCell(highest) - topCell(c.water) >= 2) curtain = topCell(highest);
-      } else top = Math.max(top, topCell(highest)); // berge
+      if (c.water !== null) top = Math.min(Math.floor(c.ground) - 1, topCell(c.water) - 1); // toujours au moins une case d'eau
+      else top = Math.max(top, topCell(highest)); // berge
+      const open = Math.max(top, topCell(lowest)) + 1;
       const x = x0 + 1 + lx;
       const z = z0 + 1 + lz;
       const rough = (hash2(seed + 71, x, z) - 0.5) * 6; // les limites de la roche et de la neige sont irrégulières
@@ -71,7 +76,7 @@ export function createLandscape(seed: number, registry: BlockRegistry, ores: rea
         surface = snow;
         under = stone;
       } else if (top + rough > ROCK_LINE) surface = under = stone;
-      out.push({ top, water: c.water, curtain, surface, under });
+      out.push({ top, water: c.water, open, surface, under });
     }
     return out;
   };
@@ -89,7 +94,16 @@ export function createLandscape(seed: number, registry: BlockRegistry, ores: rea
     return c;
   };
 
-  return (chunk) => {
+  const openSources = (cx: number, cz: number): [number, number, number][] => {
+    const out: [number, number, number][] = [];
+    columnsOf(cx, cz).forEach((c, i) => {
+      if (c.water === null) return;
+      for (let y = c.open; y <= topCell(c.water); y++) out.push([cx * CHUNK_SIZE + (i % CHUNK_SIZE), y, cz * CHUNK_SIZE + Math.floor(i / CHUNK_SIZE)]);
+    });
+    return out;
+  };
+
+  const generate = (chunk: Chunk): void => {
     const baseY = chunk.cy * CHUNK_SIZE;
     const last = baseY + CHUNK_SIZE - 1;
     if (last < WORLD_MIN_Y || baseY > LAND_TOP) return;
@@ -103,9 +117,8 @@ export function createLandscape(seed: number, registry: BlockRegistry, ores: rea
         chunk.set(lx, y - baseY, lz, id);
       }
       if (c.water === null) continue;
-      const cell = topCell(c.water);
-      for (let y = Math.max(c.top + 1, baseY); y <= Math.min(cell, last); y++) chunk.set(lx, y - baseY, lz, y < cell ? full : river[Math.round((c.water - cell) * FLUID_LEVELS) - 1]!);
-      if (c.curtain !== null) for (let y = Math.max(cell + 1, baseY); y <= Math.min(c.curtain, last); y++) chunk.set(lx, y - baseY, lz, falling);
+      for (let y = Math.max(c.top + 1, baseY); y <= Math.min(topCell(c.water), last); y++) chunk.set(lx, y - baseY, lz, water);
     }
   };
+  return { generate, openSources };
 }

@@ -37,8 +37,10 @@ export const SILENCE_TIMEOUT_MS = 20_000;
 const MAX_INVALID_MESSAGES = 50;
 /** Vitesse maximale crédible d'un joueur (m/s) : chute terminale 50 m/s, plus de la marge. */
 export const MAX_PLAYER_SPEED = 60;
-/** Marge fixe (m) sur les déplacements : gigue réseau et sous-pas de la physique. */
+/** Réserve de départ (m) sur les déplacements : gigue réseau et sous-pas de la physique. */
 export const POSITION_SLACK = 8;
+/** Réserve maximale (m) : l'avance non utilisée qu'un joueur garde pour rattraper une latence irrégulière (2 s de vitesse maximale). */
+export const POSITION_RESERVE = 2 * MAX_PLAYER_SPEED;
 /** Modifications de blocs par seconde au-delà desquelles les demandes d'un client sont écartées. */
 const EDITS_PER_SECOND = 40;
 /** Messages par seconde (tous types) au-delà desquels un client est écarté. */
@@ -69,6 +71,8 @@ interface ClientEntry {
   state: PlayerState | null;
   /** Date de la dernière position acceptée (ms) : sert à borner la vitesse. */
   stateAt: number;
+  /** Distance (m) permise en plus de ce que donne le temps écoulé : dépensée par les déplacements, rechargée par le temps. */
+  reserve: number;
   connectedAt: number;
   invalid: number;
   chatLimit: RateLimit;
@@ -129,6 +133,7 @@ export class HostSession implements Session {
       name: "",
       state: null,
       stateAt: now,
+      reserve: POSITION_SLACK,
       connectedAt: now,
       invalid: 0,
       chatLimit: new RateLimit(5, 3000, this.now),
@@ -261,6 +266,7 @@ export class HostSession implements Session {
     const y = Game.surfaceY(this.game.world, x, z);
     e.state = { x, y, z, yaw, pitch: 0 };
     e.stateAt = this.now();
+    e.reserve = POSITION_SLACK;
     this.remotes.get(id)?.setTarget(e.state);
     e.conn.send({ t: "tp", x, z, yaw } satisfies HostMsg);
   }
@@ -362,20 +368,24 @@ export class HostSession implements Session {
   /** Accepte une position seulement si elle est atteignable à vitesse humaine depuis la précédente. */
   private updateState(entry: ClientEntry & { id: number; state: PlayerState }, s: PlayerState): void {
     const now = this.now();
-    const elapsed = Math.max(0, now - entry.stateAt) / 1000;
+    const available = entry.reserve + (MAX_PLAYER_SPEED * Math.max(0, now - entry.stateAt)) / 1000;
     // Sur un tore, passer le bord est un saut d'un côté du monde à l'autre : on mesure l'écart sur la copie la plus proche.
-    const period = this.game.world.topology?.period ?? 0;
+    const world = this.game.world;
+    const period = world.topology?.period ?? 0;
     const moved = Math.hypot(nearest(s.x - entry.state.x, period), s.y - entry.state.y, nearest(s.z - entry.state.z, period));
     // Retour au point d'apparition (zone de sécurité, chute dans le vide) : seul saut accepté.
     const [sx, , sz] = this.game.spawn;
     const respawn = Math.hypot(nearest(s.x - sx, period), nearest(s.z - sz, period)) < 3;
-    if (!respawn && moved > MAX_PLAYER_SPEED * elapsed + POSITION_SLACK) {
-      // Téléportation : la position est ignorée (et la date conservée, la tolérance grandit avec le temps).
+    // Sous le fond ou au-dessus du plafond, même au point d'apparition.
+    const outside = s.y < world.yMin - POSITION_SLACK || s.y > world.yMax + POSITION_SLACK;
+    if (outside || (!respawn && moved > available)) {
+      // Téléportation : la position est ignorée (date et réserve conservées, la tolérance grandit avec le temps).
       if (++entry.invalid > MAX_INVALID_MESSAGES) entry.conn.close();
       return;
     }
     entry.state = s;
     entry.stateAt = now;
+    entry.reserve = moved > available ? POSITION_SLACK : Math.min(POSITION_RESERVE, available - moved);
     this.remotes.get(entry.id)?.setTarget(s);
   }
 

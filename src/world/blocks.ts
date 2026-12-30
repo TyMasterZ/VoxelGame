@@ -92,7 +92,6 @@ export class BlockRegistry {
   private fluidDefs = new Map<string, FluidDef>();
   private fluidIds = new Map<string, number[]>();
   private sourceIds = new Map<string, number>();
-  private riverIds = new Map<string, readonly number[]>();
   private drainedIds = new Map<string, number>();
 
   constructor() {
@@ -147,17 +146,12 @@ export class BlockRegistry {
     this.ops.push({ fluid: def });
     this.inFluid = true;
     let source: number;
-    const rivers: number[] = [];
     let drained: number | undefined;
     try {
       for (let level = 1; level <= FLUID_LEVELS; level++) {
         ids.push(this.register({ name: `${def.name}_${level}`, solid: false, transparent: true, top: def.color, side: def.color, bottom: def.color, fluid: { fluid: def.name, level } }));
       }
       source = this.register({ name: `${def.name}_source`, solid: false, transparent: true, top: def.color, side: def.color, bottom: def.color, fluid: { fluid: def.name, level: FLUID_LEVELS, source: true } });
-      // Sources de rivière : inépuisables aussi, mais moins hautes ; une suite de niveaux dessine une rivière en pente.
-      for (let level = 1; level < FLUID_LEVELS; level++) {
-        rivers.push(this.register({ name: `${def.name}_river_${level}`, solid: false, transparent: true, top: def.color, side: def.color, bottom: def.color, fluid: { fluid: def.name, level, source: true } }));
-      }
       // Niveau 0 : jamais écrit dans le monde, il dessine une case qui se vide.
       if (def.sheet) drained = this.register({ name: `${def.name}_0`, solid: false, transparent: true, top: def.color, side: def.color, bottom: def.color, fluid: { fluid: def.name, level: 0 } });
     } finally {
@@ -166,7 +160,6 @@ export class BlockRegistry {
     this.fluidDefs.set(def.name, def);
     this.fluidIds.set(def.name, ids);
     this.sourceIds.set(def.name, source);
-    this.riverIds.set(def.name, [...rivers, source]);
     if (drained !== undefined) this.drainedIds.set(def.name, drained);
     return ids;
   }
@@ -183,13 +176,6 @@ export class BlockRegistry {
   fluidBlock(name: string, level: number | "source"): number {
     const id = level === "source" ? this.sourceIds.get(name) : this.fluidIds.get(name)?.[level - 1];
     if (id === undefined) throw new Error(`Fluide ou niveau inconnu : ${name} ${level}`);
-    return id;
-  }
-
-  /** Id de la source de rivière de ce fluide, haute de `level` seizièmes (1..FLUID_LEVELS ; la plus haute est la source ordinaire). */
-  riverBlock(name: string, level: number): number {
-    const id = this.riverIds.get(name)?.[level - 1];
-    if (id === undefined) throw new Error(`Fluide ou niveau inconnu : ${name} rivière ${level}`);
     return id;
   }
 

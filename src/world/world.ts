@@ -88,6 +88,11 @@ export class World {
 
   /** Monde borné ou tore : les coordonnées au-delà du bord sont résolues (mur invisible ou retour de l'autre côté). Absent : monde plat infini. */
   topology: Topology | null = null;
+  /**
+   * Sources générées ouvertes sur le côté, par colonne de chunks : la nappe les calcule à l'approche d'un joueur, sans que rien n'ait été
+   * modifié. Null : le relief n'en a pas (tore, premier générateur) ou son eau ne bouge qu'à côté d'un bloc modifié (monde de test).
+   */
+  openSources: ((cx: number, cz: number) => readonly (readonly [number, number, number])[]) | null = null;
   private scratch = { x: 0, z: 0 };
   private cornerBlock = 0;
 

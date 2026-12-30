@@ -6,7 +6,7 @@
 export type WorldProfile = { kind: "bounded"; faceChunks: number; /** Générateur du relief : `RELIEF` (montagnes, rivières, lacs) ; absent : le premier, gardé pour les parties qui l'utilisent. */ relief?: typeof RELIEF } | { kind: "torus"; faceChunks: number } | { kind: "test"; faceChunks: number };
 
 /** Version du générateur de relief des nouveaux mondes bornés. Les blocs non modifiés ne sont pas sauvegardés : un ancien monde doit garder le sien. */
-export const RELIEF = 2;
+export const RELIEF = 3;
 
 /** Profil d'un monde qui vient d'être créé. */
 export const newProfile = (kind: WorldProfile["kind"], faceChunks: number): WorldProfile => (kind === "bounded" ? { kind, faceChunks, relief: RELIEF } : { kind, faceChunks });
@@ -15,6 +15,13 @@ export const newProfile = (kind: WorldProfile["kind"], faceChunks: number): Worl
 export const MIN_FACE_CHUNKS = 32;
 export const MAX_FACE_CHUNKS = 10000;
 export const DEFAULT_FACE_CHUNKS = 64;
+
+/** Vrai pour le profil d'un monde créé avec une version antérieure du relief, qui ne peut plus être généré. */
+export function isOldRelief(raw: unknown): boolean {
+  if (typeof raw !== "object" || raw === null) return false;
+  const r = raw as Record<string, unknown>;
+  return r.kind === "bounded" && typeof r.relief === "number" && r.relief < RELIEF;
+}
 
 /** Valide un profil venu du disque ou du réseau (donnée non fiable). */
 export function parseProfile(raw: unknown): WorldProfile | null {

@@ -43,10 +43,11 @@ async function createWorld(seed: number, active: ActiveMods, profile: WorldProfi
   active.registerBlocks(registry);
   const ores = active.oreRules(registry).map(({ block, minY, maxY, chance }) => ({ block, minY, maxY, chance }));
   const terrain: TerrainSpec = { seed, profile, ores, ...(profile.kind === "test" ? { map: await loadTestMap(draft) } : {}) };
-  const { generate, topology } = createTerrain(terrain, registry);
+  const { generate, topology, openSources } = createTerrain(terrain, registry);
   const world = new World(registry, generate);
   world.profile = profile;
   world.topology = topology;
+  world.openSources = openSources ?? null;
   world.terrain = terrain;
   let game: Game;
   if (topology instanceof Torus) {

@@ -182,9 +182,9 @@ describe("nappe sur sol naturel", () => {
     expect(registry.get(world.getBlock(2, 0, 1)).fluid?.fluid).toBe("base:lava");
   });
 
-  test("petit monde généré : rien n'est écrit tant qu'on ne touche à rien", () => {
+  test("petit monde généré, sources ouvertes non branchées : rien n'est écrit tant qu'on ne touche à rien", () => {
     const registry = createDefaultRegistry();
-    const { generate, topology } = createTerrain({ seed: 3, profile: { kind: "bounded", faceChunks: 64, relief: 2 }, ores: [] }, registry);
+    const { generate, topology } = createTerrain({ seed: 3, profile: { kind: "bounded", faceChunks: 64, relief: 3 }, ores: [] }, registry);
     const world = new World(registry, generate);
     world.topology = topology;
     const engine = new FluidEngine(world);
@@ -217,7 +217,7 @@ describe("nappe sur sol naturel", () => {
     for (let i = 0; i < 100; i++) t.engine.step();
     expect(t.engine.water.work.cells - before).toBeLessThan(600); // le rivage proche, pas les 1 089 cases
     expect(t.engine.water.activeCount).toBe(0);
-    expect(t.level(R, 0)).toBe(14);
+    expect(t.level(R, 0)).toBe(FLUID_LEVELS); // entre des sources, la case se remplit entièrement
   });
 
   test("au bord du vide l'eau tombe et ne s'étale plus ; une source suspendue ne fait que tomber", () => {
@@ -784,7 +784,7 @@ describe("obstacles", () => {
     t.set(50, 0, AIR);
     for (let i = 0; i < 100; i++) t.engine.step();
     expect(t.engine.water.work.cells - before.cells).toBeLessThan(2000);
-    expect(t.level(50, 0)).toBe(14);
+    expect(t.level(50, 0)).toBe(FLUID_LEVELS); // entre deux sources
   });
 });
 

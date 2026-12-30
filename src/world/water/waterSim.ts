@@ -18,6 +18,8 @@ const TILE = 16;
 const SCAN_EVERY = 10;
 /** Au-delà de ce nombre de cases du journal lues pendant un pas, les chunks suivants attendent le pas d'après. */
 const SCAN_CELLS = 2048;
+/** Colonnes de chunks dont les sources ouvertes du relief sont lues par pas. */
+const COLUMNS_PER_STEP = 2;
 /** Tuiles de sources gardées en mémoire ; au-delà, la liste est refaite. */
 const TILES_MAX = 4096;
 
@@ -101,6 +103,13 @@ export class WaterSim {
   private readonly weak = new Set<number>();
   private readonly scanned = new Set<string>();
   private toScan: string[] = [];
+  /**
+   * Colonnes dont toutes les sources ouvertes du relief sont activées, sources encore hors de portée des autres colonnes lues, et colonnes à
+   * traiter (la plus proche à la fin).
+   */
+  private readonly opened = new Set<string>();
+  private readonly unopened = new Map<string, readonly (readonly [number, number, number])[]>();
+  private toOpen: [number, number][] = [];
   private phase = 0;
   private steps = 0;
   private writing = false;
@@ -154,8 +163,12 @@ export class WaterSim {
 
   /** Un pas (0,05 s) : calcule au plus `maxCells` cases du battement ; si elles ne suffisent pas, le battement s'allonge. */
   step(maxCells = 2048, viewers?: readonly Viewer[]): void {
-    if (this.steps++ % SCAN_EVERY === 0) this.findChunks(viewers);
+    if (this.steps++ % SCAN_EVERY === 0) {
+      this.findChunks(viewers);
+      this.findColumns(viewers);
+    }
     this.scan();
+    this.open(viewers);
     this.pools.period = this.world.topology?.period ?? 0;
     this.pools.step();
     this.origins.clear();
@@ -662,9 +675,21 @@ export class WaterSim {
       if (canal === undefined) return undefined;
       best = Math.max(best, canal);
       best = Math.max(best, this.outflowAt(x, y, z));
+      if (this.betweenSources(x, y, z)) best = FLUID_LEVELS;
     }
     this.targets.set(key, best);
     return best;
+  }
+
+  /** Vrai si au moins 2 sources posées touchent la case, hors canal : elle se remplit entièrement (bloc cassé dans un lac). */
+  private betweenSources(x: number, y: number, z: number): boolean {
+    let count = 0;
+    for (const [dx, dz] of HORIZONTAL) {
+      const c = this.world.canon(x + dx, z + dz);
+      if (c && this.sourceLevel(c.x, y, c.z) > 0 && this.nature(c.x, y - 1, c.z) !== "vide") count++;
+    }
+    // Le canal en dernier : savoir si la case est sur une paroi de cuve coûte plus que compter les sources.
+    return count >= 2 && !this.onCanal(x, y, z);
   }
 
   /** Niveau qu'un écoulement de cuve donne à sa case de départ, ou 0. */
@@ -743,7 +768,7 @@ export class WaterSim {
     const canal = wanted > shown && this.canals.level(x, y, z) === wanted;
     // La chute arrive d'en haut, sans attendre une voisine.
     let fed = this.isWet(x, y + 1, z) && (wanted === FLUID_LEVELS || (wanted === LEAK_LEVEL && this.weakFoot(x, y, z)));
-    fed ||= refilled || this.outflowAt(x, y, z) === wanted;
+    fed ||= refilled || this.outflowAt(x, y, z) === wanted || (wanted === FLUID_LEVELS && this.betweenSources(x, y, z));
     // Sur le canal lui-même, l'eau avance en front penché : 2/16 de plus par battement, jusqu'au niveau visé.
     const next = canal && !fed && this.isCanal(x, y - 1, z) ? Math.min(wanted, shown + SLOPE) : wanted;
     fed ||= canal && this.beyondObstacle(x, y, z);
@@ -898,6 +923,47 @@ export class WaterSim {
       const [cx, cy, cz] = key.split(",").map(Number) as [number, number, number];
       return this.isNear(cx * CHUNK_SIZE + half, cy * CHUNK_SIZE + half, cz * CHUNK_SIZE + half, viewers);
     });
+  }
+
+  /** Colonnes de chunks à portée d'un joueur dont des sources ouvertes du relief restent à activer. */
+  private findColumns(viewers?: readonly Viewer[]): void {
+    if (!this.world.openSources || !viewers) return;
+    const found = new Map<string, [number, number, number]>();
+    for (const [vx, , vz] of viewers) {
+      for (let cz = Math.floor((vz - FLUID_RANGE) / CHUNK_SIZE); cz <= Math.floor((vz + FLUID_RANGE) / CHUNK_SIZE); cz++) {
+        for (let cx = Math.floor((vx - FLUID_RANGE) / CHUNK_SIZE); cx <= Math.floor((vx + FLUID_RANGE) / CHUNK_SIZE); cx++) {
+          const key = `${cx},${cz}`;
+          if (this.opened.has(key) || (this.world.topology && !this.world.topology.chunk(cx, cz))) continue;
+          // Une colonne déjà lue n'est reprise que si l'une de ses sources restantes est à portée : sinon elle prendrait la place des autres.
+          if (this.unopened.get(key)?.some(([x, y, z]) => this.isNear(x, y, z, viewers)) === false) continue;
+          const away = Math.hypot((cx + 0.5) * CHUNK_SIZE - vx, (cz + 0.5) * CHUNK_SIZE - vz);
+          if (away < (found.get(key)?.[2] ?? Infinity)) found.set(key, [cx, cz, away]);
+        }
+      }
+    }
+    this.toOpen = [...found.values()].sort((a, b) => b[2] - a[2]).map(([cx, cz]) => [cx, cz]);
+  }
+
+  /**
+   * Active les voisines des sources ouvertes, à portée, de quelques colonnes : ce qui est déjà en pente n'est pas réécrit. Les sources trop
+   * hautes, trop basses ou trop loin attendent qu'un joueur s'en approche.
+   */
+  private open(viewers?: readonly Viewer[]): void {
+    if (!viewers) return;
+    for (let n = 0; n < COLUMNS_PER_STEP && this.toOpen.length > 0; n++) {
+      const [cx, cz] = this.toOpen.pop()!;
+      const key = `${cx},${cz}`;
+      const later: (readonly [number, number, number])[] = [];
+      for (const source of this.unopened.get(key) ?? this.world.openSources!(cx, cz)) {
+        if (this.isNear(...source, viewers)) this.touch(...source, this.active);
+        else later.push(source);
+      }
+      if (later.length > 0) this.unopened.set(key, later);
+      else {
+        this.unopened.delete(key);
+        this.opened.add(key);
+      }
+    }
   }
 
   /** Eau, sources et cases vidées du journal d'un ou plusieurs chunks, dans la limite de `SCAN_CELLS`. */

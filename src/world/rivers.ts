@@ -1,4 +1,3 @@
-import { FLUID_LEVELS } from "./blocks";
 import { fbm2, hash2, valueNoise2 } from "./noise";
 import { SEA_LEVEL } from "./worldgen";
 
@@ -85,7 +84,7 @@ interface Tile {
 export interface Column {
   /** Altitude du sol. */
   ground: number;
-  /** Altitude de la surface de l'eau (multiple de 1/16), ou null. Le sol est alors le fond du lit. */
+  /** Altitude de la surface de l'eau (nombre entier de blocs), ou null. Le sol est alors le fond du lit. */
   water: number | null;
   /** 0 : plaine ; 1 : pleine montagne. */
   mountain: number;
@@ -361,7 +360,7 @@ export class Hydrology {
     }
     if (near < 0) {
       if (water === null || surface > water) {
-        water = Math.round(surface * FLUID_LEVELS) / FLUID_LEVELS;
+        water = Math.round(surface);
         ground = Math.min(ground, water - depth);
         marsh = false;
       } else ground = Math.min(ground, water - depth);

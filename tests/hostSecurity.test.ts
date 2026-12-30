@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { Game } from "../src/game";
-import { HELLO_TIMEOUT_MS, HostSession, MAX_PLAYER_SPEED, POSITION_SLACK, uniqueName } from "../src/net/host";
+import { HELLO_TIMEOUT_MS, HostSession, MAX_PLAYER_SPEED, POSITION_RESERVE, POSITION_SLACK, uniqueName } from "../src/net/host";
 import { MAX_PLAYERS, PROTOCOL_VERSION } from "../src/net/protocol";
 import { type Connection, memoryPair } from "../src/net/transport";
 import { createDefaultRegistry } from "../src/world/blocks";
@@ -63,7 +63,7 @@ describe("fluides posés par un client", () => {
     const a = rawClient(host, "A");
     host.clock.t += 100;
     a.conn.send(state(0.5, y - 1, 0.5));
-    for (const [x, b] of [[1, "base:water_7"], [2, "base:water_0"], [3, "base:water_river_5"], [-1, "base:water_source"], [-2, "base:water_16"]] as const) a.conn.send({ t: "setBlock", x, y, z: 0, b });
+    for (const [x, b] of [[1, "base:water_7"], [2, "base:water_0"], [3, "base:water_17"], [-1, "base:water_source"], [-2, "base:water_16"]] as const) a.conn.send({ t: "setBlock", x, y, z: 0, b });
     const names = [1, 2, 3, -1, -2].map((x) => host.registry.get(host.world.getBlock(x, y, 0)).name);
     expect(names).toEqual(["base:air", "base:air", "base:air", "base:water_source", "base:water_16"]);
   });
@@ -162,5 +162,51 @@ describe("débit et file d'attente", () => {
     a.conn.send(state(0.5, 20, 0.5)); // signe de vie
     host.session.tick(0.016);
     expect(a.closed).toBe(false);
+  });
+});
+
+describe("position : réserve de déplacement et limites du monde", () => {
+  /** Hôte avec un client, et l'abscisse que l'hôte retient pour lui. */
+  const joined = () => {
+    const host = makeHost();
+    const a = rawClient(host, "A");
+    const send = (x: number, y = 40) => a.conn.send(state(x, y, 0.5));
+    const kept = () => (host.session as unknown as { entries: Set<{ state: { x: number; y: number } }> }).entries.values().next().value!.state;
+    send(0.5);
+    return { host, send, kept };
+  };
+
+  test("la marge n'est pas redonnée à chaque message", () => {
+    const { send, kept } = joined();
+    for (let i = 1; i <= 20; i++) send(0.5 + i * 7);
+    expect(kept().x).toBeLessThanOrEqual(0.5 + POSITION_SLACK);
+  });
+
+  test("la réserve se recharge avec le temps et reste bornée", () => {
+    const { host, send, kept } = joined();
+    for (let i = 0; i < 100; i++) {
+      host.clock.t += 100;
+      send(0.5);
+    }
+    send(0.5 + POSITION_RESERVE + 1);
+    expect(kept().x).toBe(0.5);
+    send(0.5 + POSITION_RESERVE);
+    expect(kept().x).toBe(0.5 + POSITION_RESERVE);
+    send(1.5 + POSITION_RESERVE); // tout est dépensé
+    expect(kept().x).toBe(0.5 + POSITION_RESERVE);
+  });
+
+  test("latence irrégulière : des positions retenues 1 s puis reçues d'un coup sont toutes acceptées", () => {
+    const { host, send, kept } = joined();
+    host.clock.t += 1000;
+    for (let i = 1; i <= 20; i++) send(0.5 + i * 2.5);
+    expect(kept().x).toBe(50.5);
+  });
+
+  test("une altitude hors du monde est refusée, même au point d'apparition", () => {
+    const { host, send, kept } = joined();
+    host.clock.t += 60_000;
+    for (const y of [host.world.yMax + 100, host.world.yMin - 100]) send(0.5, y);
+    expect(kept().y).toBe(40);
   });
 });
