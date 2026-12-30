@@ -16,8 +16,6 @@ export const CANAL_MAX = 16384;
 const SCAN_FACTOR = 8;
 /** Perte de niveau par case au front et au bout de la partie couverte, comme une nappe. */
 export const SLOPE = 2;
-/** Seizièmes gardés au fond d'une cuve sous un trou au ras du fond. */
-export const RESIDUE = 2;
 /** Portée d'une sortie dans l'axe de la source (et donc portée maximale depuis la région). */
 const AXIS = 7;
 /** Portée d'une sortie de côté ou de coin. */

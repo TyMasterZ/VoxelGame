@@ -2800,3 +2800,100 @@ describe("forme des fronts dans une cuve", () => {
     expect(distances(cuve, [0])[8]).toBeGreaterThan(0);
   });
 });
+
+describe("chute d'une source en hauteur : l'eau est prise sur le débit, jamais en plus", () => {
+  const shape = basin(9, 9, () => 8);
+
+  for (const beats of [3, 6, 9, 14]) {
+    test(`source retirée après ${beats} battements : la cuve ne gagne pas plus que son débit, à chaque cycle`, () => {
+      const t = make(shape);
+      let before = 0;
+      for (let cycle = 0; cycle < 4; cycle++) {
+        t.set(4, 6, 4, t.source);
+        t.beat(beats);
+        t.set(4, 6, 4, AIR);
+        t.run();
+        expect(total(t) - before, `cycle ${cycle}`).toBeLessThanOrEqual(6 * beats);
+        before = total(t);
+      }
+    });
+  }
+
+  test("retrait avant tout remboursement : la cuve reste comme avant", () => {
+    const t = make(shape);
+    t.set(4, 6, 4, t.source);
+    t.beat(4);
+    expect(total(t)).toBeGreaterThan(0);
+    t.set(4, 6, 4, AIR);
+    t.run();
+    expect(total(t)).toBe(0);
+  });
+
+  test("bloc modifié pendant le remboursement : la dette reste due", () => {
+    const beats = 45;
+    const t = make(shape);
+    t.set(4, 6, 4, t.source);
+    for (let i = 0; i < beats; i++) {
+      t.beat();
+      // Un bloc posé puis retiré contre la paroi, dehors : la cuve est relue.
+      if (i >= 3 && i < 12) t.set(-2, 2, 4, i % 2 ? t.stone : AIR);
+      expect(total(t), `battement ${i}`).toBeLessThanOrEqual(Math.max(96, 6 * (i + 1)));
+    }
+    // La dette se rembourse, puis la cuve monte.
+    expect(total(t)).toBeGreaterThan(96);
+    expect(total(t)).toBeLessThanOrEqual(6 * beats);
+    t.set(4, 6, 4, AIR);
+    t.run();
+    expect(total(t)).toBeLessThanOrEqual(6 * beats);
+  });
+});
+
+describe("eau tombée d'une cuve du dessus : la relecture des cuves ne la perd pas", () => {
+  /** Cuve du haut (5 × 5, fond en y = 5) percée au milieu, au-dessus d'une cuve de 5 × 5. */
+  const shape: Shape = (x, y, z) => {
+    if (y < -1) return "s";
+    const around = within(x, z, [-1, 5, -1, 5]);
+    if (y === -1) return around ? "c" : "s";
+    if (!around || y > 8 || y === 3 || y === 4) return undefined;
+    if (y === 5) return x === 2 && z === 2 ? undefined : "c";
+    return within(x, z, [0, 4, 0, 4]) ? undefined : "c";
+  };
+
+  test("un bloc changé à côté pendant que l'eau tombe : ce qui est en l'air arrive quand même", () => {
+    const t = make(shape);
+    const pools = (t.engine.water as unknown as { pools: { cuves: { pour?: { volume: number } }[]; pours: Map<number, { volume: number }> } }).pools;
+    const falling = () => [...pools.cuves.map((c) => c.pour), ...pools.pours.values()].reduce((sum, pour) => sum + (pour?.volume ?? 0), 0);
+    t.set(0, 6, 0, t.source);
+    for (let i = 0; i < 400 && falling() === 0; i++) t.engine.step();
+    const held = falling();
+    expect(held).toBeGreaterThan(0);
+    t.set(-2, 1, 2, t.stone);
+    expect(falling()).toBe(held);
+  });
+});
+
+describe("chute d'un trou de paroi au taux faible", () => {
+  /** Cuve du haut (5 × 5, fond en y = 5) à paroi percée, au-dessus du côté d'une cuve plus large. */
+  const shape: Shape = (x, y, z) => {
+    if (y < -1) return "s";
+    const low = within(x, z, [-5, 5, -1, 5]);
+    if (y === -1) return low ? "c" : "s";
+    if (y < 3) return low && !within(x, z, [-4, 4, 0, 4]) ? "c" : undefined;
+    const inner = within(x, z, [0, 4, 0, 4]);
+    if (y === 5) return inner ? "c" : undefined;
+    if (y < 6 || y > 8 || inner || !within(x, z, [-1, 5, -1, 5])) return undefined;
+    return x === -1 && y === 6 && z === 2 ? undefined : "c";
+  };
+
+  test("elle se dessine pleine, pas en filet", () => {
+    const t = make(shape);
+    const pools = (t.engine.water as unknown as { pools: { drips: Map<number, number> } }).pools;
+    t.set(2, 6, 2, t.source);
+    let shown = 0;
+    for (let i = 0; i < 40 && shown === 0; i++) {
+      t.beat();
+      shown = pools.drips.get(keyOf(-1, 4, 2)) ?? 0;
+    }
+    expect(shown).toBe(FLUID_LEVELS);
+  });
+});
