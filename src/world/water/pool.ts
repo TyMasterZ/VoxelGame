@@ -665,7 +665,7 @@ export class Pools {
     if (this.clock < 1) return;
     this.clock -= 1;
     this.early = only !== undefined;
-    this.far = new Set(viewers && !only ? this.cuves.filter((cuve) => !this.isNear(cuve, viewers)) : []);
+    this.far = viewers && !only ? this.remote(viewers) : new Set();
     this.farBeats = only ? 0 : FAR_BEATS;
     this.farCost = FAR_COST;
     this.cost = this.cuves.length * CUVE_COST;
@@ -1883,7 +1883,8 @@ export class Pools {
     for (const cuve of this.cuves) {
       // Une mesure gardée ne coûte presque rien.
       const cost = cuve.measure ? cuve.columns.length : cuve.cells.size;
-      byCuve.set(cuve, this.read(cuve, apply));
+      // Une cuve que ce bilan ne change pas garde ce qui lui tombe dessus, pour le prochain qui la changera.
+      byCuve.set(cuve, this.read(cuve, apply && (!only || only.has(cuve))));
       yield cost;
     }
     const states = [...byCuve.values()];
@@ -1893,7 +1894,8 @@ export class Pools {
         if ((!only || only.has(s.cuve)) && this.trim(s)) moved.add(s.cuve);
       }
     }
-    const links = this.links(byCuve);
+    // Rien ne passe d'une cuve que ce bilan change à une autre : ce qui est donné est reçu.
+    const links = this.links(only ? new Map([...byCuve].filter(([cuve]) => only.has(cuve))) : byCuve);
     const drips: Drips = new Map();
     this.feed(states, links, drips);
     const out = new Map<number, Outflow>();
@@ -1953,6 +1955,38 @@ export class Pools {
       yield s.cuve.cells.size;
     }
     return { moved: [...moved], out, drips };
+  }
+
+  /**
+   * Les cuves loin des joueurs qu'aucune ouverture ne relie, de proche en proche, à une cuve proche : elles seules enchaînent des bilans, sinon
+   * l'eau passée de l'une à l'autre ne serait comptée que d'un côté.
+   */
+  private remote(viewers: readonly Viewer[]): Set<Cuve> {
+    const far = new Set(this.cuves.filter((cuve) => !this.isNear(cuve, viewers)));
+    if (far.size === 0 || far.size === this.cuves.length) return far;
+    const around = new Map<Cuve, Cuve[]>();
+    for (const cuve of this.cuves) {
+      for (const opening of cuve.openings) {
+        for (const { beyond } of opening.cells) {
+          const other = this.behind.get(beyond)?.cuve ?? this.byCell.get(beyond);
+          if (!other || other === cuve) continue;
+          for (const [a, b] of [[cuve, other], [other, cuve]] as const) {
+            const list = around.get(a);
+            if (list) list.push(b);
+            else around.set(a, [b]);
+          }
+        }
+      }
+    }
+    // Un `Set` visite aussi ce qu'on lui ajoute pendant le parcours.
+    const reached = new Set(this.cuves.filter((cuve) => !far.has(cuve)));
+    for (const cuve of reached) {
+      for (const other of around.get(cuve) ?? []) {
+        reached.add(other);
+        far.delete(other);
+      }
+    }
+    return far;
   }
 
   private isNear(cuve: Cuve, viewers: readonly Viewer[]): boolean {
