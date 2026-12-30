@@ -38,7 +38,7 @@ describe("chunk à palette", () => {
     expect(c.paletteSize).toBeLessThanOrEqual(CHUNK_VOLUME + 2);
     c.set(1, 2, 3, 0);
     expect(c.get(1, 2, 3)).toBe(0);
-  });
+  }, 20_000); // environ 5 s quand toute la suite tourne : la limite par défaut est trop juste
 
   test("un chunk courant reste sur un octet par cellule", () => {
     const c = new Chunk(0, 0, 0);

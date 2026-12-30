@@ -18,7 +18,7 @@ import { parseTestMap, type TestMap } from "./world/testMap";
 import testMapFile from "./world/testMap.json";
 import { Torus } from "./world/torus";
 import { SAFE_FLOOR, SAFE_SIZE, torusSafeCube } from "./world/torusGen";
-import { DEFAULT_FACE_CHUNKS, parseProfile, type WorldProfile } from "./world/profile";
+import { DEFAULT_FACE_CHUNKS, newProfile, parseProfile, type WorldProfile } from "./world/profile";
 
 const MSG_KEY = "agaf.msg";
 const params = new URLSearchParams(location.search);
@@ -43,10 +43,11 @@ async function createWorld(seed: number, active: ActiveMods, profile: WorldProfi
   active.registerBlocks(registry);
   const ores = active.oreRules(registry).map(({ block, minY, maxY, chance }) => ({ block, minY, maxY, chance }));
   const terrain: TerrainSpec = { seed, profile, ores, ...(profile.kind === "test" ? { map: await loadTestMap(draft) } : {}) };
-  const { generate, topology } = createTerrain(terrain, registry);
+  const { generate, topology, openSources } = createTerrain(terrain, registry);
   const world = new World(registry, generate);
   world.profile = profile;
   world.topology = topology;
+  world.openSources = openSources ?? null;
   world.terrain = terrain;
   let game: Game;
   if (topology instanceof Torus) {
@@ -57,7 +58,8 @@ async function createWorld(seed: number, active: ActiveMods, profile: WorldProfi
   } else if (profile.kind === "test") {
     game = new Game(world, topology.half + 0.5, topology.half + 10.5); // à côté du bassin, pas dedans
   } else {
-    game = new Game(world, topology.half + 0.5, topology.half + 0.5);
+    const [x, z] = Game.dryNear(world, topology.half + 0.5, topology.half + 0.5);
+    game = new Game(world, x, z);
   }
   const atlas = createAtlas(registry, active.textureData());
   const missing = await atlas.ready;
@@ -202,7 +204,7 @@ async function autostart(): Promise<boolean> {
   if (!mode || import.meta.env.VITE_SIM !== "true") return false;
   const name = params.get("name") ?? "Bot";
   const kind = params.get("world") === "torus" ? "torus" : params.get("world") === "test" ? "test" : "bounded";
-  const profile = parseProfile({ kind, faceChunks: Number(params.get("size") ?? DEFAULT_FACE_CHUNKS) }) ?? { kind: "bounded", faceChunks: DEFAULT_FACE_CHUNKS };
+  const profile = parseProfile(newProfile(kind, Number(params.get("size") ?? DEFAULT_FACE_CHUNKS))) ?? newProfile("bounded", DEFAULT_FACE_CHUNKS);
   const choice: MenuChoice =
     mode === "host" ? { kind: "host", name, profile } : mode === "host-continue" ? { kind: "continue-host", name } : { kind: "join", name, code: params.get("code") ?? "" };
   let err: string | null;

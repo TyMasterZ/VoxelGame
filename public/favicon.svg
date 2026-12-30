@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- Bloc d'herbe en isométrie -->
+  <path fill="#6cbf43" d="M32 3 59 18 32 33 5 18Z"/>
+  <path fill="#8a5a34" d="M5 18 32 33V61L5 46Z"/>
+  <path fill="#6b4428" d="M59 18 32 33V61L59 46Z"/>
+  <path fill="#4f9a30" d="M5 18 32 33V42L25 38V34L18 30V34L11 30V27L5 26Z"/>
+  <path fill="#3f7d27" d="M59 18 32 33V42L39 38V34L46 30V34L53 30V27L59 26Z"/>
+</svg>

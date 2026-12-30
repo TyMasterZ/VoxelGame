@@ -15,6 +15,7 @@ import {
   VERSION_RE,
 } from "./api";
 import { TILE_SIZE } from "../world/atlasLayout";
+import { MAX_VISCOSITY } from "../world/blocks";
 import { WORLD_MAX_Y, WORLD_MIN_Y } from "../world/chunk";
 
 /** Fichiers lus dans un dossier de mod ; tout le reste (README, images…) est ignoré. */
@@ -146,9 +147,10 @@ export function parseBlockSpec(raw: unknown, where: string): BlockSpec {
   const side = raw.side === undefined ? top : parseColor(raw.side);
   const bottom = raw.bottom === undefined ? (side ?? top) : parseColor(raw.bottom);
   if (side === null || bottom === null) throw new Error(`${where} : couleur invalide pour "${raw.name}"`);
-  for (const k of ["solid", "transparent"] as const) {
+  for (const k of ["solid", "transparent", "canal"] as const) {
     if (raw[k] !== undefined && typeof raw[k] !== "boolean") throw new Error(`${where} : "${k}" doit être un booléen`);
   }
+  if (raw.canal === true && raw.solid === false) throw new Error(`${where} : un bloc "canal" doit être solide`);
   return {
     name: raw.name,
     solid: raw.solid === undefined ? true : (raw.solid as boolean),
@@ -157,6 +159,7 @@ export function parseBlockSpec(raw: unknown, where: string): BlockSpec {
     side,
     bottom,
     ...(textures ? { textures } : {}),
+    ...(raw.canal === true ? { canal: true } : {}),
   };
 }
 
@@ -198,7 +201,7 @@ function parseFluids(raw: unknown, blocks: readonly BlockSpec[]): FluidSpec[] {
     const alpha = f.alpha === undefined ? 0.6 : f.alpha;
     if (typeof alpha !== "number" || !(alpha > 0) || alpha > 1) throw new Error(`${where} : "alpha" doit être dans ]0 ; 1]`);
     const viscosity = f.viscosity === undefined ? 1 : f.viscosity;
-    if (typeof viscosity !== "number" || !Number.isInteger(viscosity) || viscosity < 1 || viscosity > 20) throw new Error(`${where} : "viscosity" doit être un entier de 1 à 20`);
+    if (typeof viscosity !== "number" || !Number.isInteger(viscosity) || viscosity < 1 || viscosity > MAX_VISCOSITY) throw new Error(`${where} : "viscosity" doit être un entier de 1 à ${MAX_VISCOSITY}`);
     if (f.hot !== undefined && typeof f.hot !== "boolean") throw new Error(`${where} : "hot" doit être un booléen`);
     names.add(f.name);
     out.push({ name: f.name, color, alpha, viscosity, hot: f.hot === true });

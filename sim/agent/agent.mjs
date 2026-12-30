@@ -6,7 +6,7 @@ import path from "node:path";
 import { chromium } from "playwright";
 
 const ROOT = "/app";
-const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".map": "application/json" };
+const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".map": "application/json", ".svg": "image/svg+xml" };
 
 http
   .createServer((req, res) => {

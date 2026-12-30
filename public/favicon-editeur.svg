@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- Bloc d'herbe en isométrie, avec un crayon : l'éditeur de carte -->
+  <path fill="#6cbf43" d="M32 3 59 18 32 33 5 18Z"/>
+  <path fill="#8a5a34" d="M5 18 32 33V61L5 46Z"/>
+  <path fill="#6b4428" d="M59 18 32 33V61L59 46Z"/>
+  <path fill="#4f9a30" d="M5 18 32 33V42L25 38V34L18 30V34L11 30V27L5 26Z"/>
+  <path fill="#3f7d27" d="M59 18 32 33V42L39 38V34L46 30V34L53 30V27L59 26Z"/>
+  <g transform="translate(43 43) rotate(45)" stroke="#1b1b1b" stroke-width="3" stroke-linejoin="round">
+    <path fill="#ffcf33" d="M-8-20H8V10L0 21-8 10Z"/>
+    <path fill="#ff6b6b" d="M-8-20H8V-11H-8Z"/>
+    <path fill="#1b1b1b" d="M-3 17 0 21 3 17Z"/>
+  </g>
+</svg>

@@ -4,7 +4,7 @@ import type { ModRef } from "../modding/api";
 import type { DayClock, SavedTime } from "../world/daycycle";
 import { blockIndex, CHUNK_SIZE } from "../world/chunk";
 import type { World } from "../world/world";
-import { parseProfile, type WorldProfile } from "../world/profile";
+import { isOldRelief, parseProfile, type WorldProfile } from "../world/profile";
 
 /** v2 : le journal des modifications est enregistré à part, un enregistrement par chunk (aucune limite de taille). v1 : journal dans le même enregistrement. */
 export const SAVE_VERSION = 2;
@@ -192,8 +192,10 @@ export function sameMods(a: ModRef[], b: ModRef[]): boolean {
 
 /** Une sauvegarde existe mais n'est pas lisible (corrompue, ou écrite par une autre version du jeu). */
 export class InvalidSaveError extends Error {
-  constructor() {
-    super("sauvegarde invalide ou écrite par une autre version du jeu");
+  /** `raw` : la donnée refusée, pour dire pourquoi. */
+  constructor(raw?: unknown) {
+    const old = typeof raw === "object" && raw !== null && isOldRelief((raw as { world?: unknown }).world);
+    super(old ? "monde créé avec l'ancien relief : les rivières, les lacs et les mers ont changé, il ne peut plus être repris" : "sauvegarde invalide ou écrite par une autre version du jeu");
     this.name = "InvalidSaveError";
   }
 }
@@ -238,7 +240,7 @@ export class MemorySaveStorage implements SaveStorage {
   async load() {
     if (!this.data) return null;
     const save = parseSave(structuredClone(this.data));
-    if (!save) throw new InvalidSaveError();
+    if (!save) throw new InvalidSaveError(this.data);
     return save;
   }
   async save(data: SaveData) {
@@ -303,7 +305,7 @@ export class IdbSaveStorage implements SaveStorage {
     const raw = await wrap((await this.store("readonly")).get(this.slot));
     if (raw === undefined) return null;
     const save = parseSave(raw);
-    if (!save) throw new InvalidSaveError();
+    if (!save) throw new InvalidSaveError(raw);
     return save;
   }
   async save(data: SaveData) {

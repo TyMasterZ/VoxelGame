@@ -85,6 +85,8 @@ export class ClientSession implements Session {
   /** Synchronisation du journal de l'hôte : lots reçus du plus proche au plus lointain. */
   syncTotal = 0;
   syncDoneChunks = 0;
+  /** Chunks déjà reçus : un gros chunk arrive en plusieurs lots et ne compte qu'une fois. */
+  private readonly syncKeys = new Set<string>();
   synced = false;
   onSyncProgress?: (done: number, total: number) => void;
   /** Fin de la synchronisation ; `skipped` = modifications ignorées car leur bloc est inconnu de ce client. */
@@ -197,8 +199,9 @@ export class ClientSession implements Session {
         else cells.push([flat[i]!, id]);
       }
       world.restoreChunkEdits(cx, cy, cz, cells);
+      this.syncKeys.add(`${cx},${cy},${cz}`);
     }
-    this.syncDoneChunks += chunks.length;
+    this.syncDoneChunks = this.syncKeys.size;
     this.onSyncProgress?.(Math.min(this.syncDoneChunks, this.syncTotal), this.syncTotal);
   }
 

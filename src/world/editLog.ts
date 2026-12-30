@@ -16,6 +16,13 @@ export class EditLog {
     return this.count;
   }
 
+  /** Valeur inscrite pour une cellule, ou undefined si elle n'est pas modifiée. */
+  get(index: number): number | undefined {
+    if (this.sparse) return this.sparse.get(index);
+    const stored = this.dense![index]!;
+    return stored === 0 ? undefined : stored - 1;
+  }
+
   /** Inscrit la valeur d'une cellule ; vrai si la cellule n'était pas encore modifiée. */
   set(index: number, id: number): boolean {
     if (this.sparse) {

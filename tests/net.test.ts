@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { Game } from "../src/game";
 import { ClientSession, JoinRequest, SILENCE_TIMEOUT_MS } from "../src/net/client";
-import { FluidSim } from "../src/world/fluids";
+import { FluidEngine } from "../src/world/fluidEngine";
 import { HostSession } from "../src/net/host";
 import { MAX_CHAT_LENGTH, MAX_PLAYERS, PROTOCOL_VERSION, cleanChat, parseClientMsg, parseHostMsg, sanitizeName } from "../src/net/protocol";
 import { RemotePlayer } from "../src/net/remotePlayers";
@@ -556,15 +556,24 @@ describe("fluides : hôte et client", () => {
   test("l'hôte simule, le client reçoit exactement le même état (y compris en rejoignant plus tard)", async () => {
     const h = makeHost();
     const c = await join(h, "Zoé");
-    const sim = new FluidSim(h.world);
+    const engine = new FluidEngine(h.world);
     const y = groundY(h.world) + 4;
-    const water = h.registry.fluidBlock("base:water", FLUID_LEVELS);
-    h.world.setBlock(0, y, 0, water);
-    h.session.onLocalEdit(0, y, 0, water);
-    for (let i = 0; i < 30 && sim.activeCount > 0; i++) {
-      sim.step();
-      h.session.sendBlocks(sim.drainChanges());
-    }
+    const place = (x: number, yy: number, z: number, id: number) => {
+      h.world.setBlock(x, yy, z, id);
+      h.session.onLocalEdit(x, yy, z, id);
+    };
+    const run = () => {
+      for (let i = 0; i < 60; i++) {
+        engine.step();
+        h.session.sendBlocks(engine.drainChanges());
+      }
+    };
+    // Une dalle en l'air, avec une source d'eau et une de lave.
+    const stone = h.registry.require("base:stone");
+    for (let z = -12; z <= 12; z++) for (let x = -12; x <= 12; x++) place(x, y - 1, z, stone);
+    place(-4, y, 0, h.registry.fluidBlock("base:water", "source"));
+    place(8, y, 0, h.registry.fluidBlock("base:lava", "source"));
+    run();
     await new Promise((r) => setTimeout(r, 20));
     const cells = (w: World) => {
       const out: number[] = [];
@@ -572,10 +581,59 @@ describe("fluides : hôte et client", () => {
       return out;
     };
     const host = cells(h.world);
-    expect(host.some((id) => id !== 0 && h.registry.get(id).fluid)).toBe(true);
+    const names = new Set(host.map((id) => h.registry.get(id).name));
+    expect(names).toContain("base:water_14");
+    expect([...names].some((n) => /^base:lava_\d+$/.test(n))).toBe(true);
     expect(cells(c.world)).toEqual(host);
+    // La source coupée : le retrait arrive aussi.
+    place(-4, y, 0, AIR);
+    run();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(h.world.getBlock(-3, y, 0)).toBe(AIR);
+    expect(cells(c.world)).toEqual(cells(h.world));
     // Un joueur qui arrive après la simulation reçoit les fluides par le journal.
     const late = await join(h, "Léa");
-    expect(cells(late.world)).toEqual(host);
+    expect(cells(late.world)).toEqual(cells(h.world));
+  });
+});
+
+describe("taille des messages de l'hôte", () => {
+  /** Plus que cette taille, PeerJS en JSON refuse le message et la liaison tombe. */
+  const PEERJS_MAX = 16_300;
+
+  test("aucun message n'atteint la limite de PeerJS, même pour un chunk plein, et le client reçoit tout", async () => {
+    const h = makeHost();
+    const stone = h.registry.require("base:stone");
+    const sizes: number[] = [];
+    const addConnection = h.session.addConnection.bind(h.session);
+    h.session.addConnection = (conn) => {
+      const send = conn.send.bind(conn);
+      conn.send = (message) => {
+        sizes.push(new TextEncoder().encode(JSON.stringify(message)).length);
+        send(message);
+      };
+      addConnection(conn);
+    };
+    // Un chunk entier (4 096 cellules), et un second entamé : il suit dans le même lot.
+    for (let y = 0; y < 17; y++) for (let z = 0; z < 16; z++) for (let x = 0; x < 16; x++) h.world.setBlock(x, 32 + y, z, stone);
+    const c = await join(h, "Zoé");
+    // Un chunk découpé ne compte qu'une fois dans la progression.
+    expect(c.session.syncDoneChunks).toBe(2);
+    const same = () => {
+      for (let y = 0; y < 17; y++) for (let z = 0; z < 16; z++) for (let x = 0; x < 16; x++) if (c.world.getBlock(x, 32 + y, z) !== h.world.getBlock(x, 32 + y, z)) return `${x},${32 + y},${z}`;
+      return "";
+    };
+    expect(same()).toBe("");
+    // Autant de changements d'un coup par la simulation.
+    const water = h.registry.fluidBlock("base:water", 16);
+    const changes = [];
+    for (let y = 0; y < 17; y++) for (let z = 0; z < 16; z++) for (let x = 0; x < 16; x++) {
+      h.world.setBlock(x, 32 + y, z, water);
+      changes.push({ x, y: 32 + y, z, id: water });
+    }
+    h.session.sendBlocks(changes);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(same()).toBe("");
+    expect(Math.max(...sizes)).toBeLessThan(PEERJS_MAX);
   });
 });

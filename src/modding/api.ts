@@ -30,6 +30,8 @@ export interface BlockSpec {
   bottom: number;
   /** Textures (noms courts, fichiers `textures/<nom>.png` du mod) par face. */
   textures?: { top?: string; side?: string; bottom?: string };
+  /** Canal : l'eau y coule à plat et un réservoir bordé de canal la garde. Exige `solid`. */
+  canal?: boolean;
 }
 
 export interface FluidSpec {
@@ -38,7 +40,7 @@ export interface FluidSpec {
   color: number;
   /** Opacité 0..1. */
   alpha: number;
-  /** Écoulement tous les N pas de simulation (1 = comme l'eau, 4 = comme la lave). */
+  /** Épaisseur du fluide, de 1 à 20 (1 = comme l'eau, 8 = comme la lave). */
   viscosity: number;
   /** Brûlant : réagit avec les fluides non brûlants et renvoie le joueur au point d'apparition. */
   hot: boolean;
@@ -82,6 +84,7 @@ export interface ModApi {
     name: string;
     solid?: boolean;
     transparent?: boolean;
+    canal?: boolean;
     top?: number | string;
     side?: number | string;
     bottom?: number | string;

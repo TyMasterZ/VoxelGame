@@ -61,7 +61,7 @@ export class ActiveMods {
         return `${id}:${t}`;
       };
       const textures = b.textures ? { top: full(b.textures.top), side: full(b.textures.side), bottom: full(b.textures.bottom) } : undefined;
-      registry.register({ name: `${id}:${b.name}`, solid: b.solid, transparent: b.transparent, top: b.top, side: b.side, bottom: b.bottom, ...(textures ? { textures: stripUndefined(textures) } : {}) });
+      registry.register({ name: `${id}:${b.name}`, solid: b.solid, transparent: b.transparent, top: b.top, side: b.side, bottom: b.bottom, ...(textures ? { textures: stripUndefined(textures) } : {}), ...(b.canal ? { canal: true } : {}) });
     }
   }
 

@@ -26,6 +26,10 @@ const isNear = (cx: number, cy: number, cz: number): boolean => cx >= -KEY_XZ &&
 
 /** Durée pendant laquelle une cellule de rideau qui se vide un instant reste dessinée comme un filet (ms). */
 export const GHOST_MS = 500;
+/** Durée pendant laquelle une case d'eau en nappe reste dessinée pendant que sa surface descend (ms) : un battement. */
+export const DRAIN_MS = 250;
+/** Au plus de cases animées en train de se vider ; au-delà elles disparaissent sans glisser. */
+export const DRAIN_MAX = 4096;
 const ghostKey = (x: number, y: number, z: number) => ((x + 1048576) * 2097152 + (z + 1048576)) * 1024 + (y + 512);
 
 export class World {
@@ -47,6 +51,13 @@ export class World {
   onChange?: (x: number, y: number, z: number, previous: number, next: number) => void;
   /** Persistance visuelle : cellules d'air d'un rideau d'eau gardées dessinées en filet (niveau 1), sans effet sur le monde ni la simulation. */
   private ghosts = new Map<number, { x: number; y: number; z: number; id: number; until: number }>();
+  /** Cases d'eau en nappe qui viennent de se vider, dessinées à hauteur 0 le temps que leur surface y glisse. */
+  private draining = new Map<number, { x: number; y: number; z: number; id: number; until: number }>();
+  /** Les mêmes, par chunk (clés de `draining`). */
+  private drainingByChunk = new Map<string, Set<number>>();
+  private nextDrainPurge = -Infinity;
+  /** Heure de la dernière montée d'une cellule d'eau : une baisse qui la suit aussitôt est une ondulation, qu'on ne dessine pas. */
+  private rises = new Map<number, number>();
   /** Horloge des fantômes (ms) ; remplaçable dans les tests. */
   ghostClock: () => number = () => Date.now();
   private changeListeners: ((x: number, y: number, z: number, previous: number, next: number) => void)[] = [];
@@ -77,6 +88,11 @@ export class World {
 
   /** Monde borné ou tore : les coordonnées au-delà du bord sont résolues (mur invisible ou retour de l'autre côté). Absent : monde plat infini. */
   topology: Topology | null = null;
+  /**
+   * Sources générées ouvertes sur le côté, par colonne de chunks : la nappe les calcule à l'approche d'un joueur, sans que rien n'ait été
+   * modifié. Null : le relief n'en a pas (tore, premier générateur) ou son eau ne bouge qu'à côté d'un bloc modifié (monde de test).
+   */
+  openSources: ((cx: number, cz: number) => readonly (readonly [number, number, number])[]) | null = null;
   private scratch = { x: 0, z: 0 };
   private cornerBlock = 0;
 
@@ -184,6 +200,7 @@ export class World {
     if (previous === id || this.registry.get(previous).unbreakable) return false;
     chunk.set(lx, ly, lz, id);
     if (this.ghosts.size > 0 && id !== AIR && !this.registry.get(id).fluid) this.ghosts.delete(ghostKey(x, y, z));
+    if (this.draining.size > 0 && id !== AIR) this.undrain(x, y, z);
     this.haunt(x, y, z, previous, id);
 
     const key = chunkKey(cx, cy, cz);
@@ -193,7 +210,9 @@ export class World {
     this.editedSinceSave.add(key);
     this.revision++;
 
-    this.markDirtyAround(x, y, z);
+    // La surface d'un fluide se dessine d'après des cases situées jusqu'à deux cases de là.
+    const wet = this.registry.get(previous).fluid || this.registry.get(id).fluid || (this.contains(y + 1) && this.registry.get(this.getBlock(x, y + 1, z)).fluid);
+    this.markDirtyAround(x, y, z, wet ? 2 : 1);
     this.onChange?.(x, y, z, previous, id);
     for (const fn of this.changeListeners) fn(x, y, z, previous, id);
     return true;
@@ -205,22 +224,59 @@ export class World {
    */
   private haunt(x: number, y: number, z: number, previous: number, next: number): void {
     const f = this.registry.get(previous).fluid;
-    if (!f || f.source) return;
+    if (!f) return;
+    // Eau en nappe : la case vidée glisse jusqu'à 0. Elle ne masque jamais une baisse.
+    if (this.registry.fluidDef(f.fluid)?.sheet) {
+      if (next === AIR && !f.source) this.drain(x, y, z, f.fluid);
+      return;
+    }
+    if (f.source) return;
     const nf = next === AIR ? undefined : this.registry.get(next).fluid;
-    if (next !== AIR && !(nf && nf.fluid === f.fluid && !nf.source && nf.level < f.level)) return; // seulement une baisse
+    const same = nf?.fluid === f.fluid && !nf.source;
+    const key = ghostKey(x, y, z);
+    const now = this.ghostClock();
+    if (same && nf.level > f.level) {
+      if (this.rises.size > 4096) this.rises.clear();
+      this.rises.set(key, now);
+    }
+    if (next !== AIR && !(same && nf.level < f.level)) return; // seulement une baisse
+    const ripple = now - (this.rises.get(key) ?? -Infinity) < GHOST_MS && this.registry.fluidDef(f.fluid)?.viscosity === 1;
     const above = this.registry.get(this.shownBlock(x, y + 1, z)).fluid;
     const belowId = this.shownBlock(x, y - 1, z);
     const below = this.registry.get(belowId).fluid;
     // Écoulement : sous de l'eau, au-dessus d'un filet qui continue de couler, ou au bord d'un vide.
     const fed = above?.fluid === f.fluid;
     const feeds = below?.fluid === f.fluid && !below.source && below.level < FLUID_LEVELS;
-    if (!fed && !feeds && belowId !== AIR) return;
+    if (!ripple && !fed && !feeds && belowId !== AIR) return;
     if (this.ghosts.size > 4096) this.pruneGhosts();
-    const key = ghostKey(x, y, z);
-    const now = this.ghostClock();
     const old = this.ghosts.get(key);
     const oldLevel = old && old.until > now ? (this.registry.get(old.id).fluid?.level ?? 0) : 0;
     this.ghosts.set(key, { x, y, z, id: this.registry.fluidBlock(f.fluid, Math.max(f.level, oldLevel)), until: now + GHOST_MS });
+  }
+
+  private drain(x: number, y: number, z: number, fluid: string): void {
+    const now = this.ghostClock();
+    // Purge ici aussi : `takeDirty` n'est plus appelé quand rien n'est affiché (onglet en arrière-plan).
+    if (now >= this.nextDrainPurge) {
+      this.nextDrainPurge = now + DRAIN_MS;
+      this.pruneGhosts();
+    }
+    if (this.draining.size >= DRAIN_MAX) return;
+    const key = ghostKey(x, y, z);
+    this.draining.set(key, { x, y, z, id: this.registry.drainedBlock(fluid), until: now + DRAIN_MS });
+    const chunk = chunkKey(floorDiv(x, CHUNK_SIZE), floorDiv(y, CHUNK_SIZE), floorDiv(z, CHUNK_SIZE));
+    let cells = this.drainingByChunk.get(chunk);
+    if (!cells) this.drainingByChunk.set(chunk, (cells = new Set()));
+    cells.add(key);
+  }
+
+  private undrain(x: number, y: number, z: number): void {
+    const key = ghostKey(x, y, z);
+    if (!this.draining.delete(key)) return;
+    const chunk = chunkKey(floorDiv(x, CHUNK_SIZE), floorDiv(y, CHUNK_SIZE), floorDiv(z, CHUNK_SIZE));
+    const cells = this.drainingByChunk.get(chunk);
+    cells?.delete(key);
+    if (cells?.size === 0) this.drainingByChunk.delete(chunk);
   }
 
   private pruneGhosts(): void {
@@ -228,8 +284,26 @@ export class World {
     for (const [k, g] of this.ghosts) {
       if (g.until > now) continue;
       this.ghosts.delete(k);
-      this.markDirtyAround(g.x, g.y, g.z);
+      this.markDirtyAround(g.x, g.y, g.z, 2);
     }
+    for (const g of this.draining.values()) {
+      if (g.until > now) continue;
+      this.undrain(g.x, g.y, g.z);
+      this.markDirtyAround(g.x, g.y, g.z, 2);
+    }
+  }
+
+  /** Cases du chunk `key` en train de se vider : [index dans le chunk, id], à dessiner par un maillage fait ailleurs (Worker). */
+  drainingCells(key: string): [number, number][] {
+    const out: [number, number][] = [];
+    const cells = this.drainingByChunk.get(key);
+    if (!cells) return out;
+    const now = this.ghostClock();
+    for (const cell of cells) {
+      const g = this.draining.get(cell)!;
+      if (g.until > now) out.push([blockIndex(mod(g.x, CHUNK_SIZE), mod(g.y, CHUNK_SIZE), mod(g.z, CHUNK_SIZE)), g.id]);
+    }
+    return out;
   }
 
   /** Bloc tel qu'il est dessiné : un fantôme de filet remplace l'air d'une cellule de rideau qui vient de se vider. */
@@ -239,7 +313,7 @@ export class World {
 
   /** Le bloc `id` d'une cellule tel qu'il est dessiné : l'air ou un niveau plus bas du même fluide cède la place au fantôme de niveau plus haut. */
   ghostOver(x: number, y: number, z: number, id: number): number {
-    if (this.ghosts.size === 0) return id;
+    if (this.ghostCount === 0) return id;
     const g = this.ghostAt(x, y, z);
     if (!g) return id;
     if (id === AIR) return g;
@@ -250,22 +324,23 @@ export class World {
 
   /** Bloc fantôme de la cellule (0 : aucun). */
   ghostAt(x: number, y: number, z: number): number {
-    if (this.ghosts.size === 0) return 0;
+    if (this.ghostCount === 0) return 0;
     if (this.topology) {
       if (!this.resolve(x, z)) return 0;
       x = this.scratch.x;
       z = this.scratch.z;
     }
-    const g = this.ghosts.get(ghostKey(x, y, z));
+    const key = ghostKey(x, y, z);
+    const g = this.ghosts.get(key) ?? this.draining.get(key);
     return g && g.until > this.ghostClock() ? g.id : 0;
   }
 
   get ghostCount(): number {
-    return this.ghosts.size;
+    return this.ghosts.size + this.draining.size;
   }
 
-  /** Marque à remailler le chunk de la cellule (coordonnées canoniques) et les chunks voisins si elle est au bord. */
-  markDirtyAround(x: number, y: number, z: number): void {
+  /** Marque à remailler le chunk de la cellule (coordonnées canoniques) et les chunks voisins si elle est à moins de `reach` cases du bord. */
+  markDirtyAround(x: number, y: number, z: number, reach = 1): void {
     const cx = floorDiv(x, CHUNK_SIZE);
     const cy = floorDiv(y, CHUNK_SIZE);
     const cz = floorDiv(z, CHUNK_SIZE);
@@ -273,6 +348,17 @@ export class World {
     const ly = mod(y, CHUNK_SIZE);
     const lz = mod(z, CHUNK_SIZE);
     this.dirty.add(chunkKey(cx, cy, cz));
+    if (reach > 1) {
+      // Fluide : tous les voisins touchés, coins compris.
+      for (const dy of [-1, 0, 1]) {
+        const ny = floorDiv(y + dy, CHUNK_SIZE);
+        if (dy !== 0 && ny === cy) continue;
+        for (const dx of [-reach, 0, reach]) for (const dz of [-reach, 0, reach]) {
+          if ((dx === 0 || floorDiv(x + dx, CHUNK_SIZE) !== cx) && (dz === 0 || floorDiv(z + dz, CHUNK_SIZE) !== cz)) this.markLateral(x + dx, ny, z + dz);
+        }
+      }
+      return;
+    }
     if (lx === 0) this.markLateral(x - 1, cy, z);
     if (lx === CHUNK_SIZE - 1) this.markLateral(x + 1, cy, z);
     if (ly === 0) this.dirty.add(chunkKey(cx, cy - 1, cz));
@@ -379,7 +465,7 @@ export class World {
     if (log.size > 0) this.edits.set(key, log);
   }
 
-  /** Vrai si un fantôme de filet se trouve dans l'un des chunks `keys` (clés canoniques). */
+  /** Vrai si un fantôme de filet (pas une case qui se vide : `drainingCells`) se trouve dans l'un des chunks `keys` (clés canoniques). */
   hasGhostIn(keys: ReadonlySet<string>): boolean {
     for (const g of this.ghosts.values()) if (keys.has(chunkKey(floorDiv(g.x, CHUNK_SIZE), floorDiv(g.y, CHUNK_SIZE), floorDiv(g.z, CHUNK_SIZE)))) return true;
     return false;
@@ -398,12 +484,22 @@ export class World {
       this.setBlock(x, y, z, id);
       return;
     }
-    this.restoreChunkEdits(cx, cy, cz, [[blockIndex(mod(this.scratch.x, CHUNK_SIZE), mod(y, CHUNK_SIZE), mod(this.scratch.z, CHUNK_SIZE)), id]]);
+    const cellX = this.scratch.x;
+    const cellZ = this.scratch.z;
+    const index = blockIndex(mod(cellX, CHUNK_SIZE), mod(y, CHUNK_SIZE), mod(cellZ, CHUNK_SIZE));
+    // Bloc précédent s'il est au journal (l'eau qui coule y est toujours) : le chunk n'est pas généré pour le savoir.
+    const previous = this.edits.get(chunkKey(cx, cy, cz))?.get(index);
+    this.restoreChunkEdits(cx, cy, cz, [[index, id]]);
+    const before = previous === undefined ? undefined : this.registry.get(previous).fluid;
+    if (before && !before.source && id === AIR && this.registry.fluidDef(before.fluid)?.sheet) this.drain(cellX, y, cellZ, before.fluid);
+    else if (id !== AIR) this.undrain(cellX, y, cellZ);
+    // La surface d'un fluide se lit jusqu'aux chunks en diagonale.
+    if (before || this.registry.get(id).fluid) this.markDirtyAround(cellX, y, cellZ, 2);
   }
 
   /** Récupère et vide la liste des chunks à remailler. */
   takeDirty(): string[] {
-    if (this.ghosts.size > 0) this.pruneGhosts();
+    if (this.ghostCount > 0) this.pruneGhosts();
     const keys = [...this.dirty];
     this.dirty.clear();
     return keys;

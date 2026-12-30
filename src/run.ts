@@ -22,7 +22,8 @@ import { InventoryScreen } from "./ui/inventoryScreen";
 import { PerfOverlay } from "./ui/perf";
 import { startPerfReport } from "./ui/perfReport";
 import { FLUID_LEVELS } from "./world/blocks";
-import { FluidSim, type Viewer } from "./world/fluids";
+import { FluidEngine } from "./world/fluidEngine";
+import type { Viewer } from "./world/fluids";
 import type { World } from "./world/world";
 
 const MOUSE_SENSITIVITY = 0.0022;
@@ -92,7 +93,9 @@ export function runGame({ world, game, session, seed, active, notices = [], room
   const chunks = new ChunkRenderer(view.scene, world, { viewDistance, meshBudget: 32, meshBudgetMs: 12, atlas: atlas?.texture, ...(startMeshWorkers(world) ?? {}) });
   const avatars = new Avatars(view.scene);
   // Les fluides sont simulés par l'hôte (et en solo) ; un client reçoit les changements.
-  const fluids = session.mode === "client" ? null : new FluidSim(world);
+  // Dev seulement : « ?trous=separes » compare les deux règles pour un trou de plus d'une case de large entre cuves.
+  const holes = import.meta.env.DEV && new URLSearchParams(location.search).get("trous") === "separes" ? "separes" : "reunis";
+  const fluids = session.mode === "client" ? null : new FluidEngine(world, { holes });
   const FLUID_STEP = 0.05; // 20 pas par seconde
   // Teinte de l'écran quand les yeux sont dans un fluide.
   const tint = document.createElement("div");

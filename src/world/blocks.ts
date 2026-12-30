@@ -26,10 +26,14 @@ export interface BlockDef {
   unbreakable?: boolean;
   /** Barrière invisible : solide pour la physique, jamais visée, jamais maillée (elle remplit l'extérieur d'un monde borné). */
   barrier?: boolean;
+  /** Canal (solide) : l'eau y suit ses propres règles, région plate ou réservoir (`water/`). */
+  canal?: boolean;
   /** Bloc « niveau » d'un fluide : `fluid` = nom du fluide, `level` = quantité 1..FLUID_LEVELS (plein = FLUID_LEVELS). */
   fluid?: { fluid: string; level: number; /** Source naturelle (générée par le monde) : cellule pleine inépuisable. */ source?: boolean };
 }
 
+/** Viscosité maximale d'un fluide (l'eau vaut 1). */
+export const MAX_VISCOSITY = 20;
 /** Nombre de niveaux d'un fluide dans une cellule (16 = cellule pleine) : plus fin, des pentes plus douces. */
 export const FLUID_LEVELS = 16;
 
@@ -40,10 +44,12 @@ export interface FluidDef {
   /** Couleur de rendu (0xRRGGBB) et opacité (0..1). */
   color: number;
   alpha: number;
-  /** Une cellule s'écoule tous les `viscosity` pas de simulation (1 = fluide, plus grand = visqueux). */
+  /** Épaisseur du fluide (1 = l'eau, plus grand = plus lent et plus épais) : voir `viscosity.ts`. */
   viscosity: number;
   /** Brûlant : réagit au contact d'un fluide non brûlant (lave) et renvoie le joueur au point d'apparition. */
   hot: boolean;
+  /** Calculé en nappe (`water/`), hors de l'ancien moteur. */
+  sheet?: boolean;
 }
 
 export const WHITE_TEXTURE = "base:white";
@@ -86,6 +92,7 @@ export class BlockRegistry {
   private fluidDefs = new Map<string, FluidDef>();
   private fluidIds = new Map<string, number[]>();
   private sourceIds = new Map<string, number>();
+  private drainedIds = new Map<string, number>();
 
   constructor() {
     this.register({ name: "base:air", solid: false, transparent: true, top: 0, side: 0, bottom: 0 });
@@ -134,22 +141,26 @@ export class BlockRegistry {
   /** Enregistre un fluide et ses blocs niveau ; renvoie les ids (indice = niveau − 1). */
   registerFluid(def: FluidDef): number[] {
     if (this.fluidDefs.has(def.name)) throw new Error(`Fluide déjà enregistré : ${def.name}`);
-    if (!Number.isInteger(def.viscosity) || def.viscosity < 1) throw new Error(`Viscosité invalide pour ${def.name}`);
+    if (!Number.isInteger(def.viscosity) || def.viscosity < 1 || def.viscosity > MAX_VISCOSITY) throw new Error(`Viscosité invalide pour ${def.name}`);
     const ids: number[] = [];
     this.ops.push({ fluid: def });
     this.inFluid = true;
     let source: number;
+    let drained: number | undefined;
     try {
       for (let level = 1; level <= FLUID_LEVELS; level++) {
         ids.push(this.register({ name: `${def.name}_${level}`, solid: false, transparent: true, top: def.color, side: def.color, bottom: def.color, fluid: { fluid: def.name, level } }));
       }
       source = this.register({ name: `${def.name}_source`, solid: false, transparent: true, top: def.color, side: def.color, bottom: def.color, fluid: { fluid: def.name, level: FLUID_LEVELS, source: true } });
+      // Niveau 0 : jamais écrit dans le monde, il dessine une case qui se vide.
+      if (def.sheet) drained = this.register({ name: `${def.name}_0`, solid: false, transparent: true, top: def.color, side: def.color, bottom: def.color, fluid: { fluid: def.name, level: 0 } });
     } finally {
       this.inFluid = false;
     }
     this.fluidDefs.set(def.name, def);
     this.fluidIds.set(def.name, ids);
     this.sourceIds.set(def.name, source);
+    if (drained !== undefined) this.drainedIds.set(def.name, drained);
     return ids;
   }
 
@@ -165,6 +176,13 @@ export class BlockRegistry {
   fluidBlock(name: string, level: number | "source"): number {
     const id = level === "source" ? this.sourceIds.get(name) : this.fluidIds.get(name)?.[level - 1];
     if (id === undefined) throw new Error(`Fluide ou niveau inconnu : ${name} ${level}`);
+    return id;
+  }
+
+  /** Id du bloc qui dessine une case en train de se vider (fluides en nappe seulement). */
+  drainedBlock(name: string): number {
+    const id = this.drainedIds.get(name);
+    if (id === undefined) throw new Error(`Fluide sans case qui se vide : ${name}`);
     return id;
   }
 
@@ -209,8 +227,9 @@ export function createDefaultRegistry(): BlockRegistry {
   plain("base:snow", 0xf2f6fa);
   plain("base:bedrock", 0x2b2b2e, true);
   plain("base:obsidian", 0x1b1030);
+  r.register({ name: "base:canal", solid: true, transparent: false, top: 0xb4623c, side: 0x9a5233, bottom: 0x9a5233, canal: true });
   r.register({ name: "base:barrier", solid: true, transparent: true, top: 0, side: 0, bottom: 0, unbreakable: true, barrier: true });
-  r.registerFluid({ name: "base:water", color: 0x3a6fd8, alpha: 0.6, viscosity: 1, hot: false });
+  r.registerFluid({ name: "base:water", color: 0x3a6fd8, alpha: 0.6, viscosity: 1, hot: false, sheet: true });
   r.registerFluid({ name: "base:lava", color: 0xe8590c, alpha: 1, viscosity: 8, hot: true });
   return r;
 }

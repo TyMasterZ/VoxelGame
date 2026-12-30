@@ -1,17 +1,11 @@
 import { FLUID_LEVELS } from "./blocks";
-import { CHUNK_SIZE, WORLD_MIN_Y } from "./chunk";
+import { decode, HORIZONTAL, keyOf } from "./cellKey";
+import { CHUNK_SIZE } from "./chunk";
+import { Currents, GAIN_MAX } from "./current";
 import { nearest } from "./topology";
 import type { World } from "./world";
+import { FED_REACH, flowOf, type FlowProfile } from "./viscosity";
 import { SEA_LEVEL } from "./worldgen";
-
-/** Coordonnées horizontales dans [-2^18, 2^18[ (monde ≤ 10 000 chunks de 16 blocs) : clé numérique d'une cellule. */
-const B = 1 << 19;
-const BIAS = 1 << 18;
-const keyOf = (x: number, y: number, z: number): number => ((y - WORLD_MIN_Y) * B + z + BIAS) * B + x + BIAS;
-const decode = (key: number): [number, number, number] => {
-  const rest = Math.floor(key / B);
-  return [(key % B) - BIAS, Math.floor(rest / B) + WORLD_MIN_Y, (rest % B) - BIAS];
-};
 
 /** Cellule vue par la simulation : vide, fluide (nom + volume, 1 = cellule pleine) ou obstacle. Partagée (mémo de lecture) : jamais modifiée. */
 interface Cell {
@@ -19,7 +13,7 @@ interface Cell {
   readonly fluid: string;
   /** Volume en fraction de la cellule (0..1). */
   readonly v: number;
-  /** Source naturelle : inépuisable, jamais écrasée. */
+  /** Source naturelle : inépuisable, jamais écrasée. Pleine, ou moins haute (`v` < 1) dans le lit d'une rivière. */
   readonly source: boolean;
 }
 const BLOCKED: Cell = { kind: "blocked", fluid: "", v: 0, source: false };
@@ -36,6 +30,10 @@ export const FLUID_RANGE = 96;
 /** Pas entre deux mises à jour des cellules dormantes et des chunks réveillés. */
 const REFRESH_EVERY = 10;
 
+/** Vrai si la case est à `FLUID_RANGE` au plus d'un joueur, sur chaque axe. */
+export const nearViewers = (x: number, y: number, z: number, viewers: readonly Viewer[], period: number): boolean =>
+  viewers.some((v) => Math.abs(y - v[1]) <= FLUID_RANGE && Math.abs(nearest(x - v[0], period)) <= FLUID_RANGE && Math.abs(nearest(z - v[2], period)) <= FLUID_RANGE);
+
 export interface FluidChange {
   x: number;
   y: number;
@@ -45,21 +43,19 @@ export interface FluidChange {
 
 /** Distance maximale (en cases) à laquelle une cellule bloquée cherche un trou. */
 const DROP_RADIUS = 8;
-/** Volume (fraction de cellule) qu'une cellule déverse au plus vers le bas à chaque pas : une cellule se remplit en 16 pas (0,8 s). */
-const FALL_RATE = 1 / FLUID_LEVELS;
-/** Débit maximal de chute de l'eau libre (non source) par pas. */
-const FALL_MAX = 4 / FLUID_LEVELS;
-/** Le front d'une chute descend d'un bloc tous les 5 pas (4 blocs par seconde à 20 Hz, comme Minecraft). */
-const FALL_FRONT_TICKS = 5;
+/** Au plus de combien la case où un cours d'eau tombe dans un bassin dépasse ses voisines. */
+const POND_RISE = 6 / FLUID_LEVELS;
+/** Volume gardé au pied d'une chute qui arrive sur la mer ou un lac : le rideau reste continu au lieu de clignoter. */
+const SPLASH = 1 / FLUID_LEVELS;
+/** Volume gardé par la case où une chute alimentée frappe un bloc avant de repartir par ses bords : la colonne va jusqu'au bloc, sans vide. */
+const STRIKE_FILM = 2 / FLUID_LEVELS;
+/** Volume que garde une case qui se vide vers un trou tant que l'amont l'alimente : sans lui, elle partirait d'un coup et couperait la nappe en deux. */
+const TRAIL = 1 / FLUID_LEVELS;
 /** Un filet qui n'a pas voulu tomber depuis plus de STREAM_GAP pas est considéré comme arrêté. */
 const STREAM_GAP = 4;
-/** Conductance horizontale : débit = K × différence de charge ; 0,2 = 1/(4 voisins + soi), sans dépassement ni oscillation. */
-const K = 0.2;
-/** Coefficient de débit de l'eau alimentée par une source : plus fort, la pente est plus douce et l'eau arrive plus fort au bord de la chute. */
-const K_SOURCE = 0.3;
 /** Le débit reste stable s'il ne dépasse pas 1/(voisines libres + soi) : au-delà, l'eau en terrain ouvert oscille en damier (cases pleines et vides alternées). */
 const stableK = (k: number, openSides: number): number => Math.min(k, 1 / (openSides + 1));
-/** Différence de charge sous laquelle il n'y a plus d'écoulement : l'eau se met au repos (deux seizièmes : écart d'au plus 2 niveaux entre voisins, ce qui borne aussi l'étendue d'une source sur sol plat). */
+/** Différence de charge sous laquelle la remontée par vases communicants s'arrête (deux seizièmes) ; c'est aussi la pente de repos de l'eau. */
 const EPS = 2 / FLUID_LEVELS;
 /** Dépassement de `EPS` sous lequel l'eau alimentée se met au repos : un seizième de niveau, invisible. */
 const EPS_REST = 1 / 256;
@@ -67,16 +63,13 @@ const EPS_REST = 1 / 256;
 const FILM = 1 / 8;
 /** Écart de charge sous lequel l'eau finie s'arrête : presque nul, sa surface devient plane. */
 const EPS_FINITE = 1 / 1024;
-/** Profondeur sous laquelle l'eau finie n'avance plus : un bloc d'eau couvre 9 cases (un neuvième de bloc, soit 1,8 niveau, affiché 2), puis reste. */
-const COVER_DEPTH = 1 / 9;
-/** Portée horizontale (en cases) de l'eau alimentée, comptée depuis la source ou depuis le pied de la dernière chute. */
-export const FED_REACH = 10;
+export { FED_REACH };
 /** Taille maximale d'une nappe explorée ; au-delà elle est traitée comme naturelle (elle ne remonte pas). Borne le coût de l'exploration. */
 const NAPPE_MAX = 16384;
 /** Durée de validité d'une nappe mémorisée, en pas. */
 const NAPPE_TTL = 10;
 /** Le pied d'une chute alimentée reste « alimenté » pendant ce nombre de pas (× viscosité) après la dernière goutte : un rideau a des trous. */
-const IMPACT_TICKS = 60;
+const IMPACT_TICKS = 30;
 /** Volume à partir duquel une cellule est considérée comme pleine pour transmettre la pression (affichée 16/16). */
 const PRESSURE_FULL = 1 - 1 / (2 * FLUID_LEVELS);
 /** Volume minimal d'une couche d'eau (un demi-niveau : en dessous le bloc serait de l'air) : une couche plus mince qui n'avance plus s'évapore. */
@@ -84,18 +77,27 @@ const MIN_VOLUME = 1 / (2 * FLUID_LEVELS);
 /** Nombre de pas d'immobilité avant qu'une case du front s'évapore : l'évaporation recule d'une case au rythme dont l'eau avance. */
 const EVAPORATE_AFTER = 2;
 /**
- * Passes d'étalement horizontal par pas. Chaque passe reste stable (débit ≤ 1/(voisines + 1)) : en milieu ouvert comme en canal,
- * plusieurs passes multiplient le débit sans l'oscillation en damier qu'un coefficient plus fort provoquerait.
- * Eau finie : l'égalisation sur de longues distances est sinon trop lente.
- * Eau alimentée : le débit d'un canal est à peu près proportionnel au nombre de passes ; à 8, un canal de 4 cases remplit une fosse
- * de 3 × 3 × 3 en 14 s environ (70 s avec une seule passe). Au-delà, la pente de repos de l'eau (`EPS` par case) limite le gain.
+ * Passes d'étalement horizontal par pas, au plus (l'eau alimentée : 8). Chaque passe reste stable (débit ≤ 1/(voisines + 1)) : en milieu
+ * ouvert comme en canal, plusieurs passes multiplient le débit sans l'oscillation en damier qu'un coefficient plus fort provoquerait.
  */
-const FINITE_PASSES = 3;
-const FED_PASSES = 8;
-const SPREAD_PASSES = Math.max(FINITE_PASSES, FED_PASSES);
-/** Un fluide visqueux garde sa lenteur : les passes de l'eau alimentée sont divisées par sa viscosité (lave : 1, comme avant). */
-const fedPasses = (viscosity: number): number => Math.max(1, Math.round(FED_PASSES / viscosity));
+const SPREAD_PASSES = flowOf(1).passes;
+/** Niveau affiché d'un fluide visqueux : il ne change que si le volume s'en écarte d'autant (sinon il hésite entre deux niveaux). */
+const HOLD = 0.75;
+/** Reste de calcul d'un fluide visqueux, ramené à zéro : sinon la case d'une chute coupée resterait active sans fin. */
+const TRACE = 1e-8;
+/** De même pour l'eau, avec une marge plus fine : un volume qui tremble juste à la limite d'arrondi ferait clignoter la case. */
+const HOLD_WATER = 0.55;
+/** Pas sans contact avec un fluide froid au bout desquels une case brûlante cesse de se figer. */
+const COOL_PATIENCE = 10;
+/** Cases en train de se figer traitées par pas ; les suivantes attendent, comme le reste des fluides. */
+const COOL_MAX = 2048;
+/** Niveaux à partir desquels une case de lave laisse de la pierre en se figeant : tout film visible, sinon le front fondrait et reviendrait sans fin. */
+const STONE_LEVELS = 1;
 const FULL = 1 - 1e-9;
+/** Une case que l'eau alimentée vient d'atteindre se remplit doucement (`GAIN_MAX` par pas) pendant ce nombre de pas. */
+const YOUNG_TICKS = 8;
+/** Dans une zone qui se réveille (partie chargée, joueur qui approche), l'eau ne gagne pas de terrain sec pendant ce temps : les chutes et leurs cours se reforment d'abord. */
+const CALM_TICKS = 30;
 
 /** Ce que la simulation sait de l'eau d'une cellule : est-elle alimentée par une source, et jusqu'où peut-elle encore aller ? */
 interface Flow {
@@ -108,12 +110,6 @@ interface Flow {
   until: number;
 }
 const SOURCE_FLOW: Flow = { reach: FED_REACH, natural: true, falling: false, until: Infinity };
-const HORIZONTAL: readonly (readonly [number, number])[] = [
-  [0, -1],
-  [1, 0],
-  [0, 1],
-  [-1, 0],
-];
 /** Les 6 voisines (dessus, dessous, puis les 4 horizontales), dans l'ordre où la réaction lave/eau les examine. */
 const AROUND: readonly (readonly [number, number, number])[] = [[0, 1, 0], [0, -1, 0], ...HORIZONTAL.map(([dx, dz]) => [dx, 0, dz] as const)];
 
@@ -159,6 +155,10 @@ export class FluidSim {
   /** Volume précis des cellules dont le volume n'est pas exactement niveau/16 (y compris les films trop minces pour un bloc). */
   private precise = new Map<number, { fluid: string; v: number }>();
   private applying = false;
+  /** Cellules visqueuses en attente de leur tour, par cadence. */
+  private later = new Map<number, Set<number>>();
+  /** Cases brûlantes au contact d'un fluide froid, en train de se figer : premier pas et dernier contact. Non sauvegardé. */
+  private cooling = new Map<number, { since: number; last: number }>();
   /** Cellules trop minces et immobiles : nombre de pas consécutifs. */
   private thinTicks = new Map<number, { n: number; v: number }>();
   /** Nappes explorées (clé de cellule → origine de son eau) ; vidé dès qu'un bloc change de l'extérieur. */
@@ -166,8 +166,17 @@ export class FluidSim {
   /** Pieds des chutes alimentées : le rideau peut s'interrompre un instant sans que le bassin d'arrivée perde sa source. */
   private impacts = new Map<number, Flow>();
   private tickCount = 0;
+  /** Eau tombée de la sortie d'un cours d'eau dans un bassin pendant le pas en cours. */
+  private readonly splashes = new Map<number, { fx: number; fz: number; x: number; y: number; z: number; fluid: string; v: number }>();
   /** Chutes en cours : pas où elles peuvent franchir un bloc, et dernier pas où elles ont voulu tomber. */
   private streams = new Map<number, { readyAt: number; last: number }>();
+  /** Cours d'eau : lits qui mènent les chutes alimentées jusqu'à un lac, un bassin ou un bord. */
+  private readonly currents: Currents;
+  private calmUntil = 0;
+  /** Cases que l'eau vient d'atteindre : pas de leur première goutte. */
+  private born = new Map<number, number>();
+  /** Bord de l'eau alimentée : pas où cette case peut mouiller ses voisines sèches, et dernier pas où elle l'a voulu. */
+  private fronts = new Map<number, { readyAt: number; last: number }>();
   /**
    * Cellules canoniques réutilisées (`World.canonInto`), une par usage pour qu'un appel imbriqué n'écrase pas celle de l'appelant :
    * la simulation résout des coordonnées des centaines de milliers de fois par seconde, sans allouer.
@@ -185,11 +194,38 @@ export class FluidSim {
    * (source ou case pleine) est absorbée : les rivières et cascades se jettent dans le lac ou la mer sans les faire monter ni déborder.
    */
   constructor(private world: World, private seaLevel: number = SEA_LEVEL) {
+    const canAccept = (cell: Cell, fluid: string) => cell.kind === "empty" || (cell.kind === "fluid" && cell.fluid === fluid && !cell.source);
+    this.currents = new Currents({
+      get period() {
+        return world.topology?.period ?? 0;
+      },
+      canon: (x, z) => world.canon(x, z),
+      ground: (x, y, z, fluid) => {
+        const cell = this.read(x, y, z);
+        if (cell.kind === "blocked" || (cell.kind === "fluid" && cell.fluid !== fluid)) return "wall";
+        if (cell.source) return "level";
+        const below = this.read(x, y - 1, z);
+        if (below.kind === "blocked" || (below.kind === "fluid" && below.fluid !== fluid)) return "floor";
+        return below.kind === "fluid" && (below.source || below.v >= FULL) ? "lake" : "drop";
+      },
+      volume: (x, y, z, fluid) => {
+        const cell = this.read(x, y, z);
+        return canAccept(cell, fluid) ? cell.v : null;
+      },
+      setVolume: (x, y, z, fluid, v) => this.write(x, y, z, fluid, v),
+      fall: (fx, fz, x, y, z, fluid, v) => this.fallFrom(fx, fz, x, y, z, fluid, v),
+    });
     world.addChangeListener((x, y, z, previous, next) => {
       this.forget(x, y, z);
       if (this.applying) return;
-      this.flows.clear();
       const key = keyOf(x, y, z);
+      // La nappe d'eau qui change loin de nos fluides ne nous concerne pas : sinon chacune de ses cases relancerait les cours d'eau.
+      if (this.isSheetOrAir(previous) && this.isSheetOrAir(next) && !this.oldFluidAround(x, y, z)) {
+        this.precise.delete(key);
+        return;
+      }
+      this.flows.clear();
+      this.currents.invalidate();
       const old = this.volumeOf(key, previous);
       this.precise.delete(key); // modifié de l'extérieur (joueur, mod) : le bloc fait foi
       this.activateAround(x, y, z);
@@ -197,11 +233,29 @@ export class FluidSim {
     });
   }
 
+  /** Vrai pour un bloc que ce moteur ne gère pas : fluide calculé en nappe. */
+  private isSheet(id: number): boolean {
+    const f = this.world.registry.get(id).fluid;
+    return f !== undefined && this.world.registry.fluidDef(f.fluid)!.sheet === true;
+  }
+
+  private isSheetOrAir(id: number): boolean {
+    return id === 0 || this.isSheet(id);
+  }
+
+  /** Vrai si l'une des 6 voisines contient un fluide de ce moteur. */
+  private oldFluidAround(x: number, y: number, z: number): boolean {
+    return AROUND.some(([dx, dy, dz]) => {
+      const id = this.world.getBlock(x + dx, y + dy, z + dz);
+      return this.world.registry.get(id).fluid !== undefined && !this.isSheet(id);
+    });
+  }
+
   /** Volume (0..1) et fluide de l'eau finie que contenait la cellule avant la modification, ou null. */
   private volumeOf(key: number, previous: number): { fluid: string; v: number } | null {
     const precise = this.precise.get(key);
     const f = this.world.registry.get(previous).fluid;
-    if (f && !f.source) return { fluid: f.fluid, v: precise && precise.fluid === f.fluid ? precise.v : f.level / FLUID_LEVELS };
+    if (f && !f.source && !this.isSheet(previous)) return { fluid: f.fluid, v: precise && precise.fluid === f.fluid ? precise.v : f.level / FLUID_LEVELS };
     if (previous === 0 && precise && precise.v > 0) return { fluid: precise.fluid, v: precise.v };
     return null;
   }
@@ -250,7 +304,13 @@ export class FluidSim {
 
   /** Nombre de cellules en attente d'un traitement. */
   get activeCount(): number {
-    return this.active.size;
+    let n = this.active.size + this.cooling.size;
+    for (const set of this.later.values()) n += set.size;
+    return n;
+  }
+
+  private profile(fluid: string): FlowProfile {
+    return flowOf(this.world.registry.fluidDef(fluid)!.viscosity);
   }
 
   /** Active la cellule et ses 6 voisines (le fluide peut devoir bouger). */
@@ -300,11 +360,7 @@ export class FluidSim {
   }
 
   private isNear(x: number, y: number, z: number, viewers: readonly Viewer[]): boolean {
-    const period = this.world.topology?.period ?? 0;
-    for (const v of viewers) {
-      if (Math.abs(y - v[1]) <= FLUID_RANGE && Math.abs(nearest(x - v[0], period)) <= FLUID_RANGE && Math.abs(nearest(z - v[2], period)) <= FLUID_RANGE) return true;
-    }
-    return false;
+    return nearViewers(x, y, z, viewers, this.world.topology?.period ?? 0);
   }
 
   /** Réveille les cellules dormantes qui sont devenues proches et les fluides des chunks modifiés entrés dans la zone. */
@@ -327,7 +383,8 @@ export class FluidSim {
       if (this.awake.has(key)) continue;
       this.awake.add(key);
       for (const [index, id] of world.chunkEdits(key)) {
-        if (!world.registry.get(id).fluid) continue;
+        if (!world.registry.get(id).fluid || this.isSheet(id)) continue;
+        this.calmUntil = this.tickCount + CALM_TICKS;
         this.activateAround(cx * CHUNK_SIZE + (index % CHUNK_SIZE), cy * CHUNK_SIZE + Math.floor(index / (CHUNK_SIZE * CHUNK_SIZE)), cz * CHUNK_SIZE + (Math.floor(index / CHUNK_SIZE) % CHUNK_SIZE));
       }
     }
@@ -344,7 +401,16 @@ export class FluidSim {
     this.tickCount++;
     if (this.tickCount % 200 === 0) {
       for (const [k, f] of this.flows) if (f.until <= this.tickCount) this.flows.delete(k);
-      for (const [k, f] of this.impacts) if (f.until <= this.tickCount) this.impacts.delete(k);
+      for (const [k, s] of this.streams) if (this.tickCount - s.last > STREAM_GAP * 8) this.streams.delete(k);
+      for (const [k, s] of this.fronts) if (this.tickCount - s.last > STREAM_GAP * 8) this.fronts.delete(k);
+      for (const [k, at] of this.born) if (this.tickCount - at >= YOUNG_TICKS) this.born.delete(k);
+    }
+    this.settle(viewers);
+    // Les cellules visqueuses dont c'est le tour passent devant.
+    for (const [every, set] of this.later) {
+      if (this.tickCount % every !== 0 || set.size === 0) continue;
+      this.active = new Set([...set, ...this.active]);
+      set.clear();
     }
     let keys = [...this.active];
     if (viewers) {
@@ -366,7 +432,7 @@ export class FluidSim {
       const stream = this.streams.get(key);
       if (stream) stream.last = this.tickCount;
     }
-    const batch = keys.length > maxCells ? keys.slice(0, maxCells) : keys;
+    const batch = this.due(keys.length > maxCells ? keys.slice(0, maxCells) : keys);
     batch.sort((a, b) => a - b);
     // Coordonnées du lot, décodées une fois pour la chute et toutes les passes d'étalement.
     const at = new Int32Array(batch.length * 3);
@@ -378,7 +444,10 @@ export class FluidSim {
     }
     this.applying = true;
     try {
+      this.cool(viewers);
       for (let i = 0; i < batch.length; i++) this.fall(at[i * 3]!, at[i * 3 + 1]!, at[i * 3 + 2]!, batch[i]!);
+      this.currents.step(this.tickCount, viewers && ((x, y, z) => !this.isNear(x, y, z, viewers)));
+      this.splash();
       // Une passe sans aucun effet laisse l'état intact : les suivantes, qui ne font qu'étaler, n'en auraient pas davantage.
       for (let pass = 0; pass < SPREAD_PASSES; pass++) if (!this.spread(batch, at, pass)) break;
       this.rise(batch);
@@ -386,6 +455,24 @@ export class FluidSim {
       this.applying = false;
     }
     return batch.length;
+  }
+
+  /** Les cellules du lot qui agissent à ce pas ; les visqueuses attendent leur tour. Les cases brûlantes au contact de l'eau se figent. */
+  private due(keys: number[]): number[] {
+    return keys.filter((key) => {
+      const [x, y, z] = decode(key);
+      const cell = this.read(x, y, z);
+      if (cell.kind !== "fluid") return true;
+      if (this.world.registry.fluidDef(cell.fluid)!.hot && !this.cooling.has(key) && this.coldAround(x, y, z, cell.fluid)) {
+        this.cooling.set(key, { since: this.tickCount, last: this.tickCount });
+      }
+      const { every } = this.profile(cell.fluid);
+      if (this.tickCount % every === 0) return true;
+      let set = this.later.get(every);
+      if (!set) this.later.set(every, (set = new Set()));
+      set.add(key);
+      return false;
+    });
   }
 
   private read(x: number, y: number, z: number): Cell {
@@ -417,7 +504,9 @@ export class FluidSim {
     if (id === 0) return precise && precise.v > 0 ? { kind: "fluid", fluid: precise.fluid, v: precise.v, source: false } : EMPTY;
     const fluid = this.world.registry.get(id).fluid;
     if (fluid) {
-      if (fluid.source === true) return { kind: "fluid", fluid: fluid.fluid, v: 1, source: true };
+      // La nappe d'eau est un obstacle : eau et lave se bloquent sans réagir.
+      if (this.isSheet(id)) return BLOCKED;
+      if (fluid.source === true) return { kind: "fluid", fluid: fluid.fluid, v: fluid.level / FLUID_LEVELS, source: true };
       const v = precise && precise.fluid === fluid.fluid ? precise.v : fluid.level / FLUID_LEVELS;
       return { kind: "fluid", fluid: fluid.fluid, v, source: false };
     }
@@ -430,18 +519,20 @@ export class FluidSim {
     this.world.canonInto(x, z, c);
     const key = keyOf(c.x, y, c.z);
     this.forget(c.x, y, c.z);
-    if (v <= 0) {
-      this.precise.delete(key);
-      v = 0;
-    } else {
-      v = Math.min(1, v);
-      const level = Math.round(v * FLUID_LEVELS);
-      if (Math.abs(v - level / FLUID_LEVELS) < 1e-12 && level > 0) this.precise.delete(key);
-      else this.precise.set(key, { fluid, v });
+    const viscous = this.world.registry.fluidDef(fluid)!.viscosity > 1;
+    v = v <= (viscous ? TRACE : 0) ? 0 : Math.min(1, v);
+    let level = Math.round(v * FLUID_LEVELS);
+    if (viscous ? v > 0 : level > 0) {
+      const shown = this.world.registry.get(this.world.getBlock(c.x, y, c.z)).fluid;
+      if (shown && !shown.source && shown.fluid === fluid && Math.abs(v * FLUID_LEVELS - shown.level) < (viscous ? HOLD : HOLD_WATER)) level = shown.level;
     }
-    const level = Math.round(v * FLUID_LEVELS);
+    if (v === 0 || (level > 0 && Math.abs(v - level / FLUID_LEVELS) < 1e-12)) this.precise.delete(key);
+    else this.precise.set(key, { fluid, v });
     const id = level <= 0 ? 0 : this.world.registry.fluidBlock(fluid, level);
-    if (this.world.getBlock(c.x, y, c.z) !== id && this.world.setBlock(c.x, y, c.z, id)) this.changes.set(key, id);
+    if (this.world.getBlock(c.x, y, c.z) !== id && this.world.setBlock(c.x, y, c.z, id)) {
+      this.changes.set(key, id);
+      this.awake.add(`${Math.floor(c.x / CHUNK_SIZE)},${Math.floor(y / CHUNK_SIZE)},${Math.floor(c.z / CHUNK_SIZE)}`); // déjà en mouvement : rien à réveiller
+    }
     const slot = memoSlot(c.x, y, c.z);
     if (this.wroteEpoch[slot] === this.activeEpoch && this.wroteX[slot] === c.x && this.wroteY[slot] === y && this.wroteZ[slot] === c.z) return;
     this.wroteEpoch[slot] = this.activeEpoch;
@@ -459,10 +550,15 @@ export class FluidSim {
   /** Charge hydraulique : altitude + volume ; une cellule pleine sous du même fluide prend la charge de la colonne au-dessus. */
   private head(x: number, y: number, z: number, cell: Cell, depth = 0): number {
     if (cell.kind !== "fluid") return y;
-    if (cell.source) return y + 1;
+    if (cell.source) return y + cell.v;
     if (cell.v >= FULL && depth < 64) {
       const above = this.read(x, y + 1, z);
-      if (above.kind === "fluid" && above.fluid === cell.fluid) return this.head(x, y + 1, z, above, depth + 1);
+      if (above.kind === "fluid" && above.fluid === cell.fluid) {
+        // L'épaisseur propre à une chute visqueuse ne pèse pas : sinon son pied, à peine plein, chasserait deux niveaux d'un coup, puis se remplirait, sans fin.
+        const { column } = flowOf(this.world.registry.fluidDef(cell.fluid)!.viscosity);
+        if (column > 0 && !above.source && above.v < FULL) return y + 1 + Math.max(0, above.v - column);
+        return this.head(x, y + 1, z, above, depth + 1);
+      }
     }
     return y + cell.v;
   }
@@ -474,7 +570,10 @@ export class FluidSim {
     const cached = this.flows.get(keyOf(c.x, y, c.z));
     if (cached && cached.until > this.tickCount) return cached;
     const start = this.read(c.x, y, c.z);
-    if (start.source) return SOURCE_FLOW;
+    if (start.source) {
+      const { range } = this.profile(start.fluid);
+      return range === FED_REACH ? SOURCE_FLOW : { ...SOURCE_FLOW, reach: range };
+    }
     return this.exploreNappe(c.x, y, c.z, start.fluid);
   }
 
@@ -498,6 +597,7 @@ export class FluidSim {
     const cells: [number, number, number][] = [[x, y, z]];
     nappe.set(keyOf(x, y, z), { reach: -1, natural: false, falling: false, until });
     const queue: [number, number, number][] = [];
+    const { range } = this.profile(fluid);
     const feed = (px: number, py: number, pz: number, reach: number, falling: boolean) => {
       const flow = nappe.get(keyOf(px, py, pz));
       if (!flow || reach < flow.reach || (reach === flow.reach && (flow.falling || !falling))) return;
@@ -521,8 +621,8 @@ export class FluidSim {
         if (cell.kind !== "fluid" || cell.fluid !== fluid) continue;
         if (cell.source) {
           natural = true;
-          if (ny === cy) feed(cx, cy, cz, FED_REACH - 1, onGround(nx, ny, nz));
-          else if (ny > cy) feed(cx, cy, cz, FED_REACH, true);
+          if (ny === cy) feed(cx, cy, cz, range - 1, onGround(nx, ny, nz));
+          else if (ny > cy) feed(cx, cy, cz, range, true);
           continue;
         }
         if (cells.length >= NAPPE_MAX) {
@@ -536,7 +636,9 @@ export class FluidSim {
     for (let i = 0; i < queue.length; i++) {
       const [cx, cy, cz] = queue[i]!;
       const { reach, falling } = nappe.get(keyOf(cx, cy, cz))!;
-      feed(cx, cy - 1, cz, falling ? FED_REACH : reach, falling);
+      feed(cx, cy - 1, cz, falling ? range : reach, falling);
+      // Une couche posée sur un bassin alimenté va aussi loin que lui (jamais plus) : sa surface plane couvre tout le bassin, sans marche au milieu.
+      feed(cx, cy + 1, cz, reach, false);
       if (reach === 0) continue;
       const edge = onGround(cx, cy, cz);
       const c = this.atSide;
@@ -558,56 +660,231 @@ export class FluidSim {
   }
 
   /**
-   * Une chute qui démarre (rien ne coulait de cette cellule depuis STREAM_GAP pas) attend FALL_FRONT_TICKS pas (× viscosité) avant de
-   * franchir le bloc suivant ; un filet déjà établi continue sans délai, même si l'eau du dessous s'étale aussitôt.
+   * Une chute qui démarre (rien ne coulait de cette cellule depuis STREAM_GAP pas, × viscosité) attend `fallDelay` pas avant de franchir le
+   * bloc suivant ; un filet déjà établi continue sans délai, même si l'eau du dessous s'étale aussitôt. À appeler à chaque pas où l'eau tombe,
+   * y compris dans une cellule déjà mouillée (`wet`, sans délai) : sinon le filet passerait pour arrêté et la colonne se bloquerait.
+   * Renvoie le débit maximal de ce pas (0 : le front attend).
    */
-  private streamReady(key: number, viscosity: number): boolean {
+  private streamRate(key: number, fluid: string, wet: boolean): number {
     const now = this.tickCount;
+    const { viscosity } = this.world.registry.fluidDef(fluid)!;
+    const { every, fallDelay, frontMax, fallMax } = flowOf(viscosity);
     let s = this.streams.get(key);
     if (!s || now - s.last > STREAM_GAP * viscosity) {
-      if (this.streams.size > 512) for (const [k, v] of this.streams) if (now - v.last > STREAM_GAP * 8) this.streams.delete(k);
-      s = { readyAt: now + FALL_FRONT_TICKS * viscosity, last: now };
+      s = { readyAt: wet ? now - every : now + fallDelay, last: now };
       this.streams.set(key, s);
     }
     s.last = now;
-    return now >= s.readyAt;
+    return now < s.readyAt ? 0 : now < s.readyAt + every ? frontMax : fallMax;
   }
 
-  /** Phase verticale : réaction lave/eau, puis chute dans la cellule du dessous. */
+  /** Vrai si l'eau alimentée de cette case peut mouiller une voisine sèche : elle avance d'une case tous les `frontDelay` pas. */
+  private frontReady(key: number, viscosity: number): boolean {
+    let f = this.fronts.get(key);
+    if (!f || this.tickCount - f.last > STREAM_GAP * viscosity) this.fronts.set(key, (f = { readyAt: this.tickCount + flowOf(viscosity).frontDelay, last: 0 }));
+    f.last = this.tickCount;
+    if (this.tickCount >= f.readyAt) return true;
+    this.active.add(key);
+    return false;
+  }
+
+  /** Pas écoulés depuis que l'eau a atteint cette case (Infinity : établie). `dry` : elle l'atteint maintenant. */
+  private ageOf(key: number, dry: boolean): number {
+    let at = this.born.get(key);
+    if (dry && at !== this.tickCount) this.born.set(key, (at = this.tickCount));
+    return at === undefined || this.tickCount - at >= YOUNG_TICKS ? Infinity : this.tickCount - at;
+  }
+
+  /** Case entre des sources : `closed` si elle ne donne que sur elles, `open` si elle touche au moins deux sources et donne aussi ailleurs ; null sinon. */
+  private holeAt(x: number, y: number, z: number, fluid: string): "closed" | "open" | null {
+    let sources = 0;
+    let others = 0;
+    for (const [dx, dz] of HORIZONTAL) {
+      const cell = this.read(x + dx, y, z + dz);
+      if (cell.source && cell.fluid === fluid) sources++;
+      else if (cell.kind !== "blocked") others++;
+    }
+    return others === 0 ? "closed" : sources >= 2 ? "open" : null;
+  }
+
+  /** L'eau alimentée qui tombe de (x, y, z) atteint-elle le sol, directement ou à travers une ou deux cases d'eau ? Son cours d'eau part de là. */
+  private landing(x: number, y: number, z: number, fluid: string): void {
+    let foot = y - 1;
+    for (let n = 0; n < 2; n++) {
+      const under = this.read(x, foot - 1, z);
+      if (under.kind === "fluid" && under.fluid === fluid && !under.source) foot--;
+    }
+    if (this.read(x, foot - 1, z).kind === "blocked") this.currents.land(x, foot, z, fluid);
+  }
+
+  /** Phase verticale : chute dans la cellule du dessous. */
   private fall(x: number, y: number, z: number, key: number): void {
     const here = this.read(x, y, z);
     if (here.kind !== "fluid") return;
     const fluid = here.fluid;
     const def = this.world.registry.fluidDef(fluid)!;
-    if (def.viscosity > 1 && this.tickCount % def.viscosity !== 0) {
+    const p = flowOf(def.viscosity);
+    if (this.tickCount % p.every !== 0) {
       this.active.add(key); // trop visqueux pour ce pas : on y revient
       return;
     }
-    if (this.react(x, y, z, here, def.hot)) return;
+    if (this.cooling.has(key)) return; // elle se fige : elle ne coule plus
     const below = this.read(x, y - 1, z);
     if (!this.accepts(below, fluid)) return;
+    // La sortie d'un cours d'eau garde son niveau : seul ce qui le dépasse tombe.
+    const spare = here.source ? p.sourceFall : here.v - Math.max(this.currents.held(key), p.column > 0 && this.poured(x, y, z, fluid) ? p.column : 0);
+    if (spare <= 1e-9) {
+      if (p.column > 0) this.active.add(key); // la colonne tient tant que l'amont coule : on y revient
+      return;
+    }
     // Rideau : une cellule traversée par la chute laisse passer son débit sans attendre d'être pleine (1/16 par pas).
-    // Seul le front, la cellule dont le dessous est vide, avance d'un bloc tous les FALL_FRONT_TICKS pas, comme une
+    // Seul le front, la cellule dont le dessous est vide, avance d'un bloc tous les `fallDelay` pas, comme une
     // cascade de Minecraft ; il attend son tour en gardant ce qu'il reçoit (le stock se vide avec le débit).
     const belowV = below.kind === "fluid" ? below.v : 0;
-    if (belowV === 0 && !this.streamReady(key, def.viscosity)) {
+    const rate = this.streamRate(key, fluid, belowV > 0);
+    if (rate === 0) {
       this.active.add(key);
       return;
     }
     const room = 1 - belowV;
-    // Une source ne verse qu'un filet (1/16 par pas) ; l'eau libre passe jusqu'à 4/16 par pas, plus que ce qu'un canal apporte :
+    // Une source ne verse qu'un filet (eau : 1/16 par pas) ; l'eau libre passe jusqu'à `fallMax`, plus que ce qu'un canal apporte :
     // la colonne ne se remplit pas jusqu'à pulser, le débit est celui de l'amont.
-    const moved = Math.min(here.source ? FALL_RATE : here.v, room, here.source ? FALL_RATE : FALL_MAX);
+    const moved = Math.min(spare, room, here.source ? p.sourceFall : rate);
     if (moved <= 0) return;
     this.write(x, y - 1, z, fluid, belowV + moved);
-    const flow = this.flowAt(x, y, z);
-    const target = keyOf(x, y - 1, z);
-    const falls = here.source || flow.falling;
-    this.inherit(target, flow, falls ? FED_REACH : flow.reach, falls);
-    if (flow.reach >= 0) this.impacts.set(target, { reach: falls ? FED_REACH : flow.reach, natural: true, falling: falls, until: this.tickCount + IMPACT_TICKS * def.viscosity });
+    this.fell(x, y, z, key, fluid, this.flowAt(x, y, z), here.source, def.viscosity);
     // Une source n'est jamais décrémentée : ce qui en sort est créé.
     if (!here.source) this.write(x, y, z, fluid, here.v - moved);
     this.active.add(key); // le rideau coule tant qu'il y a de quoi tomber
+  }
+
+  /** Vrai si cette case d'une chute reçoit encore du fluide : du dessus, ou d'une voisine posée et alimentée. */
+  private poured(x: number, y: number, z: number, fluid: string): boolean {
+    const above = this.read(x, y + 1, z);
+    if (above.kind === "fluid" && above.fluid === fluid && above.v >= MIN_VOLUME) return true;
+    return HORIZONTAL.some(([dx, dz]) => {
+      const side = this.read(x + dx, y, z + dz);
+      return side.kind === "fluid" && side.fluid === fluid && !this.accepts(this.read(x + dx, y - 1, z + dz), fluid) && (side.source || this.flowAt(x + dx, y, z + dz).reach >= 0);
+    });
+  }
+
+  /** De l'eau vient de tomber de (x, y, z) : la case du dessous en hérite, et un cours d'eau peut partir de là. */
+  private fell(x: number, y: number, z: number, key: number, fluid: string, flow: Flow, source: boolean, viscosity: number): void {
+    const target = keyOf(x, y - 1, z);
+    const falls = source || flow.falling;
+    const { range, streams } = flowOf(viscosity);
+    // Un fluide visqueux (lave) n'a pas de cours : il s'étale lentement, comme toujours.
+    if (streams && (source || flow.reach >= 0 || this.currents.bedAt(key))) this.landing(x, y, z, fluid);
+    this.inherit(target, flow, falls ? range : flow.reach, falls);
+    if (flow.reach >= 0) this.impacts.set(target, { reach: falls ? range : flow.reach, natural: true, falling: falls, until: this.tickCount + IMPACT_TICKS * viscosity });
+  }
+
+  /** Chute par la sortie (x, y, z) d'un cours d'eau, de l'eau venue de (fx, y, fz) : mêmes effets qu'une chute, sans remplir la sortie. */
+  private fallFrom(fx: number, fz: number, x: number, y: number, z: number, fluid: string, v: number): number {
+    const below = this.read(x, y - 1, z);
+    if (below.kind === "blocked" || (below.kind === "fluid" && (below.fluid !== fluid || below.source))) return 0;
+    const belowV = below.kind === "fluid" ? below.v : 0;
+    // Dans un bassin (case posée, hors d'un lit ouvert), tout ce qui tombe pendant un pas arrive d'un coup, dans `splash`.
+    const pond = this.currents.bedAt(keyOf(x, y - 1, z)) !== "open" && !this.accepts(this.read(x, y - 2, z), fluid);
+    if (!pond && belowV >= FULL) return 0;
+    const key = keyOf(x, y, z);
+    const rate = this.streamRate(key, fluid, belowV > 0);
+    if (rate === 0) return 0;
+    if (pond) {
+      const known = this.splashes.get(key);
+      if (known) known.v += v;
+      else this.splashes.set(key, { fx, fz, x, y, z, fluid, v });
+      return v;
+    }
+    const moved = Math.min(v, 1 - belowV, rate);
+    this.write(x, y - 1, z, fluid, belowV + moved);
+    this.fellFromOutlet(fx, fz, x, y, z, fluid);
+    return moved;
+  }
+
+  private fellFromOutlet(fx: number, fz: number, x: number, y: number, z: number, fluid: string): void {
+    const from = this.flowAt(fx, y, fz);
+    this.fell(x, y, z, keyOf(x, y, z), fluid, { ...from, reach: Math.max(-1, from.reach - 1), falling: true }, false, this.world.registry.fluidDef(fluid)!.viscosity);
+  }
+
+  /**
+   * La case où un cours d'eau tombe dans un bassin monte peu à peu, sans dépasser de beaucoup ses voisines. Le surplus va au reste du bassin
+   * une fois la case entourée d'eau ; tant qu'elle a une voisine sèche, il se perd : c'est l'étalement qui avance.
+   */
+  private splash(): void {
+    for (const { fx, fz, x, y, z, fluid, v } of this.splashes.values()) {
+      const below = this.read(x, y - 1, z);
+      const belowV = below.kind === "fluid" ? below.v : 0;
+      let low = 1;
+      let dry = false;
+      const wet: { x: number; z: number; v: number }[] = [];
+      for (const [dx, dz] of HORIZONTAL) {
+        const side = this.read(x + dx, y - 1, z + dz);
+        if (side.kind === "blocked" || (side.kind === "fluid" && (side.fluid !== fluid || side.source))) continue;
+        if (this.accepts(this.read(x + dx, y - 2, z + dz), fluid)) continue; // au-dessus du vide : pas une voisine du bassin
+        if (side.kind === "empty") dry = true;
+        else wet.push({ x: x + dx, z: z + dz, v: side.v });
+        low = Math.min(low, side.v);
+      }
+      // Pleine, elle prendrait la charge de la sortie au-dessus et chasserait son eau d'un coup, un pas sur deux : pas avant ses voisines.
+      const top = low < 1 - GAIN_MAX ? 1 - 1 / FLUID_LEVELS : 1;
+      const moved = Math.max(0, Math.min(v, top - belowV, low + POND_RISE - belowV, GAIN_MAX));
+      if (moved > 0) this.write(x, y - 1, z, fluid, belowV + moved);
+      this.fellFromOutlet(fx, fz, x, y, z, fluid);
+      let rest = v - moved;
+      if (dry || rest <= 1e-9) continue;
+      // À parts égales entre les voisines, pour que la nappe avance du même pas de chaque côté, puis plus loin.
+      const share = rest / wet.length;
+      for (const side of wet) {
+        const give = Math.min(share, 1 - side.v, GAIN_MAX);
+        if (give <= 1e-9) continue;
+        this.write(side.x, y - 1, side.z, fluid, side.v + give);
+        rest -= give;
+      }
+      if (rest > 1e-9) this.currents.fillPond(x, y - 1, z, fluid, rest, GAIN_MAX);
+    }
+    this.splashes.clear();
+  }
+
+  /**
+   * Une chute coupée ou un terrain creusé abandonné : sa nappe, au repos sur la pente de l'eau alimentée, est réexplorée et réveillée, et
+   * s'aplanit. Une chute endormie (loin des joueurs) n'est pas coupée.
+   */
+  private settle(viewers?: readonly Viewer[]): void {
+    const stale = this.currents.takeReleased();
+    if (this.tickCount % REFRESH_EVERY === 0) {
+      for (const [key, impact] of this.impacts) {
+        if (impact.until > this.tickCount) continue;
+        const [x, y, z] = decode(key);
+        if (viewers && !this.isNear(x, y, z, viewers)) impact.until = this.tickCount + IMPACT_TICKS;
+        else {
+          this.impacts.delete(key);
+          stale.push(key);
+        }
+      }
+    }
+    const seen = new Set<number>();
+    for (const key of stale) {
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const [x, y, z] = decode(key);
+      const start = this.read(x, y, z);
+      if (start.kind !== "fluid" || start.source) continue;
+      const cells: [number, number, number][] = [[x, y, z]];
+      for (let i = 0; i < cells.length && cells.length < NAPPE_MAX; i++) {
+        const [cx, cy, cz] = cells[i]!;
+        this.flows.delete(keyOf(cx, cy, cz));
+        this.activate(cx, cy, cz);
+        for (const [nx, ny, nz] of this.neighbors(cx, cy, cz)) {
+          const k = keyOf(nx, ny, nz);
+          if (seen.has(k)) continue;
+          const cell = this.read(nx, ny, nz);
+          if (cell.kind !== "fluid" || cell.fluid !== start.fluid || cell.source) continue;
+          seen.add(k);
+          cells.push([nx, ny, nz]);
+        }
+      }
+    }
   }
 
   /** Phase horizontale : débits simultanés vers les 4 voisins (instantané), bornés puis appliqués dans un ordre fixe. */
@@ -623,16 +900,20 @@ export class FluidSim {
       tz: number;
       y: number;
       flow: number;
-      /** Eau finie : le donneur ne cède que ce qui dépasse `COVER_DEPTH`. */
+      /** Eau finie : le donneur ne cède que ce qui dépasse `cover`. */
       keep?: boolean;
     }
     const transfers: Transfer[] = [];
     const vanish: { x: number; y: number; z: number; fluid: string; v: number }[] = [];
+    /** Eau en trop au-dessus d'un bassin alimenté : elle finit de le remplir. */
+    const spill: typeof vanish = [];
     /** Distances aux trous, une carte par couche et par fluide, partagée par tous les films du lot (rien n'est écrit avant la fin de la boucle). */
     const dropMaps = new Map<string, Map<number, number>>();
     let changed = false;
     const options: { tx: number; tz: number; dh: number }[] = [];
     const drops: { tx: number; tz: number }[] = [];
+    /** Volume que la case garde au lieu de tout verser dans `drops`. */
+    let trail = 0;
     for (let i = 0; i < batch.length; i++) {
       const key = batch[i]!;
       const x = at[i * 3]!;
@@ -640,12 +921,21 @@ export class FluidSim {
       const z = at[i * 3 + 2]!;
       const here = this.read(x, y, z);
       if (here.kind !== "fluid") continue;
+      if (this.cooling.size > 0 && this.cooling.has(key)) continue;
       const def = this.world.registry.fluidDef(here.fluid)!;
+      const p = flowOf(def.viscosity);
+      const acts = this.tickCount % p.every === 0;
       const hereBelow = this.read(x, y - 1, z);
-      // Au-dessus d'un lac ou de la mer (une source, ou une case pleine alimentée par une source), l'eau en trop est absorbée au lieu de déborder.
+      // Au-dessus d'un lac, d'une rivière ou de la mer (une source ; au niveau de la mer, aussi une case pleine alimentée par une source), l'eau en trop est absorbée au lieu de déborder.
       // Un bassin creusé et rempli par un joueur à cette hauteur n'est pas la mer : il garde son eau.
-      if (!extra && !here.source && y === this.seaLevel + 1 && hereBelow.kind === "fluid" && hereBelow.fluid === here.fluid && (hereBelow.source || (hereBelow.v >= FULL && this.flowAt(x, y - 1, z).reach >= 0))) {
-        vanish.push({ x, y, z, fluid: here.fluid, v: 0 });
+      if (!extra && !here.source && hereBelow.kind === "fluid" && hereBelow.fluid === here.fluid && (hereBelow.source || (y === this.seaLevel + 1 && hereBelow.v >= FULL && (this.flowAt(x, y - 1, z).reach >= 0 || this.currents.bedAt(keyOf(x, y - 1, z)))))) {
+        const above = this.read(x, y + 1, z);
+        const splash = above.kind === "fluid" && above.fluid === here.fluid ? SPLASH : 0; // la fin de la chute réveille cette case
+        const left = Math.min(here.v, Math.max(splash, this.currents.held(key, true))); // la sortie d'un cours d'eau garde son niveau
+        if (left !== here.v) {
+          vanish.push({ x, y, z, fluid: here.fluid, v: left });
+          if (!hereBelow.source) spill.push({ x, y: y - 1, z, fluid: here.fluid, v: here.v - left });
+        }
         continue;
       }
       if (this.accepts(hereBelow, here.fluid)) continue; // il va tomber : pas d'étalement
@@ -653,22 +943,39 @@ export class FluidSim {
       // s'écarte que vers des cases elles-mêmes soutenues : la couche du dessous se remplit d'abord, sans éclaboussures.
       const onSolid = hereBelow.kind === "blocked";
       const flow = this.flowAt(x, y, z);
-      const fed = flow.reach >= 0;
-      if (pass >= (fed ? fedPasses(def.viscosity) : FINITE_PASSES)) continue;
+      // Dans le lit d'un cours d'eau, la portée ne compte plus : l'eau va jusqu'à la sortie. Un lit en terrain ouvert garde son eau entre ses rives.
+      const bed = here.source ? null : this.currents.bedAt(key);
+      if (bed === "open" && this.currents.draining(key)) continue;
+      const fed = flow.reach >= 0 || bed !== null;
+      if (pass >= (fed ? p.passes : p.finitePasses)) continue;
       // Au bout de sa portée, l'eau alimentée n'avance plus : ce qui devrait déborder plus loin s'infiltre dans le sol.
-      const atLimit = fed && flow.reach === 0;
+      const atLimit = bed === null && flow.reach === 0;
       let overflow = false;
       const hereHead = this.head(x, y, z, here);
-      // L'eau alimentée garde une pente de 2 niveaux par case ; l'eau finie s'aplanit.
-      const eps = fed ? EPS + EPS_REST : EPS_FINITE;
+      // L'eau alimentée garde une pente de 2 niveaux par case sur le sol ; sur de l'eau (bassin plein) et pour l'eau finie, la surface s'aplanit.
+      const slope = p.streams && !here.source && hereBelow.kind === "fluid" && hereBelow.fluid === here.fluid ? 0 : p.slope;
+      const eps = fed ? slope + EPS_REST : Math.max(EPS_FINITE, slope * p.finiteSlack);
       options.length = 0;
       drops.length = 0;
+      trail = 0;
       let waiting = false;
       let openSides = 0;
       for (const [dx, dz] of HORIZONTAL) {
         const side = this.read(x + dx, y, z + dz);
         if (side.kind !== "blocked") openSides++;
         if (!this.accepts(side, here.fluid)) continue;
+        if (bed === "open") {
+          const c = this.atSide;
+          this.world.canonInto(x + dx, z + dz, c);
+          const k = keyOf(c.x, y, c.z);
+          // Ni hors du lit, ni dans la sortie (le cours d'eau l'alimente), ni à rebours dans une case qui se vide.
+          if (!this.currents.bedAt(k) || this.currents.outletAt(k) || this.currents.draining(k)) continue;
+        }
+        // D'une eau inépuisable à une autre juste en contrebas (rivière en marches, mer) : rien à verser.
+        if (here.source && side.kind === "empty") {
+          const under = this.read(x + dx, y - 1, z + dz);
+          if (under.source && under.fluid === here.fluid) continue;
+        }
         const sideBelowAccepts = this.accepts(this.read(x + dx, y - 1, z + dz), here.fluid);
         if (!onSolid && sideBelowAccepts) {
           waiting = true; // case voisine pas encore soutenue : on attend (et on revient voir au pas suivant)
@@ -676,45 +983,67 @@ export class FluidSim {
         }
         // Un vide au bord d'un trou : tout ce qui arrive là tombe aussitôt, donc le fluide s'y déverse même sans écart de charge.
         if (side.kind === "empty" && sideBelowAccepts) {
+          if (bed === "open") continue;
           if (atLimit) {
-            overflow ||= here.v > EPS;
+            overflow ||= here.v > p.limit;
             continue;
           }
+          if (fed && !this.frontReady(key, def.viscosity)) continue;
           const c = this.atSide;
           this.world.canonInto(x + dx, z + dz, c);
           drops.push({ tx: c.x, tz: c.z });
           continue;
         }
         const dh = hereHead - this.head(x + dx, y, z + dz, side);
-        // L'eau finie ne s'étale pas en fond d'eau infime : seule une couche plus profonde que `COVER_DEPTH` avance.
+        // Un trou entre deux eaux inépuisables (rivière ou lac bouché, puis rouvert) se remplit jusqu'à leur hauteur : ni pente, ni creux.
+        const hole = here.source && dh > 1e-10 ? this.holeAt(x + dx, y, z + dz, here.fluid) : null;
+        if (hole) {
+          const c = this.atSide;
+          this.world.canonInto(x + dx, z + dz, c);
+          options.push({ tx: c.x, tz: c.z, dh: dh + slope });
+          if (hole === "open" && p.streams && this.read(x + dx, y - 1, z + dz).kind === "blocked") this.currents.land(c.x, y, c.z, here.fluid, true);
+          continue;
+        }
+        // L'eau finie ne s'étale pas en fond d'eau infime : seule une couche plus profonde que `cover` avance.
         // L'eau alimentée n'entre dans une case sèche que si elle peut y tenir un niveau entier (sinon le filet s'évapore et revient sans fin).
-        const wanted = fed && side.kind === "empty" ? EPS + 1 / FLUID_LEVELS : eps;
-        if (dh > wanted && (fed || here.v > COVER_DEPTH + 1e-9)) {
+        const wanted = fed && side.kind === "empty" ? slope + p.entry : eps;
+        if (dh > wanted && (fed || here.v > p.cover + 1e-9)) {
           if (atLimit && (side.kind === "empty" || this.flowAt(x + dx, y, z + dz).reach < 0)) {
             overflow = true;
             continue;
           }
+          if (side.kind === "empty" && this.tickCount < this.calmUntil && bed === null) {
+            this.active.add(key);
+            continue;
+          }
+          if (fed && side.kind === "empty" && !this.frontReady(key, def.viscosity)) continue;
           const c = this.atSide;
           this.world.canonInto(x + dx, z + dz, c);
           options.push({ tx: c.x, tz: c.z, dh });
+          // L'eau d'un lac ou d'une rivière qui sort par une brèche cherche aussi son chemin.
+          if (here.source && p.streams && this.read(x + dx, y - 1, z + dz).kind === "blocked") this.currents.land(c.x, y, c.z, here.fluid, true);
         }
       }
-      if (overflow && here.v > EPS) {
+      if (overflow && here.v > p.limit) {
         if (extra) continue;
-        if (this.tickCount % def.viscosity === 0) vanish.push({ x, y, z, fluid: here.fluid, v: EPS });
+        if (acts) vanish.push({ x, y, z, fluid: here.fluid, v: p.limit });
         else this.active.add(key);
         continue;
       }
       if (waiting) this.active.add(key);
+      // Au bord d'un trou, la case garde un film tant qu'une voisine en retrait est mouillée : elle se vide la dernière.
+      if (drops.length > 0 && !here.source && this.followed(x, y, z, here.fluid)) trail = TRAIL;
       if (drops.length === 0 && (options.length === 0 || (!here.source && onSolid && here.v < FILM))) {
         // Film mince : s'il existe un trou à proximité, la cellule s'y dirige (elle ne s'étale pas en couche toujours plus fine).
         // Pas pour l'eau alimentée : elle suit la pente jusqu'au bord, sans palier de film puis marche vers la chute.
         const dir = fed || !onSolid || here.v >= FILM ? null : this.towardDrop(x, y, z, here.fluid, batch, dropMaps);
-        if (dir) drops.push(dir);
+        if (dir) {
+          drops.push(dir);
+          trail = dir.supplied ? TRAIL : 0;
+        }
       }
       // Trace trop mince pour exister (moins d'un demi-niveau) : si elle le reste, elle s'évapore. Une case ne compte son immobilité
       // qu'aux pas où elle peut agir (un fluide visqueux avance plus lentement).
-      const acts = this.tickCount % def.viscosity === 0;
       if (!extra) {
         if (!acts) {
           if (this.thinTicks.has(key)) this.active.add(key);
@@ -737,14 +1066,18 @@ export class FluidSim {
       }
       if (drops.length > 0) {
         // Priorité à la chute : une cellule se vide vers le trou (une source en envoie sans compter), les autres voisins attendent.
-        const per = here.source ? 0.5 : here.v / drops.length;
+        const above = fed && !here.source ? this.read(x, y + 1, z) : EMPTY;
+        const film = above.kind === "fluid" && above.fluid === here.fluid ? STRIKE_FILM : trail;
+        const per = here.source ? p.sourceHole : ((here.v - film) * p.hole) / drops.length;
+        if (per <= 0) continue;
         for (const o of drops) transfers.push({ from: key, to: keyOf(o.tx, y, o.tz), fx: x, fz: z, tx: o.tx, tz: o.tz, y, flow: per });
         continue;
       }
-      // Eau alimentée : le débit part de zéro au seuil (dh − EPS) ; sinon il saute de zéro à plein et l'eau scintille, ce qui charge le réseau.
-      for (const o of options) transfers.push({ from: key, to: keyOf(o.tx, y, o.tz), fx: x, fz: z, tx: o.tx, tz: o.tz, y, flow: stableK(fed ? K_SOURCE : K, openSides) * (fed ? o.dh - EPS : o.dh), ...(fed ? {} : { keep: true }) });
+      // Eau alimentée : le débit part de zéro au seuil (dh − pente) ; sinon il saute de zéro à plein et l'eau scintille, ce qui charge le réseau.
+      for (const o of options) transfers.push({ from: key, to: keyOf(o.tx, y, o.tz), fx: x, fz: z, tx: o.tx, tz: o.tz, y, flow: stableK(fed ? p.k : p.finiteK, openSides) * (fed ? o.dh - slope : o.dh), ...(fed ? {} : { keep: true }) });
     }
     for (const c of vanish) this.write(c.x, c.y, c.z, c.fluid, c.v);
+    for (const s of spill) this.currents.overflow(s.x, s.y, s.z, s.fluid, s.v, this.profile(s.fluid).streams);
     if (vanish.length > 0) changed = true;
     if (transfers.length === 0) return changed;
     transfers.sort((a, b) => a.to - b.to || a.from - b.from);
@@ -776,6 +1109,11 @@ export class FluidSim {
       const src = stateOf(t.fx, t.y, t.fz);
       const dst = stateOf(t.tx, t.y, t.tz);
       if (src.kind !== "fluid" || !this.accepts(dst, src.fluid)) continue;
+      if (this.cooling.size > 0 && dst.kind === "empty" && this.cooling.has(t.to)) continue;
+      if (!t.keep && this.profile(src.fluid).young && this.ageOf(t.to, dst.kind === "empty") < YOUNG_TICKS) {
+        if (extra) continue; // une seule passe par pas tant que la case se remplit
+        t.flow = Math.min(t.flow, GAIN_MAX);
+      }
       usable.push({ src, dst, flow: t.flow });
       const flow = this.flowAt(t.fx, t.y, t.fz);
       if (this.inherit(t.to, flow, Math.max(-1, flow.reach - 1), this.read(t.fx, t.y - 1, t.fz).kind === "blocked")) changed = true;
@@ -787,15 +1125,18 @@ export class FluidSim {
     for (const st of states.values()) snap.set(st, st.kind === "fluid" ? st.v : 0);
     const outScale = (s: State): number => {
       if (s.source) return 1;
-      const have = s.keep ? Math.max(0, snap.get(s)! - COVER_DEPTH) : snap.get(s)!;
+      const { cover, gain } = this.profile(s.fluid);
+      // Un fluide visqueux ne se vide pas plus vite qu'il ne se remplit (eau : sans limite).
+      const have = Math.min(gain, s.keep ? Math.max(0, snap.get(s)! - cover) : snap.get(s)!);
       return s.out <= have ? 1 : have / s.out;
     };
-    const inScale = (s: State): number => {
-      const room = 1 - snap.get(s)!;
+    // `fluid` : celui qui arrive (la case d'arrivée peut être encore vide).
+    const inScale = (s: State, fluid: string): number => {
+      const room = Math.min(1 - snap.get(s)!, this.profile(fluid).gain);
       return s.inn <= room ? 1 : room / s.inn;
     };
     for (const u of usable) {
-      const moved = u.flow * Math.min(outScale(u.src), inScale(u.dst));
+      const moved = u.flow * Math.min(outScale(u.src), inScale(u.dst, u.src.fluid));
       if (moved <= 0) continue;
       if (u.dst.kind === "empty") {
         u.dst.kind = "fluid";
@@ -831,7 +1172,9 @@ export class FluidSim {
       const start = this.read(x, y, z);
       if (start.kind !== "fluid" || start.source) continue;
       const fluid = start.fluid;
-      if (this.tickCount % this.world.registry.fluidDef(fluid)!.viscosity !== 0 || this.flowAt(x, y, z).natural) continue;
+      const { viscosity } = this.world.registry.fluidDef(fluid)!;
+      const { every, fallMax } = flowOf(viscosity);
+      if (this.tickCount % every !== 0 || this.flowAt(x, y, z).natural) continue;
       type Surface = { x: number; y: number; z: number; head: number };
       let high: Surface | null = null;
       let low: Surface | null = null;
@@ -864,15 +1207,33 @@ export class FluidSim {
       if (!high || !low || high.head - low.head <= EPS) continue;
       const from = this.read(high.x, high.y, high.z);
       const to = this.read(low.x, low.y, low.z);
-      const moved = Math.min(from.v, 1 - to.v, (high.head - low.head) / 2, FALL_MAX);
+      // Dans une zone qui se réveille, la sortie d'un cours encore pleine ne pousse pas de film sur le bassin : il n'y a pas encore de cours.
+      if (to.kind === "empty" && this.tickCount < this.calmUntil) {
+        this.active.add(key);
+        continue;
+      }
+      const moved = Math.min(from.v, 1 - to.v, ((high.head - low.head) / 2) * (every / viscosity), fallMax);
       if (moved <= 0) continue;
       this.write(high.x, high.y, high.z, fluid, from.v - moved);
       this.write(low.x, low.y, low.z, fluid, to.v + moved);
     }
   }
 
-  /** Premier pas (case voisine) du plus court chemin horizontal vers une case qui surplombe un vide (rayon limité), ou null. */
-  private towardDrop(x: number, y: number, z: number, fluid: string, batch: readonly number[], maps: Map<string, Map<number, number>>): { tx: number; tz: number } | null {
+  /** Vrai si une voisine mouillée, qui n'est pas elle-même au bord d'un trou, se videra par cette case. */
+  private followed(x: number, y: number, z: number, fluid: string): boolean {
+    for (const [dx, dz] of HORIZONTAL) {
+      const side = this.read(x + dx, y, z + dz);
+      if (side.kind !== "fluid" || side.fluid !== fluid || side.v < MIN_VOLUME) continue;
+      if (!HORIZONTAL.some(([ex, ez]) => this.read(x + dx + ex, y, z + dz + ez).kind === "empty" && this.accepts(this.read(x + dx + ex, y - 1, z + dz + ez), fluid))) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Premier pas (case voisine) du plus court chemin horizontal vers une case qui surplombe un vide (rayon limité), ou null.
+   * `supplied` : de l'eau arrive encore de l'amont (une voisine plus loin du trou a de quoi couler, ou est elle-même un film qui se vide).
+   */
+  private towardDrop(x: number, y: number, z: number, fluid: string, batch: readonly number[], maps: Map<string, Map<number, number>>): { tx: number; tz: number; supplied: boolean } | null {
     const id = `${y},${fluid}`;
     let distances = maps.get(id);
     if (!distances) maps.set(id, (distances = this.dropDistances(y, fluid, batch)));
@@ -886,7 +1247,19 @@ export class FluidSim {
       bestDistance = d;
       best = { tx: c.x, tz: c.z };
     }
-    return best && this.accepts(this.read(best.tx, y, best.tz), fluid) ? best : null;
+    if (!best || !this.accepts(this.read(best.tx, y, best.tz), fluid)) return null;
+    let supplied = false;
+    const { cover } = this.profile(fluid);
+    const flowing = (cell: Cell) => cell.kind === "fluid" && cell.fluid === fluid && cell.v > cover + EPS_REST;
+    for (const [dx, dz] of HORIZONTAL) {
+      if (!this.world.canonInto(x + dx, z + dz, c)) continue;
+      const side = this.read(c.x, y, c.z);
+      if (side.kind !== "fluid" || side.fluid !== fluid) continue;
+      const d = distances.get(keyOf(c.x, y, c.z));
+      // Hors de portée du trou, une couche au repos (`cover`) n'avance plus : elle n'alimente rien, sauf si l'eau arrive juste derrière.
+      if (d === undefined ? flowing(side) || HORIZONTAL.some(([ex, ez]) => flowing(this.read(x + dx + ex, y, z + dz + ez))) : d > bestDistance + 1 && side.v >= MIN_VOLUME) supplied = true;
+    }
+    return { ...best, supplied };
   }
 
   /**
@@ -947,31 +1320,68 @@ export class FluidSim {
     return distances;
   }
 
-  /** Lave au contact de l'eau : la cellule de lave devient de l'obsidienne, l'eau voisine perd 1/16 de volume. */
-  private react(x: number, y: number, z: number, here: Cell, hot: boolean): boolean {
+  /** Première voisine (par une face) qui porte un fluide froid, ou null. */
+  private coldAround(x: number, y: number, z: number, fluid: string): { x: number; y: number; z: number; cell: Cell } | null {
     for (const [dx, dy, dz] of AROUND) {
-      const nx = x + dx;
-      const ny = y + dy;
-      const nz = z + dz;
-      const cell = this.read(nx, ny, nz);
-      if (cell.kind !== "fluid" || cell.fluid === here.fluid) continue;
-      const other = this.world.registry.fluidDef(cell.fluid)!;
-      if (other.hot === hot) continue;
-      const lavaCell = hot ? [x, y, z] : [nx, ny, nz];
-      const waterCell = hot ? [nx, ny, nz] : [x, y, z];
-      const water = hot ? cell : here;
-      const c = this.atReact;
-      this.world.canonInto(lavaCell[0]!, lavaCell[2]!, c);
-      const obsidian = this.world.registry.require("base:obsidian");
-      this.precise.delete(keyOf(c.x, lavaCell[1]!, c.z));
-      this.forget(c.x, lavaCell[1]!, c.z);
-      if (this.world.setBlock(c.x, lavaCell[1]!, c.z, obsidian)) {
-        this.changes.set(keyOf(c.x, lavaCell[1]!, c.z), obsidian);
-        this.activateAround(c.x, lavaCell[1]!, c.z);
-      }
-      if (!water.source) this.write(waterCell[0]!, waterCell[1]!, waterCell[2]!, water.fluid, Math.max(0, water.v - 1 / FLUID_LEVELS));
-      return true;
+      const cell = this.read(x + dx, y + dy, z + dz);
+      if (cell.kind === "fluid" && cell.fluid !== fluid && !this.world.registry.fluidDef(cell.fluid)!.hot) return { x: x + dx, y: y + dy, z: z + dz, cell };
     }
-    return false;
+    return null;
+  }
+
+  /**
+   * Cases brûlantes au contact d'un fluide froid : figées (elles ne coulent plus mais reçoivent encore), elles se solidifient après 20 à 60 pas
+   * selon leur volume. Source ou case pleine : obsidienne ; le reste : pierre ; une trace invisible
+   * disparaît. Le fluide froid perd un niveau par case solidifiée (une source ne perd rien).
+   */
+  private cool(viewers?: readonly Viewer[]): void {
+    let done = 0;
+    for (const [key, state] of this.cooling) {
+      const [x, y, z] = decode(key);
+      if (viewers && !this.isNear(x, y, z, viewers)) {
+        state.since++;
+        state.last = this.tickCount;
+        continue;
+      }
+      if (++done > COOL_MAX) break;
+      const here = this.read(x, y, z);
+      if (here.kind !== "fluid" || !this.world.registry.fluidDef(here.fluid)!.hot) {
+        this.cooling.delete(key);
+        continue;
+      }
+      const cold = this.coldAround(x, y, z, here.fluid);
+      if (cold) state.last = this.tickCount;
+      else {
+        if (this.tickCount - state.last >= COOL_PATIENCE) {
+          this.cooling.delete(key);
+          this.activateAround(x, y, z); // l'eau est repartie : la lave reprend sa course
+        }
+        continue;
+      }
+      const duration = Math.round(20 + 40 * here.v);
+      const age = this.tickCount - state.since;
+      if (age < duration) continue;
+      const obsidian = here.source || here.v >= PRESSURE_FULL;
+      if (!obsidian && Math.round(here.v * FLUID_LEVELS) < STONE_LEVELS) {
+        this.cooling.delete(key);
+        this.write(x, y, z, here.fluid, 0);
+        continue;
+      }
+      this.cooling.delete(key);
+      this.solidify(x, y, z, this.world.registry.require(obsidian ? "base:obsidian" : "base:stone"));
+      if (!cold.cell.source) this.write(cold.x, cold.y, cold.z, cold.cell.fluid, Math.max(0, cold.cell.v - 1 / FLUID_LEVELS));
+    }
+  }
+
+  private solidify(x: number, y: number, z: number, id: number): void {
+    const c = this.atReact;
+    this.world.canonInto(x, z, c);
+    const key = keyOf(c.x, y, c.z);
+    this.precise.delete(key);
+    this.forget(c.x, y, c.z);
+    if (this.world.setBlock(c.x, y, c.z, id)) {
+      this.changes.set(key, id);
+      this.activateAround(c.x, y, c.z);
+    }
   }
 }

@@ -1,9 +1,10 @@
 import * as THREE from "three";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import { ChunkRenderer, type ChunkRendererOptions } from "../src/render/chunkRenderer";
-import { createDefaultRegistry } from "../src/world/blocks";
+import { morphed, SHEET_MORPH_SECONDS } from "../src/render/fluidFront";
+import { AIR, createDefaultRegistry } from "../src/world/blocks";
 import { CHUNK_SIZE } from "../src/world/chunk";
-import { meshChunk } from "../src/world/mesher";
+import { meshChunk, WATER_TOP } from "../src/world/mesher";
 import { Torus } from "../src/world/torus";
 import { World } from "../src/world/world";
 
@@ -129,5 +130,99 @@ describe("rendu des chunks", () => {
     expect(shown).not.toContain("3,0");
     expect(new Set(shown).size).toBe(shown.length);
     expect(shown.length).toBe(11); // 13 cases du disque, dont 2 paires qui sont le même chunk du tore
+  });
+});
+
+describe("surface des fluides", () => {
+  test("l'eau en nappe glisse régulièrement sur un battement, les autres fluides comme avant", () => {
+    const top = { prev: 0, cur: 1, birth: 10, pace: 1 };
+    expect(SHEET_MORPH_SECONDS).toBe(0.25);
+    expect(morphed({ ...top, sheet: true }, 10.0625)).toBeCloseTo(0.25);
+    expect(morphed({ ...top, sheet: true }, 10.25)).toBe(1);
+    expect(morphed({ ...top, sheet: false }, 10.03)).toBeCloseTo(0.15625);
+    expect(morphed({ ...top, sheet: false }, 10.12)).toBe(1);
+  });
+
+  test("une eau qui arrive dans un chunk déjà affiché monte depuis le sol", () => {
+    const t = setup();
+    t.settle(8, 8);
+    t.world.setBlock(2, 1, 2, t.world.registry.fluidBlock("base:water", 8));
+    t.settle(8, 8);
+    const prev = t.scene.children.flatMap((o) => (o instanceof THREE.Mesh && o.geometry.getAttribute("aPrev") ? Array.from(o.geometry.getAttribute("aPrev").array) : []));
+    expect(prev.length).toBeGreaterThan(0);
+    expect(Math.min(...(prev as number[]))).toBe(1);
+  });
+
+  test("un front qui passe dans le chunk voisin part, à la limite, de la hauteur déjà affichée : pas de fente", () => {
+    const t = setup();
+    const water = (level: number) => t.world.registry.fluidBlock("base:water", level);
+    for (let x = 12; x < CHUNK_SIZE; x++) t.world.setBlock(x, 1, 8, water(2));
+    t.settle(8, 8);
+    // Le front avance d'une case, dans un chunk qui n'avait pas d'eau.
+    t.world.setBlock(CHUNK_SIZE - 1, 1, 8, water(4));
+    t.world.setBlock(CHUNK_SIZE, 1, 8, water(2));
+    t.settle(8, 8);
+    /** Hauteurs de départ des sommets de surface posés sur la limite des deux chunks. */
+    const starts = t.scene.children.flatMap((o) => {
+      if (!(o instanceof THREE.Mesh) || !o.geometry.getAttribute("aPrev")) return [];
+      const at = o.geometry.getAttribute("position").array;
+      const top = o.geometry.getAttribute("aTop").array;
+      const from = o.geometry.getAttribute("aPrev").array;
+      return Array.from(from as Float32Array).filter((_, i) => top[i] === 1 && o.matrix.elements[12]! + at[i * 3]! === CHUNK_SIZE && at[i * 3 + 1]! > 1);
+    });
+    expect(starts.length).toBeGreaterThan(2);
+    for (const from of starts) expect(from).toBeCloseTo(1 + 2 / 16);
+  });
+
+  test("le front d'une chute descend du plafond ; le haut d'une chute coupée glisse jusqu'au sol", () => {
+    const t = setup();
+    const water = t.world.registry.fluidBlock("base:water", 16);
+    /** Sommets de la surface : [hauteur de départ, hauteur d'arrivée]. */
+    const glides = () =>
+      t.scene.children.flatMap((o) => {
+        if (!(o instanceof THREE.Mesh) || !o.geometry.getAttribute("aPrev")) return [];
+        const prev = o.geometry.getAttribute("aPrev").array;
+        const at = o.geometry.getAttribute("position").array;
+        return Array.from(prev, (from, i) => [from, at[i * 3 + 1]!] as [number, number]);
+      });
+    t.world.setBlock(2, 6, 2, water);
+    t.world.setBlock(2, 5, 2, water);
+    t.settle(8, 8);
+    // Le front gagne une case : son bas part du plafond (y = 5), le reste ne bouge pas.
+    t.world.setBlock(2, 4, 2, water);
+    t.settle(8, 8);
+    expect(glides().filter(([from, to]) => from !== to)).not.toHaveLength(0);
+    for (const [from, to] of glides()) if (from !== to) expect([from, to]).toEqual([5, 4]);
+    // On coupe le haut : la case vidée descend de sa surface (sous le plafond) à 6, et la nouvelle case du haut reste pleine.
+    t.world.setBlock(2, 6, 2, AIR);
+    t.settle(8, 8);
+    const moving = glides().filter(([from, to]) => from !== to && !(from === 5 && to === 4));
+    expect(moving).not.toHaveLength(0);
+    for (const [from, to] of moving) expect([from, to]).toEqual([6 + WATER_TOP, 6]);
+  });
+
+  test("une nappe déjà affichée qui reçoit une chute ne repart pas du plafond", () => {
+    const t = setup();
+    t.world.setBlock(2, 5, 2, t.world.registry.fluidBlock("base:water", 8));
+    t.settle(8, 8);
+    t.world.setBlock(2, 6, 2, t.world.registry.fluidBlock("base:water", 16));
+    t.world.setBlock(2, 5, 2, t.world.registry.fluidBlock("base:water", 16));
+    t.settle(8, 8);
+    const bottoms = t.scene.children.flatMap((o) => {
+      if (!(o instanceof THREE.Mesh) || !o.geometry.getAttribute("aPrev")) return [];
+      const at = o.geometry.getAttribute("position").array;
+      return Array.from(o.geometry.getAttribute("aPrev").array as Float32Array).filter((_, i) => at[i * 3 + 1] === 5);
+    });
+    expect(bottoms).not.toHaveLength(0);
+    for (const from of bottoms) expect(from).toBe(5);
+  });
+
+  test("chaque sommet porte l'allure de son fluide", () => {
+    const t = setup();
+    t.world.setBlock(2, 1, 2, createDefaultRegistry().require("base:water_8"));
+    t.world.setBlock(9, 1, 9, createDefaultRegistry().require("base:lava_8"));
+    t.settle(8, 8);
+    const traits = t.scene.children.flatMap((o) => (o instanceof THREE.Mesh && o.geometry.getAttribute("aTrait") ? Array.from(o.geometry.getAttribute("aTrait").array) : []));
+    expect(new Set(traits)).toEqual(new Set([1, -0.25]));
   });
 });

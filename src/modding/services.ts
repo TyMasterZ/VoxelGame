@@ -28,7 +28,8 @@ export function createModServices({ game, session, say, setHud }: ServiceDeps): 
     getBlock: (x, y, z) => (inScope(x, y, z) ? registry.get(world.getBlock(x, y, z)).name : null),
     setBlock(x, y, z, name) {
       const id = registry.idOf(name);
-      if (id === undefined || !inScope(x, y, z)) return false;
+      // Le niveau 0 d'un fluide ne sert qu'au dessin : jamais dans le monde.
+      if (id === undefined || registry.get(id).fluid?.level === 0 || !inScope(x, y, z)) return false;
       const changed = world.setBlock(x, y, z, id);
       if (changed) session.onLocalEdit(x, y, z, id);
       return changed;

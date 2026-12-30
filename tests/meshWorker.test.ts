@@ -135,6 +135,18 @@ describe("travail de maillage du Worker", () => {
     });
   }
 
+  test("une case d'eau qui se vide est dessinée de même par le Worker", () => {
+    const world = gameWorld();
+    world.ghostClock = () => 0;
+    const job = createMeshJob(setupOf(world));
+    world.setBlock(3, 90, 3, world.registry.fluidBlock("base:water", 14));
+    world.setBlock(3, 90, 3, 0);
+    const area = areaOf(world, 0, 5, 0).map((a) => ({ ...a, edits: [...a.edits, ...world.drainingCells(chunkKey(a.cx, a.cy, a.cz))] }));
+    const data = job({ seq: 1, cx: 0, cy: 5, cz: 0, area });
+    expect(data.fluid).toBeDefined();
+    expect(data).toEqual(meshChunk(world, world.getChunk(0, 5, 0)));
+  });
+
   test("une modification annulée côté jeu disparaît aussi dans le Worker", () => {
     const world = gameWorld();
     const job = createMeshJob(setupOf(world));

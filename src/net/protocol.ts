@@ -2,13 +2,15 @@
  * Protocole hôte autoritaire. Tout message reçu vient d'un pair non fiable : il est
  * validé strictement (`parseClientMsg` / `parseHostMsg`) avant toute utilisation.
  */
-export const PROTOCOL_VERSION = 5;
+export const PROTOCOL_VERSION = 8;
 export const MAX_CHAT_LENGTH = 200;
 const MAX_MODS = 32;
 export const MAX_PLAYERS = 8;
 export const MAX_NAME_LENGTH = 16;
 /** Un lot de synchronisation tient dans un message de liaison de données (≈ 50 Kio) ; le journal total, lui, n'est pas borné. */
 export const MAX_BATCH_CELLS = 4096;
+/** Taille visée d'un lot une fois encodé : PeerJS, en JSON, refuse tout message de 16 300 octets ou plus et la liaison tombe. */
+export const MAX_BATCH_BYTES = 12_288;
 export const MAX_BATCH_CHUNKS = 64;
 const MAX_BATCH_NAMES = 4096;
 const COORD_LIMIT = 1_000_000;

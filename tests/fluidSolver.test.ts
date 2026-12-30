@@ -1,12 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { createDefaultRegistry, FLUID_LEVELS } from "../src/world/blocks";
+import { oldWaterRegistry } from "./helpers/oldWater";
+import { FLUID_LEVELS } from "../src/world/blocks";
 import { CHUNK_SIZE } from "../src/world/chunk";
 import { FED_REACH, FluidSim } from "../src/world/fluids";
 import { World } from "../src/world/world";
 
 /** Monde plat : un sol de pierre à y = -1, le reste est de l'air. */
 function make(seaLevel?: number) {
-  const registry = createDefaultRegistry();
+  const registry = oldWaterRegistry();
   const stone = registry.require("base:stone");
   const world = new World(registry, (chunk) => {
     if (chunk.cy !== -1) return;

@@ -17,11 +17,11 @@ function make() {
 }
 
 describe("barre d'objets du monde de test", () => {
-  it("terre, source d'eau infinie et bloc d'eau dans les trois premiers emplacements", () => {
+  it("terre, source d'eau infinie, bloc d'eau et canal dans les quatre premiers emplacements", () => {
     const { registry, game } = make();
     applyTestKit(game);
-    const names = [0, 1, 2].map((i) => registry.get(game.inventory.slots[i]!.id).name);
-    expect(names).toEqual(["base:dirt", "base:water_source", "base:water_16"]);
+    const names = [0, 1, 2, 3].map((i) => registry.get(game.inventory.slots[i]!.id).name);
+    expect(names).toEqual(["base:dirt", "base:water_source", "base:water_16", "base:canal"]);
     expect(registry.get(game.inventory.slots[2]!.id).fluid).toEqual({ fluid: "base:water", level: FLUID_LEVELS });
   });
 
@@ -40,7 +40,7 @@ describe("barre d'objets du monde de test", () => {
     expect(game.inventory.slots[0]!.count).toBe(before);
     const t = game.target!;
     game.breakTarget();
-    expect(game.inventory.slots.filter((s) => s !== null).length).toBe(3);
+    expect(game.inventory.slots.filter((s) => s !== null).length).toBe(4);
     expect(world.getBlock(t.x, t.y, t.z)).toBe(0); // le bloc visé est bien cassé
   });
 });

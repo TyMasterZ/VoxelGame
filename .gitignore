@@ -1,3 +1,7 @@
+# Fichiers propres à Claude : en local seulement
+/CLAUDE.md
+/CLAUDE.local.md
+/.claude/
 node_modules
 dist
 sim/out
@@ -6,3 +10,5 @@ dist-sim
 graphify-out
 # Brouillon et notes de l'éditeur de carte : jamais sur git
 /local/
+# Plans et retours sur la physique de l'eau : jamais sur git
+/local-dev-visuals/

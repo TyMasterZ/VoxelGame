@@ -336,6 +336,16 @@ describe("mod exemple de bout en bout", () => {
     expect(hud.get("exemple/rubis")).toBe("Rubis cassés : 2");
   });
 
+  test("services : le bloc d'eau de niveau 0, réservé au dessin, est refusé", () => {
+    const registry = createDefaultRegistry();
+    const game = new Game(new World(registry, () => {}));
+    const session = { mode: "solo", onLocalEdit: () => {} } as never;
+    const s = createModServices({ game, session, say: () => {}, setHud: () => {} });
+    game.world.getChunk(0, 0, 0);
+    expect(s.setBlock(1, 1, 1, "base:water_0")).toBe(false);
+    expect(s.setBlock(1, 1, 1, "base:water_8")).toBe(true);
+  });
+
   test("services : accès limités aux chunks chargés, blocs inconnus refusés", async () => {
     const { world, game, session } = await boot();
     const s = createModServices({ game, session, say: () => {}, setHud: () => {} });
