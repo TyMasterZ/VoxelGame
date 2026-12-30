@@ -5,10 +5,10 @@ import { meshChunk } from "../src/world/mesher";
 import { World } from "../src/world/world";
 
 /**
- * Hauteurs de la surface de l'eau (faces vers le haut) par coin « x,z » ; `cells` : niveaux des cases « x,y,z », sur un fond de canal à y = 0,
+ * Hauteurs de la surface de l'eau (faces vers le haut) par coin « x,z » ; `sides` : toutes les faces, pas seulement le dessus ; `cells` : niveaux des cases « x,y,z », sur un fond de canal à y = 0,
  * `blocks` : blocs de pierre. `keys` reçoit les clés d'animation de chaque coin.
  */
-function surface(cells: Record<string, number>, blocks: string[] = [], keys = new Map<string, Set<number>>(), cy = 0): Map<string, Set<number>> {
+function surface(cells: Record<string, number>, blocks: string[] = [], keys = new Map<string, Set<number>>(), cy = 0, sides = false): Map<string, Set<number>> {
   const registry = createDefaultRegistry();
   const canal = registry.require("base:canal");
   const world = new World(registry, (chunk) => {
@@ -26,7 +26,7 @@ function surface(cells: Record<string, number>, blocks: string[] = [], keys = ne
   const out = new Map<string, Set<number>>();
   const fluid = meshChunk(world, world.getChunk(0, cy, 0)).fluid!;
   for (let i = 0; i < fluid.positions.length; i += 3) {
-    if (fluid.normals[i + 1] !== 1) continue;
+    if (fluid.normals[i + 1] !== 1 && !sides) continue;
     const key = `${fluid.positions[i]},${fluid.positions[i + 2]}`;
     (out.get(key) ?? out.set(key, new Set()).get(key)!).add(Math.round(fluid.positions[i + 1]! * 16) / 16);
     (keys.get(key) ?? keys.set(key, new Set()).get(key)!).add(fluid.tops[i / 3]!);
@@ -80,5 +80,14 @@ describe("surface d'une cuve qui penche d'une couche à la suivante", () => {
     const heights = surface(strip([16, 12, 10], [16], [16]));
     // Le haut de la colonne reste au plafond de sa case.
     expect(Math.max(...heights.get("5,5")!)).toBe(4);
+  });
+});
+
+describe("chute sous un bloc", () => {
+  test("une case pleine sous un bloc, au-dessus d'une eau, touche le bloc à ses quatre coins : la chute ne s'arrête pas en route", () => {
+    const pool: Record<string, number> = {};
+    for (let x = 4; x < 7; x++) for (let z = 4; z < 7; z++) pool[`${x},1,${z}`] = 16;
+    const heights = surface({ ...pool, "5,2,5": 16, "4,2,5": 2, "6,2,5": 2 }, ["5,3,5"], new Map(), 0, true);
+    for (const at of ["5,5", "6,5", "5,6", "6,6"]) expect(Math.max(...heights.get(at)!), at).toBe(3);
   });
 });

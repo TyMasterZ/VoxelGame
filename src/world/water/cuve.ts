@@ -1,7 +1,7 @@
 /**
  * Forme d'une cuve : volume fermé par du canal, d'au plus `CUVE_SIDE` × `CUVE_SIDE` cases d'intérieur et `CUVE_DEPTH` couches. Tout se relit
- * dans les blocs. Une ouverture est un étranglement d'une case d'épaisseur dans une paroi (ou un trou d'une case dans le fond) : la recherche
- * ne la traverse pas. Un bloc naturel posé au milieu n'en est pas une.
+ * dans les blocs. Une ouverture est un étranglement d'une case d'épaisseur dans une paroi (ou un trou d'une case dans le fond, ou dans le
+ * plancher d'une cuve posée dessus) : la recherche ne la traverse pas. Un bloc naturel posé au milieu n'en est pas une.
  */
 import { decode, HORIZONTAL, keyOf } from "../cellKey";
 import type { CanalCells } from "./canal";
@@ -18,7 +18,7 @@ export interface ShapeCells extends CanalCells {
   contains(y: number): boolean;
 }
 
-/** Case d'ouverture, dans le sens `dir` (indice de `HORIZONTAL`, -1 : le fond) depuis la cuve. */
+/** Case d'ouverture, dans le sens `dir` (indice de `HORIZONTAL`, -1 : le fond, -2 : le dessus) depuis la cuve. */
 export interface Throat {
   key: number;
   /** Case de la cuve qui la touche. */
@@ -47,6 +47,77 @@ export interface Found {
 
 /** Cases lues entre deux pauses de la recherche. */
 export const SEARCH_SLICE = 128;
+
+/** Les huit cases autour d'un dessus de paroi : un coin ne touche l'intérieur qu'en diagonale. */
+const AROUND = [...HORIZONTAL, [1, 1], [1, -1], [-1, 1], [-1, -1]] as const;
+
+/**
+ * Dessus des parois de cuve, relus dans les blocs à la demande : une case posée sur du canal qui borde l'intérieur d'une cuve. La réponse ne
+ * dépend que des blocs, pas des cuves déjà découvertes.
+ */
+export class Rims {
+  /** Case libre → vrai si une cuve occupe sa colonne. */
+  private readonly known = new Map<number, boolean>();
+  private readonly sky = new Set<number>();
+  /** Réponses déjà données : une grande région de canal repose la question à chaque case. */
+  private readonly asked = new Map<number, boolean>();
+  /** Blocs de canal déjà lus : chacun est le voisin de huit cases. */
+  private readonly walls = new Map<number, boolean>();
+
+  constructor(private readonly host: ShapeCells, private readonly holes: Holes) {}
+
+  /** À appeler quand un bloc change. */
+  clear(): void {
+    this.known.clear();
+    this.asked.clear();
+    this.walls.clear();
+    this.sky.clear();
+  }
+
+  has(x: number, y: number, z: number): boolean {
+    const key = keyOf(x, y, z);
+    let out = this.asked.get(key);
+    if (out === undefined) {
+      out = this.canal(x, y - 1, z) && !this.canal(x, y, z) && AROUND.some(([dx, dz]) => {
+        const c = this.host.canon(x + dx, z + dz);
+        return !!c && this.inside(c.x, y - 1, c.z);
+      });
+      this.asked.set(key, out);
+    }
+    return out;
+  }
+
+  private canal(x: number, y: number, z: number): boolean {
+    const key = keyOf(x, y, z);
+    let out = this.walls.get(key);
+    if (out === undefined) this.walls.set(key, (out = this.host.canal(x, y, z)));
+    return out;
+  }
+
+  private inside(x: number, y: number, z: number): boolean {
+    if (this.canal(x, y, z) || this.host.nature(x, y, z) === "sol") return false;
+    const key = keyOf(x, y, z);
+    const known = this.known.get(key);
+    if (known !== undefined) return known;
+    // Sans fond en canal dans la colonne, pas de cuve : rien à chercher.
+    let floor = y - 1;
+    while (floor > y - CUVE_DEPTH - UNDER && this.host.contains(floor) && !this.host.canal(x, floor, z)) floor--;
+    let out = false;
+    if (this.host.contains(floor) && this.host.canal(x, floor, z)) {
+      const search = findShape(this.host, x, y, z, this.holes, this.sky);
+      let step = search.next();
+      while (!step.done) step = search.next();
+      const { shape, seen } = step.value;
+      for (const cell of shape ? shape.cells : seen) {
+        this.known.set(cell, !!shape);
+        const [cx, , cz] = decode(cell);
+        out ||= !!shape && cx === x && cz === z;
+      }
+    }
+    this.known.set(key, out);
+    return out;
+  }
+}
 
 /**
  * S'interrompt toutes les `SEARCH_SLICE` cases, en donnant la boîte lue jusque-là. `sky` retient les cases de couches non closes, d'une
@@ -120,9 +191,14 @@ export function* findShape(host: ShapeCells, x: number, y: number, z: number, ho
     return true;
   };
 
-  // Descendre jusqu'au fond.
+  const enclosed = (cx: number, cy: number, cz: number): boolean => HORIZONTAL.every(([ax, az]) => open(cx + ax, cy, cz + az) < 0);
+  /** Vrai si la case à la hauteur `hy` est un trou du plancher commun de deux cuves, l'une dessous et l'autre dessus. */
+  const shared = (cx: number, hy: number, cz: number): boolean =>
+    open(cx, hy, cz) >= 0 && enclosed(cx, hy, cz) && open(cx, hy - 1, cz) >= 0 && !enclosed(cx, hy - 1, cz) && !enclosed(cx, hy + 1, cz) && closed(open(cx, hy + 1, cz));
+
+  // Descendre jusqu'au fond, sans passer dans la cuve du dessous.
   let start = y;
-  while (start > y - CUVE_DEPTH && host.contains(start - 1) && !host.canal(x, start - 1, z) && host.nature(x, start - 1, z) !== "sol") start--;
+  while (start > y - CUVE_DEPTH && host.contains(start - 1) && !host.canal(x, start - 1, z) && host.nature(x, start - 1, z) !== "sol" && !shared(x, start - 1, z)) start--;
   // Une case d'ouverture revient à la cuve qui est avant elle.
   const own = keyOf(x, start, z);
   if (throat(own, 1)) [x, z] = [decode(beside(own, 3))[0], decode(beside(own, 3))[2]];
@@ -180,8 +256,13 @@ export function* findShape(host: ShapeCells, x: number, y: number, z: number, ho
       }
       const up = open(cx, cy + 1, cz);
       if (up >= 0 && !at.has(up)) {
-        at.set(up, [rx, rz]);
-        (cy + 1 > layer ? next : current).push(up);
+        if (shared(cx, cy + 1, cz)) {
+          const [ux, , uz] = decode(up);
+          walls.push({ key: up, from: key, dir: -2, group: `-2,${ux},${uz}` });
+        } else {
+          at.set(up, [rx, rz]);
+          (cy + 1 > layer ? next : current).push(up);
+        }
       }
       const down = open(cx, cy - 1, cz);
       if (down >= 0 && !at.has(down)) {

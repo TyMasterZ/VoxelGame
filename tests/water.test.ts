@@ -4,7 +4,7 @@ import { Bounded } from "../src/world/bounded";
 import { keyOf } from "../src/world/cellKey";
 import { CHUNK_SIZE } from "../src/world/chunk";
 import { FluidEngine } from "../src/world/fluidEngine";
-import { DRAIN_KEY, meshChunk, type MeshData } from "../src/world/mesher";
+import { DRAIN_KEY, HELD_KEY, meshChunk, type MeshData } from "../src/world/mesher";
 import type { Topology } from "../src/world/topology";
 import { Torus } from "../src/world/torus";
 import { sheet, SHADOW_EXTRA, type SheetCells } from "../src/world/water/sheet";
@@ -129,7 +129,9 @@ describe("nappe sur sol naturel", () => {
     t.set(0, 0, AIR);
     for (let k = 1; k <= 7; k++) {
       t.beat();
-      expect(t.snapshot()).toEqual(new Map([...diamond([0, 0])].filter(([, l]) => l < FLUID_LEVELS - 2 * k)));
+      // La case à la distance d (niveau 16 − 2d) est vidée au battement d ; derrière, 2/16 de plus par case vers l'aval.
+      const rest = [...diamond([0, 0])].map(([cell, l]) => [cell, Math.min(l, FLUID_LEVELS - l - 2 * k)] as const).filter(([, l]) => l > 0);
+      expect(t.snapshot()).toEqual(new Map(rest));
     }
     expect(t.snapshot().size).toBe(0);
     t.beat();
@@ -865,7 +867,8 @@ describe("reprise d'une eau enregistrée", () => {
     expect(saved.world.getBlock(30, 0, 8)).toBe(t.registry.fluidBlock("base:water", 6));
     for (const x of [-24, -12, 12, 24]) saved.world.setBlock(x, 0, 0, AIR);
     saved.world.setBlock(30, 0, 3, AIR);
-    for (let i = 0; i < 600; i++) saved.engine.step();
+    // Le retrait en pente écrit chaque case plusieurs fois : par petits lots, il dure plus longtemps.
+    for (let i = 0; i < 1200; i++) saved.engine.step();
     expect(wet(saved.world).every((id) => id === AIR)).toBe(true);
   });
 
@@ -955,11 +958,11 @@ describe("rendu d'une case qui se vide", () => {
       world.takeDirty();
       const after = meshChunk(world, world.getChunk(0, 0, 0));
       expect(kept(during)).toEqual(kept(after));
-      // La case qui se vide finit à plat au sol de sa case.
+      // La case qui se vide finit au sol de sa case, sauf aux coins qui touchent l'eau restante : le rendu la replie vers eux.
       const f = during.fluid!;
-      const gone = [...f.tops].map((k, i) => (k >= DRAIN_KEY ? f.positions[i * 3 + 1] : undefined)).filter((y) => y !== undefined);
-      expect(gone.length).toBeGreaterThan(0);
-      expect(new Set(gone)).toEqual(new Set([1]));
+      const corners = (held: boolean) => [...f.tops].flatMap((k, i) => (k >= DRAIN_KEY && k - DRAIN_KEY >= HELD_KEY === held ? [f.positions[i * 3 + 1]!] : []));
+      expect(new Set(corners(false))).toEqual(new Set([1]));
+      expect(corners(true).length).toBeGreaterThan(0);
     }
   });
 

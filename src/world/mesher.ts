@@ -44,11 +44,15 @@ export const HANG_KEY = 8192;
 export const FOLLOW_KEY = 1 << 20;
 /** Sommet d'une case qui se vide : il part de la hauteur du coin dont la clé est (valeur - DRAIN_KEY) et glisse jusqu'au sol, sans toucher à ce coin. */
 export const DRAIN_KEY = 1 << 21;
+/** Ajouté à la clé d'un sommet d'une case qui se vide quand son coin touche encore de l'eau : il y reste joint. */
+export const HELD_KEY = 8192;
 /** Hauteur de surface (fraction de case) à partir de laquelle un coin qui touche de l'eau posée au-dessus la rejoint ; plus bas, une paroi est dessinée. */
 const JOIN_HEIGHT = 0.6;
 
 /** Hauteur maximale d'une nappe à un coin qui touche l'air : celle de sa dernière case sur sol plat. Le bord finit en biseau, sans paroi. */
 const EDGE_HEIGHT = 2 / FLUID_LEVELS;
+
+const SIDES = [[1, 0], [-1, 0], [0, 1], [0, -1]] as const;
 
 /** Troisième composante de `flows` sur la paroi d'une chute : l'eau y descend. */
 export const FALLING = -1;
@@ -371,12 +375,20 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
     }
     return over && open;
   };
+  /** Vrai pour le haut d'une chute sortie d'un bloc : une case pleine, suspendue, sous un solide. */
+  const gushes = (x: number, y: number, z: number, fluid: string): boolean => {
+    const here = fluidAt(x, y, z);
+    return here?.fluid === fluid && !here.source && here.level === FLUID_LEVELS && !posed(x, y, z) && !vacant(x, y + 1, z) && !fluidAt(x, y + 1, z);
+  };
   const cornerHeightOf = (x: number, y: number, z: number, fluid: string): number => {
+    // Elle touche le bloc à ses quatre coins : sa surface ne s'arrête pas à la hauteur de ses voisines.
+    if ([0, 1, 2, 3].some((k) => gushes(x - (k & 1), y, z - (k >> 1), fluid))) return 1;
     const lip = crossesLip(x, y, z, fluid);
     if (!lip && (spills(x, y, z, fluid) || brink(x, y, z, fluid))) return 0;
-    // Les deux couches se rejoignent au plafond de la case du bas : ni marche ni fente.
+    // Les deux couches se rejoignent au plafond de la case du bas : ni marche ni fente. Au bord d'une chute, l'eau étalée dessous, sous une
+    // paroi, n'y change rien : la pente reste au-dessus de la chute, sur le côté comme au bout.
     if (crossing(x, y, z, fluid)) return 1;
-    if (crossing(x, y - 1, z, fluid)) return 0;
+    if (!lip && crossing(x, y - 1, z, fluid)) return 0;
     let sum = 0;
     let squares = 0;
     let n = 0;
@@ -405,6 +417,47 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
     // pied d'une chute : même au bord d'une marche, où l'eau est basse.
     if ((mean >= JOIN_HEIGHT || (sheet && full)) && mean < 1) for (let k = 0; k < 4; k++) if (fluidAt(x - (k & 1), y + 1, z - (k >> 1))?.fluid === fluid) return 1;
     return height;
+  };
+
+  /** Vrai si de l'eau touche ce coin : une case qui se vide à côté y reste jointe. */
+  const wetAt = (x: number, y: number, z: number, fluid: string): boolean => [0, 1, 2, 3].some((k) => fluidAt(x - (k & 1), y, z - (k >> 1))?.fluid === fluid);
+  /** Vrai si la case se vide. */
+  const draining = (x: number, y: number, z: number, fluid: string): boolean => {
+    const f = registry.get(blockAt(x, y, z)).fluid;
+    return f?.level === 0 && f.fluid === fluid;
+  };
+  /**
+   * Côtés par où une case qui se vide se replie : un côté resté sec, face à un côté qui ne l'est pas. C'est son bord arrière : depuis la source
+   * vers le bout, ou vers le trou d'une cuve percée.
+   */
+  const rears = (x: number, y: number, z: number, fluid: string): (readonly [number, number])[] => {
+    const dry = (dx: number, dz: number) => vacant(x + dx, y, z + dz) && !draining(x + dx, y, z + dz, fluid);
+    return SIDES.filter(([dx, dz]) => dry(dx, dz) && !dry(-dx, -dz));
+  };
+  /**
+   * Devenir d'un coin d'une case qui se vide. Sur un bord arrière : il glisse d'une case vers le bord opposé (en diagonale au coin de deux bords), `fold` = [décalage x, décalage z,
+   * hauteur d'arrivée]. Sinon `held` s'il reste joint à l'eau, ou il descend sur place. Tiré du monde, c'est le même pour toutes les cases et
+   * tous les chunks qui partagent ce coin : pas de fente.
+   */
+  const leaving = (x: number, y: number, z: number, fluid: string): { held: boolean; fold: [number, number, number] } => {
+    const ways: (readonly [number, number])[] = [];
+    let folding = false;
+    for (let k = 0; k < 4; k++) {
+      const [cx, cz] = [x - (k & 1), z - (k >> 1)];
+      // Au-dessus de l'eau, la case descend sur place : repliée, elle découvrirait la surface du dessous avant qu'elle soit là.
+      if (!draining(cx, y, cz, fluid) || fluidAt(cx, y - 1, cz)?.fluid === fluid) continue;
+      for (const [dx, dz] of rears(cx, y, cz, fluid)) {
+        folding = true;
+        if (dx === 0 ? (dz > 0) === (k >> 1 === 1) : (dx > 0) === ((k & 1) === 1)) ways.push([-dx, -dz]);
+      }
+    }
+    if (ways.length === 0) return { held: folding && wetAt(x, y, z, fluid), fold: [0, 0, 0] };
+    // Axe par axe : au coin de deux bords arrière, il part en diagonale et les deux cases se referment tout à fait.
+    const [dx, dz] = [0, 1].map((axis) => {
+      const along = ways.map((w) => w[axis]!).filter((d) => d !== 0);
+      return along.length > 0 ? along.reduce((s, d) => s + d, 0) / along.length : 0;
+    }) as [number, number];
+    return { held: false, fold: [dx, dz, wetAt(x + dx, y, z + dz, fluid) ? cornerHeight(x + dx, y, z + dz, fluid) : 0] };
   };
 
   /** Niveau d'une case pour le courant : 0 au bord d'une chute, null si l'eau n'y va pas. */
@@ -483,9 +536,11 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
               if (dy < 0 || (dy === 0 && !vacant(x + dx, y, z + dz))) continue;
               const base = fPositions.n / 3;
               for (const [cx, cy, cz] of face.corners) {
-                fPositions.push3(x + cx, y, z + cz);
-                fTops.push(cy ? DRAIN_KEY + (y * 17 + z + cz) * 17 + x + cx : -1);
-                fFlows.push3(0, 0, 0);
+                const { held, fold }: { held: boolean; fold: readonly [number, number, number] } = cy === 1 ? leaving(x + cx, y, z + cz, fl.fluid) : { held: false, fold: [0, 0, 0] as const };
+                fPositions.push3(x + cx, held ? y + cornerHeight(x + cx, y, z + cz, fl.fluid) : y, z + cz);
+                fTops.push(cy ? DRAIN_KEY + (held ? HELD_KEY : 0) + (y * 17 + z + cz) * 17 + x + cx : -1);
+                // Pas de courant sur une case qui se vide : ici, vers où le rendu replie ce coin.
+                fFlows.push3(...fold);
                 fTraits.push(trait);
                 fSheets.push(1);
                 fNormals.push3(dx, dy, dz);

@@ -152,6 +152,27 @@ describe("surface des fluides", () => {
     expect(Math.min(...(prev as number[]))).toBe(1);
   });
 
+  test("un front qui passe dans le chunk voisin part, à la limite, de la hauteur déjà affichée : pas de fente", () => {
+    const t = setup();
+    const water = (level: number) => t.world.registry.fluidBlock("base:water", level);
+    for (let x = 12; x < CHUNK_SIZE; x++) t.world.setBlock(x, 1, 8, water(2));
+    t.settle(8, 8);
+    // Le front avance d'une case, dans un chunk qui n'avait pas d'eau.
+    t.world.setBlock(CHUNK_SIZE - 1, 1, 8, water(4));
+    t.world.setBlock(CHUNK_SIZE, 1, 8, water(2));
+    t.settle(8, 8);
+    /** Hauteurs de départ des sommets de surface posés sur la limite des deux chunks. */
+    const starts = t.scene.children.flatMap((o) => {
+      if (!(o instanceof THREE.Mesh) || !o.geometry.getAttribute("aPrev")) return [];
+      const at = o.geometry.getAttribute("position").array;
+      const top = o.geometry.getAttribute("aTop").array;
+      const from = o.geometry.getAttribute("aPrev").array;
+      return Array.from(from as Float32Array).filter((_, i) => top[i] === 1 && o.matrix.elements[12]! + at[i * 3]! === CHUNK_SIZE && at[i * 3 + 1]! > 1);
+    });
+    expect(starts.length).toBeGreaterThan(2);
+    for (const from of starts) expect(from).toBeCloseTo(1 + 2 / 16);
+  });
+
   test("le front d'une chute descend du plafond ; le haut d'une chute coupée glisse jusqu'au sol", () => {
     const t = setup();
     const water = t.world.registry.fluidBlock("base:water", 16);

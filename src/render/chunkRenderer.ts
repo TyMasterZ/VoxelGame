@@ -1,9 +1,10 @@
 import * as THREE from "three";
 import { CHUNK_SIZE, chunkKey } from "../world/chunk";
 import { IDENTITY, type ChunkRef, type Placement } from "../world/topology";
-import { DRAIN_KEY, FOLLOW_KEY, HANG_KEY, meshChunk, type MeshData } from "../world/mesher";
+import { DRAIN_KEY, FALLING, FOLLOW_KEY, HANG_KEY, meshChunk, type MeshData } from "../world/mesher";
 import type { AreaChunk } from "../world/meshJob";
 import type { World } from "../world/world";
+import { drain, glideFor, morphed, SHADER_SECONDS, SHEET_MORPH_SECONDS, slid, spread, type Drain, type FluidTop } from "./fluidFront";
 import type { MeshPool } from "./meshPool";
 
 export interface ChunkRendererOptions {
@@ -19,27 +20,9 @@ export interface ChunkRendererOptions {
   pool?: MeshPool;
 }
 
+export { morphed, SHEET_MORPH_SECONDS, type FluidTop } from "./fluidFront";
+
 /** Un chunk traité : son maillage, ou `null` s'il n'a aucune face visible (air, roche pleine). */
-/** État d'animation d'un coin de surface : on glisse de `prev` à `cur` depuis `birth` (secondes). */
-export interface FluidTop {
-  prev: number;
-  cur: number;
-  birth: number;
-  /** Allure du fluide : 1 pour l'eau, moins pour un fluide visqueux. */
-  pace: number;
-  /** Fluide en nappe : glissement linéaire sur un battement. */
-  sheet: boolean;
-}
-
-const MORPH_SECONDS = 0.12;
-/** Eau en nappe : la surface glisse pendant tout le battement, pour un mouvement continu. */
-export const SHEET_MORPH_SECONDS = 0.25;
-/** Hauteur affichée à l'instant `now` (secondes) ; le shader fait le même calcul. */
-export const morphed = (t: FluidTop, now: number): number => {
-  const u = Math.min(1, Math.max(0, ((now - t.birth) * t.pace) / (t.sheet ? SHEET_MORPH_SECONDS : MORPH_SECONDS)));
-  return t.prev + (t.cur - t.prev) * (t.sheet ? u : u * u * (3 - 2 * u));
-};
-
 interface Entry {
   cx: number;
   cy: number;
@@ -49,6 +32,8 @@ interface Entry {
   fluid?: THREE.Mesh;
   /** Hauteur de chaque coin de surface au dernier maillage (clé du mesher → y local), pour animer le changement. */
   tops?: Map<number, FluidTop>;
+  /** Mouvement de chaque case qui se vide. */
+  drains?: Map<number, Drain>;
   /** Placement actuel dans le repère du joueur (tore : change quand le joueur s'approche d'un bord). */
   place: Placement;
 }
@@ -174,17 +159,20 @@ export class ChunkRenderer {
     this.fluidMaterial.onBeforeCompile = (shader) => {
       shader.uniforms.uTime = this.fluidUniforms.uTime;
       shader.vertexShader = shader.vertexShader
-        .replace("#include <common>", "#include <common>\nattribute float aPrev;\nattribute float aBirth;\nattribute float aTop;\nattribute vec3 aFlow;\nattribute float aTrait;\nattribute float aSheet;\nvarying vec3 vFlow;\nvarying vec3 vWater;\nvarying float vTrait;\nuniform float uTime;")
+        .replace("#include <common>", "#include <common>\nattribute float aPrev;\nattribute float aBirth;\nattribute float aTop;\nattribute vec3 aFlow;\nattribute float aTrait;\nattribute float aSheet;\nattribute vec4 aSlide;\nvarying vec3 vFlow;\nvarying vec3 vWater;\nvarying float vTrait;\nuniform float uTime;")
         .replace(
           "#include <begin_vertex>",
           `#include <begin_vertex>
           vFlow = aFlow;
           vTrait = aTrait;
           float pace = abs(aTrait);
+          // aSheet : durée du glissement d'une nappe, 0 pour les autres fluides.
+          float k = clamp((uTime - aBirth) * pace / (aSheet > 0.0 ? aSheet : ${SHADER_SECONDS.other}), 0.0, 1.0);
+          // Front d'une nappe : le sommet glisse aussi à l'horizontale.
+          if (aTop > 0.5) transformed.xz += mix(aSlide.xy, aSlide.zw, k);
           vWater = (modelMatrix * vec4(transformed, 1.0)).xyz;
           if (aTop > 0.5) {
-            float k = clamp((uTime - aBirth) * pace / (aSheet > 0.5 ? ${SHEET_MORPH_SECONDS.toFixed(2)} : ${MORPH_SECONDS.toFixed(2)}), 0.0, 1.0);
-            transformed.y = mix(aPrev, transformed.y, aSheet > 0.5 ? k : k * k * (3.0 - 2.0 * k));
+            transformed.y = mix(aPrev, transformed.y, aSheet > 0.0 ? k : k * k * (3.0 - 2.0 * k));
             vec4 wp = modelMatrix * vec4(transformed, 1.0);
             if (aTop < 1.5) {
               // L'ondulation s'éteint aux hauteurs entières (plafond / fond de case) : là, la surface rejoint des sommets fixes et ne doit pas s'en écarter.
@@ -482,61 +470,96 @@ export class ChunkRenderer {
     if (old) this.dispose(key, old);
     let fluid: THREE.Mesh | undefined;
     let tops: Map<number, FluidTop> | undefined;
+    let drains: Map<number, Drain> | undefined;
     if (data.fluid) {
       const n = data.fluid.tops.length;
       const aPrev = new Float32Array(n);
       const aBirth = new Float32Array(n);
       const aTop = new Float32Array(n);
+      const aSlide = new Float32Array(n * 4);
+      const aSheet = data.fluid.sheets.map((sheet) => (sheet === 1 ? SHEET_MORPH_SECONDS : 0));
       const now = performance.now() / 1000;
       tops = new Map();
       const followers: number[] = [];
+      const fixed: number[] = [];
+      /** Coins nouveaux d'une nappe, et ceux qui portent une chute (elle n'a pas de front). */
+      const fresh = new Set<number>();
+      const falls = new Set<number>();
       for (let i = 0; i < n; i++) {
         const k = data.fluid.tops[i]!;
         const y = data.fluid.positions[i * 3 + 1]!;
         const trait = data.fluid.traits[i]!;
         const pace = Math.abs(trait);
         const hot = trait < 0 ? 1 : 0; // l'eau et la lave d'un même coin ont chacune leur animation
+        aPrev[i] = y;
+        if (k >= DRAIN_KEY) continue; // case qui se vide : traitée à part
         if (k < 0) {
-          aPrev[i] = y;
+          if (data.fluid.sheets[i] === 1) fixed.push(i);
           continue;
         }
-        if (k >= FOLLOW_KEY && k < DRAIN_KEY) {
-          aPrev[i] = y;
+        if (k >= FOLLOW_KEY) {
           followers.push(i);
           continue;
         }
-        const drained = k >= DRAIN_KEY;
-        const hung = k >= HANG_KEY && !drained;
+        const hung = k >= HANG_KEY;
         const sheet = data.fluid.sheets[i] === 1;
         aTop[i] = hung ? 2 : 1;
+        if (hung) falls.add((k - HANG_KEY) * 2 + hot);
+        else if (data.fluid.flows[i * 3 + 2] === FALLING) falls.add(k * 2 + hot);
         let top = tops.get(k * 2 + hot);
         if (!top) {
-          // Case qui se vide : au premier maillage, elle part de la hauteur affichée du coin qu'elle quitte.
-          const old = previous?.get(k * 2 + hot) ?? (k >= DRAIN_KEY ? previous?.get((k - DRAIN_KEY) * 2 + hot) : undefined);
+          // Coin neuf à la limite d'un chunk : le voisin l'affiche peut-être déjà, l'eau en part, sinon une fente le temps du mouvement.
+          const old = previous?.get(k * 2 + hot) ?? (sheet && !hung ? this.neighbourTop(cx, cy, cz, k, hot) : undefined);
           // L'eau en nappe qui arrive dans un chunk déjà affiché monte aussi, même s'il n'avait aucun fluide.
           if (!previous && !(sheet && existed)) top = { prev: y, cur: y, birth: 0, pace, sheet }; // premier maillage du chunk : pas d'animation
           else if (!old) {
             const floor = Math.floor((hung ? k - HANG_KEY : k) / (17 * 17));
             // Coin nouveau : monte depuis le fond de sa couche. Le dessous d'une cellule suspendue part du plafond ; en nappe, une surface déjà
             // au plafond (haut d'une chute qu'on coupe) y reste, comme le bas d'une case déjà mouillée qui reçoit une chute.
-            const still = drained || (sheet && (hung ? previous?.has((k - HANG_KEY) * 2 + hot) === true : y === floor + 1));
+            const still = sheet && (hung ? previous?.has((k - HANG_KEY) * 2 + hot) === true : y === floor + 1);
             top = { prev: still ? y : floor + (hung ? 1 : 0), cur: y, birth: now, pace, sheet };
+            // La surface qui passe à la couche au-dessus garde le rythme de celle du dessous.
+            const under = sheet && !hung ? previous?.get((k - 17 * 17) * 2 + hot) : undefined;
+            if (under) top.seconds = glideFor(under.birth, now);
+            // Pas de front sur de l'eau : la surface du dessous n'est plus dessinée, celle-ci la couvre d'emblée.
+            if (sheet && !hung && !still && !previous?.has((k - 17 * 17) * 2 + hot)) fresh.add(k * 2 + hot);
           }
           else if (old.cur === y) top = old; // inchangé : l'animation en cours continue
-          else top = { prev: morphed(old, now), cur: y, birth: now, pace, sheet }; // repart de la hauteur réellement affichée
+          // Repart de ce qui est réellement affiché.
+          else top = { prev: morphed(old, now), cur: y, birth: now, pace, sheet, from: slid(old, now), ...(sheet ? { seconds: glideFor(old.birth, now) } : {}) };
           tops.set(k * 2 + hot, top);
         }
-        aPrev[i] = top.prev;
+      }
+      for (const key of falls) fresh.delete(key);
+      const shown = (corner: number, hot: number) => previous?.get(corner * 2 + hot) ?? this.neighbourTop(cx, cy, cz, corner, hot);
+      spread(data.fluid, tops, fresh, shown, now);
+      const follow = (i: number, top: FluidTop): void => {
+        aTop[i] ||= 1;
         aBirth[i] = top.birth;
+        if (top.seconds !== undefined) aSheet[i] = top.seconds;
+        aSlide.set([...(top.from ?? [0, 0]), 0, 0], i * 4);
+      };
+      for (let i = 0; i < n; i++) {
+        const k = data.fluid.tops[i]!;
+        if (k < 0 || k >= FOLLOW_KEY) continue;
+        const top = tops.get(k * 2 + (data.fluid.traits[i]! < 0 ? 1 : 0))!;
+        aPrev[i] = top.prev;
+        follow(i, top);
       }
       // Les suiveurs partagent le départ et l'horaire du coin qu'ils suivent (s'il est animé dans ce maillage) ; sinon ils restent fixes.
       for (const i of followers) {
         const lead = tops.get((data.fluid.tops[i]! - FOLLOW_KEY) * 2 + (data.fluid.traits[i]! < 0 ? 1 : 0));
         if (!lead) continue;
-        aTop[i] = 1;
         aPrev[i] = lead.prev;
-        aBirth[i] = lead.birth;
+        follow(i, lead);
       }
+      // Le bas d'une paroi suit le glissement du coin qui est au-dessus, sans changer de hauteur.
+      for (const i of fixed) {
+        const [x, y, z] = data.fluid.positions.subarray(i * 3, i * 3 + 3) as unknown as [number, number, number];
+        const top = Number.isInteger(y) ? tops.get(((y * 17 + z) * 17 + x) * 2 + (data.fluid.traits[i]! < 0 ? 1 : 0)) : undefined;
+        if (top?.from) follow(i, top);
+      }
+      drains = drain(data.fluid, old?.drains, shown, now, previous !== undefined || existed, { aPrev, aBirth, aTop, aSlide });
       const fg = new THREE.BufferGeometry();
       fg.setAttribute("position", new THREE.BufferAttribute(data.fluid.positions, 3));
       fg.setAttribute("normal", new THREE.BufferAttribute(data.fluid.normals, 3));
@@ -546,7 +569,8 @@ export class ChunkRenderer {
       fg.setAttribute("aTop", new THREE.BufferAttribute(aTop, 1));
       fg.setAttribute("aFlow", new THREE.BufferAttribute(data.fluid.flows, 3));
       fg.setAttribute("aTrait", new THREE.BufferAttribute(data.fluid.traits, 1));
-      fg.setAttribute("aSheet", new THREE.BufferAttribute(data.fluid.sheets, 1));
+      fg.setAttribute("aSheet", new THREE.BufferAttribute(aSheet, 1));
+      fg.setAttribute("aSlide", new THREE.BufferAttribute(aSlide, 4));
       fg.setIndex(new THREE.BufferAttribute(data.fluid.indices, 1));
       fg.computeBoundingSphere();
       fluid = new THREE.Mesh(fg, this.fluidMaterial);
@@ -556,7 +580,7 @@ export class ChunkRenderer {
       this.scene.add(fluid);
     }
     if (data.faceCount === 0) {
-      this.entries.set(key, { cx, cy, cz, mesh: null, ...(fluid ? { fluid } : {}), ...(tops ? { tops } : {}), place });
+      this.entries.set(key, { cx, cy, cz, mesh: null, ...(fluid ? { fluid } : {}), ...(tops ? { tops } : {}), ...(drains ? { drains } : {}), place });
       return;
     }
 
@@ -572,7 +596,23 @@ export class ChunkRenderer {
     mesh.matrixAutoUpdate = false;
     this.place(mesh, cx, cy, cz, place);
     this.scene.add(mesh);
-    this.entries.set(key, { cx, cy, cz, mesh, ...(fluid ? { fluid } : {}), ...(tops ? { tops } : {}), place });
+    this.entries.set(key, { cx, cy, cz, mesh, ...(fluid ? { fluid } : {}), ...(tops ? { tops } : {}), ...(drains ? { drains } : {}), place });
+  }
+
+  /** Le même coin de surface dans un chunk voisin affiché, pour un coin posé sur la limite du chunk. */
+  private neighbourTop(cx: number, cy: number, cz: number, corner: number, hot: number): FluidTop | undefined {
+    const x = corner % 17;
+    const z = Math.floor(corner / 17) % 17;
+    const side = (v: number): number[] => (v === 0 ? [0, -1] : v === CHUNK_SIZE ? [0, 1] : [0]);
+    for (const dx of side(x))
+      for (const dz of side(z)) {
+        if (dx === 0 && dz === 0) continue;
+        const ref = this.world.topology ? this.world.topology.chunk(cx + dx, cz + dz) : { cx: cx + dx, cz: cz + dz };
+        if (!ref) continue;
+        const top = this.entries.get(renderKey(ref.cx, cy, ref.cz))?.tops?.get((corner - dx * CHUNK_SIZE - dz * CHUNK_SIZE * 17) * 2 + hot);
+        if (top) return top;
+      }
+    return undefined;
   }
 
   private dispose(key: Key, e: Entry): void {

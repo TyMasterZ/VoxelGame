@@ -1,7 +1,8 @@
 /**
  * Canal plat : une source, ou un pied de chute, posée sur un bloc `canal` couvre à 16/16 toute la région de canal reliée à la même hauteur,
  * puis l'eau sort du bord : 7 cases dans l'axe de la source, 4 sur les côtés, 2 en diagonale aux coins. Les obstacles posés sur le canal ne
- * changent rien à ces sorties. La forme ne dépend que du terrain et des sources. Une case de canal garde `RESIDUE` quand plus rien ne l'alimente.
+ * changent rien à ces sorties. La forme ne dépend que du terrain et des sources : quand plus rien ne l'alimente, l'eau d'un canal ouvert se retire toute.
+ * Le dessus des parois d'une cuve n'est pas du canal plat : l'eau y suit les règles du sol naturel.
  * Sur un canal relié de plus de `CANAL_MAX` cases, chaque source ou pied couvre les `CANAL_MAX` plus proches par le chemin de l'eau, puis l'eau
  * finit en pente sur 7 cases, comme une nappe.
  */
@@ -13,9 +14,9 @@ import type { SheetCells } from "./sheet";
 export const CANAL_MAX = 16384;
 /** Étendue d'un canal relié lue au plus, en multiple de `CANAL_MAX` : au-delà, le résultat peut dépendre de la case demandée. */
 const SCAN_FACTOR = 8;
-/** Perte de niveau par case au bout de la partie couverte, comme une nappe. */
-const SLOPE = 2;
-/** Seizièmes gardés par une case de canal plat que l'eau a couverte. */
+/** Perte de niveau par case au front et au bout de la partie couverte, comme une nappe. */
+export const SLOPE = 2;
+/** Seizièmes gardés au fond d'une cuve sous un trou au ras du fond. */
 export const RESIDUE = 2;
 /** Portée d'une sortie dans l'axe de la source (et donc portée maximale depuis la région). */
 const AXIS = 7;
@@ -32,6 +33,8 @@ const BUILDS_MAX = 8;
 export interface CanalCells extends SheetCells {
   /** Vrai si le bloc de la case a la propriété `canal`. */
   canal(x: number, y: number, z: number): boolean;
+  /** Vrai si la case est posée sur le dessus d'une paroi de cuve. */
+  rim(x: number, y: number, z: number): boolean;
 }
 
 /** Vrai si la case (source ou pied) alimente le canal ; undefined tant qu'on ne sait pas si elle est dans un réservoir. */
@@ -62,8 +65,8 @@ interface Build {
   stale: boolean;
 }
 
-/** Case de la région : sol en canal, et pas un mur de canal. */
-const isFloor = (cells: CanalCells, x: number, y: number, z: number): boolean => cells.canal(x, y - 1, z) && !cells.canal(x, y, z);
+/** Case de la région : sol en canal, ni mur de canal, ni dessus d'une paroi de cuve. */
+const isFloor = (cells: CanalCells, x: number, y: number, z: number): boolean => cells.canal(x, y - 1, z) && !cells.canal(x, y, z) && !cells.rim(x, y, z);
 
 /** Niveau d'une case à la distance normalisée `t` de la région. */
 const levelAt = (t: number): number => (t < 1 ? Math.round(FLUID_LEVELS * (1 - t)) : 0);
@@ -354,8 +357,8 @@ export class Canals {
       const c = this.cells.canon(x + dx, z + dz);
       if (c) keys.push(keyOf(c.x, y, c.z), keyOf(c.x, y + 1, c.z));
     }
-    const own = this.cells.canon(x, z);
-    if (own) for (const cy of [y, y + 1]) this.floors.delete(this.tileOf(own.x, cy, own.z));
+    // Un bloc peut ouvrir ou fermer une cuve dont les parois sont à plusieurs tuiles : toutes les listes sont relues.
+    this.floors.clear();
     this.near.clear();
     for (const zone of this.zones) if (keys.some((key) => zone.members.has(key) || zone.levels.has(key))) this.stale.add(zone);
     const touches = (b: Build) => keys.some((key) => b.zone.members.has(key) || b.offers.has(key));

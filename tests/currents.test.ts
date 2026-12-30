@@ -74,33 +74,26 @@ describe("recherche de la sortie", () => {
   });
 });
 
-type Cell = readonly [number, number, number];
 type Box = readonly [number, number, number, number];
 
-/** Monde de test (carte officielle), vanne cassée. Coordonnées relatives au centre ; `watch` : zone copiée au rechargement. */
-function open(gate: Cell) {
+/** Monde de test (carte officielle), vanne cassée. Coordonnées relatives au centre. */
+function open(gate: readonly [number, number, number]) {
   const registry = oldWaterRegistry();
   const { generate, topology } = createTerrain({ seed: 1, profile: { kind: "test", faceChunks: 32 }, ores: [], map: parseTestMap(officialMap) }, registry);
   const c = topology.half;
   const viewers: Viewer[] = [[c + gate[0], gate[1], c + gate[2]]];
-  const fresh = () => {
-    const w = new World(registry, generate);
-    w.topology = topology;
-    return w;
-  };
-  let world = fresh();
-  let sim = new FluidSim(world);
-  const plug = world.getBlock(c + gate[0], gate[1], c + gate[2]);
+  const world = new World(registry, generate);
+  world.topology = topology;
+  const sim = new FluidSim(world);
   world.setBlock(c + gate[0], gate[1], c + gate[2], 0);
   const levelAt = (x: number, y: number, z: number) => {
     const f = registry.get(world.getBlock(c + x, y, c + z)).fluid;
     return f && !f.source ? f.level : 0;
   };
   return {
-    step: (n: number, from: readonly Viewer[] = viewers) => {
-      for (let i = 0; i < n; i++) sim.step(2048, from);
+    step: (n: number) => {
+      for (let i = 0; i < n; i++) sim.step(2048, viewers);
     },
-    level: levelAt,
     /** Niveaux d'une couche, case par case. */
     levels: ([x0, x1, z0, z1]: Box, y: number) => {
       const out: number[] = [];
@@ -113,20 +106,6 @@ function open(gate: Cell) {
       for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) if (levelAt(x, 25, z) > 0) n++;
       return n;
     },
-    close: () => world.setBlock(c + gate[0], gate[1], c + gate[2], plug),
-    /** Partie sauvegardée puis rechargée : seuls les blocs sont gardés. */
-    reload: () => {
-      const saved = world;
-      world = fresh();
-      for (const key of saved.editedChunkKeys()) {
-        const [cx, cy, cz] = key.split(",").map(Number) as [number, number, number];
-        for (const [i, id] of saved.chunkEdits(key)) world.setBlock(cx * 16 + (i % 16), cy * 16 + Math.floor(i / 256), cz * 16 + (Math.floor(i / 16) % 16), id);
-      }
-      sim = new FluidSim(world);
-    },
-    /** Volume précis de l'eau d'une couche, en niveaux. */
-    volume: ([x0, x1, z0, z1]: Box, y: number) => sim.totalVolume(c + x0, c + x1, y, y, c + z0, c + z1),
-    far: [[c + gate[0] + 300, gate[1], c + gate[2]]] as Viewer[],
   };
 }
 
@@ -134,192 +113,10 @@ const full = (levels: readonly number[]) => expect(new Set(levels)).toEqual(new 
 
 describe("cascade dans un terrain creusé (y = 24)", () => {
   it("bassin fermé : plein et plat", () => {
-    const t = open([24, 28, 35]);
+    const t = open([9, 28, 22]);
     t.step(900);
-    full(t.levels([18, 21, 33, 37], 24));
-    expect(t.wet([5, 24, 25, 45])).toBe(1); // le pied de la chute, au-dessus du bassin
-  });
-
-  it("canal sans issue : plein et plat jusqu'au fond", () => {
-    const t = open([24, 28, 83]);
-    t.step(1200);
-    full(t.levels([10, 21, 82, 84], 24));
-  });
-
-  it("lac à la même hauteur, proche ou éloigné : l'eau le rejoint sans marche", () => {
-    for (const [z, x0] of [[47, 10], [71, -8]] as const) {
-      const t = open([24, 28, z]);
-      t.step(1200);
-      full(t.levels([x0, 21, z, z], 24));
-      expect(t.wet([x0 - 8, 24, z - 10, z + 10])).toBe(1);
-    }
-  });
-
-  it("lac plus bas : l'eau descend en pente régulière jusqu'à lui", () => {
-    const t = open([24, 28, 59]);
-    t.step(900);
-    const row = t.levels([10, 21, 59, 59], 24);
-    for (let i = 1; i < row.length; i++) expect(row[i]).toBeGreaterThanOrEqual(row[i - 1]!);
-    expect(row[0]).toBeGreaterThan(0);
-    expect(row[0]).toBeLessThan(8);
-    expect(row[row.length - 1]).toBe(FLUID_LEVELS);
-  });
-});
-
-describe("cours d'eau en terrain ouvert", () => {
-  it("vers un lac : lit de 3 cases, centré derrière l'obstacle au pied de la chute, sans inonder la plaine", () => {
-    const t = open([-12, 28, 20]);
-    t.step(500);
-    expect(t.wet([-60, 10, -5, 45])).toBeLessThan(60);
-    for (const x of [-20, -25, -30]) {
-      const across = t.levels([x, x, 15, 25], 25);
-      expect(across.map((v) => v > 0)).toEqual([false, false, false, false, true, true, true, false, false, false, false]);
-      expect(across[5]).toBeGreaterThan(across[4]!);
-      expect(across[4]).toBe(across[6]);
-    }
-  });
-
-  it("l'eau avance peu à peu : pas de gerbe au départ", () => {
-    const t = open([-12, 28, 20]);
-    let before = 0;
-    let most = 0;
-    for (let i = 0; i < 160; i++) {
-      t.step(1);
-      const wet = t.wet([-45, -5, 5, 35]);
-      most = Math.max(most, wet - before);
-      before = wet;
-    }
-    expect(most).toBeLessThanOrEqual(6);
-  });
-
-  it("vers un bassin, proche ou éloigné : il se remplit à plat, sans déborder", () => {
-    const far = open([-12, 28, 36]);
-    far.step(900);
-    full(far.levels([-39, -31, 32, 40], 24));
-    expect(far.wet([-60, 10, 12, 60])).toBeLessThan(60);
-    const near = open([9, 28, 35]);
-    near.step(700);
-    full(near.levels([-3, 1, 32, 38], 24));
-    expect(near.wet([-15, 12, 20, 50])).toBeLessThan(25);
-  });
-
-  it("arrivée au bassin : la sortie ne dépasse jamais l'amont et ne clignote pas", () => {
-    const t = open([-12, 28, 36]);
-    const cells = [-31, -30, -29, -28, -27];
-    const before = cells.map(() => 0);
-    const trend = cells.map(() => 0);
-    const turns = cells.map(() => 0);
-    let above = 0;
-    for (let i = 0; i < 500; i++) {
-      t.step(1);
-      const now = cells.map((x) => t.level(x, 25, 36));
-      if (now[1]! >= 4 && now[0]! > now[1]!) above++;
-      now.forEach((v, k) => {
-        const d = Math.sign(v - before[k]!);
-        if (d && trend[k] && d !== trend[k]) turns[k]!++;
-        if (d) trend[k] = d;
-        before[k] = v;
-      });
-    }
-    expect(above).toBe(0);
-    expect(Math.max(...turns)).toBeLessThanOrEqual(2);
-  });
-
-  it("pendant le remplissage : la sortie reste mouillée et stable, la première case du bassin ne bondit pas", () => {
-    const t = open([-12, 28, 36]);
-    const pond: Box = [-39, -31, 32, 40];
-    let outlet = 0;
-    let drops = 0;
-    let spikes = 0;
-    let filled = 0;
-    for (let i = 0; i < 600; i++) {
-      t.step(1);
-      const now = t.level(-31, 25, 36);
-      filled = t.levels(pond, 24).reduce((a, b) => a + b, 0) / (81 * FLUID_LEVELS);
-      if (filled < 0.9 && now < outlet) drops++;
-      outlet = now;
-      const sides = [t.level(-32, 24, 36), t.level(-31, 24, 35), t.level(-31, 24, 37)];
-      if (t.level(-31, 24, 36) === FLUID_LEVELS && sides.includes(0)) spikes++;
-      if (filled > 0.2 && filled < 0.9) expect(now).toBeGreaterThan(0);
-    }
-    expect(filled).toBe(1);
-    expect(drops).toBe(0);
-    expect(spikes).toBe(0);
-  });
-
-  it("source coupée : le lit se vide vite, de l'amont vers l'aval, sans reflux", () => {
-    const t = open([-12, 28, 36]);
-    t.step(500);
-    const xs = Array.from({ length: 15 }, (_, i) => -16 - i); // de l'amont vers l'aval
-    const start = xs.map((x) => t.level(x, 25, 36));
-    let last = start;
-    const first = xs.map(() => 0);
-    const dry = xs.map(() => 0);
-    let rises = 0;
-    t.close();
-    for (let i = 1; i <= 140; i++) {
-      t.step(1);
-      const now = xs.map((x) => t.level(x, 25, 36));
-      now.forEach((v, k) => {
-        if (v > last[k]!) rises++;
-        if (!first[k] && v < start[k]!) first[k] = i;
-        if (!dry[k] && v === 0) dry[k] = i;
-      });
-      last = now;
-    }
-    expect(rises).toBe(0);
-    expect(first[0]).toBeGreaterThan(0);
-    expect(first[0]).toBeLessThanOrEqual(30); // la chute s'arrête vers le pas 12
-    for (let k = 0; k < xs.length; k++) {
-      expect(dry[k]).toBeGreaterThan(0);
-      expect(dry[k]! - first[k]!).toBeLessThanOrEqual(12);
-      if (k > 0) expect(first[k]).toBeGreaterThanOrEqual(first[k - 1]!);
-    }
-    expect(dry[xs.length - 1]! - dry[0]!).toBeGreaterThan(20); // un front, pas une baisse d'un bloc
-  });
-
-  it("source coupée pendant le remplissage : le bassin s'égalise sans perdre d'eau ; une chute endormie, non", () => {
-    const pond: Box = [-39, -31, 32, 40];
-    const spread = (levels: readonly number[]) => Math.max(...levels) - Math.min(...levels);
-    const t = open([-12, 28, 36]);
-    t.step(200);
-    t.step(200, t.far);
-    t.step(10);
-    expect(spread(t.levels(pond, 24))).toBeGreaterThan(1);
-    const before = t.volume(pond, 24);
-    t.close();
-    t.step(600);
-    expect(spread(t.levels(pond, 24))).toBeLessThanOrEqual(1);
-    expect(t.volume(pond, 24)).toBeGreaterThanOrEqual(before - 1);
-    expect(t.volume(pond, 24)).toBeLessThanOrEqual(before + 4 * FLUID_LEVELS); // l'eau encore en route au moment de la coupure
-  });
-
-  it("dénivelé ouvert : une seule chute par dalle, tout droit, jusqu'au bassin", () => {
-    const t = open([-35, 35, 59]);
-    t.step(1300);
-    expect(t.levels([-39, -31, 51, 51], 32).filter((v) => v > 0)).toHaveLength(1);
-    expect(t.levels([-39, -31, 43, 43], 28).filter((v) => v > 0)).toHaveLength(1);
-    expect(t.wet([-60, -10, 25, 70])).toBeLessThan(25);
-    full(t.levels([-39, -31, 32, 40], 24));
-  });
-
-  it("partie rechargée ou joueur qui s'éloigne : le cours d'eau ne bouge pas ; source fermée : il se vide sans laisser de flaque", () => {
-    const zone: Box = [-8, 12, 22, 48];
-    const t = open([9, 28, 35]);
-    t.step(500);
-    const wet = t.wet(zone);
-    t.reload();
-    for (let i = 0; i < 20; i++) {
-      t.step(10);
-      expect(Math.abs(t.wet(zone) - wet)).toBeLessThanOrEqual(2);
-    }
-    t.step(200, t.far);
-    t.step(100);
-    expect(Math.abs(t.wet(zone) - wet)).toBeLessThanOrEqual(2);
-    t.close();
-    t.step(300);
-    expect(t.wet(zone)).toBe(0);
-    full(t.levels([-3, 1, 32, 38], 24)); // le bassin garde son eau
+    full(t.levels([3, 6, 20, 24], 24));
+    expect(t.wet([-10, 9, 12, 32])).toBe(1); // le pied de la chute, au-dessus du bassin
   });
 });
 

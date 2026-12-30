@@ -1,29 +1,34 @@
 /**
- * Cuves (forme : voir `cuve.ts`), menées par un bilan de chacune, en seizièmes de couche par battement : +6 par source ou chute, -6 par trou
- * ouvert vers l'extérieur que l'eau atteint, -4 par bloc naturel dans une paroi. Entre deux cuves, l'aval prend la moitié de la vitesse de
- * l'amont (6 quand il est plein) sans rien lui retirer ; par un bloc naturel, il prend ce que l'amont perd ; sans source, elles se répartissent
- * l'eau. La surface penche de 2/16 par case depuis l'arrivée de l'eau, ou vers l'ouverture, et revient à plat au repos. Une hauteur d'eau est
- * comptée en seizièmes depuis y = 0, et se relit dans les blocs.
+ * Cuves (forme : voir `cuve.ts`), menées par un bilan de chacune, en volume : des seizièmes d'un seul bloc par battement, répartis sur toute la
+ * cuve, qui se remplit et se vide d'autant plus lentement qu'elle est grande. +6 par source ou chute, et les fuites de
+ * `leakRate` : par un trou 3, 6 quand la cuve qui fuit est pleine ; par un bloc naturel 1, puis 2. Vers le bas (par un plancher), 6 et 2 en tout
+ * temps. Un seul bilan par cuve : sources et chutes, plus les faces qui entrent, moins celles qui sortent, sans minimum ni plafond : une cuve pleine
+ * qui sort plus qu'elle ne reçoit redescend, et repasse au taux « pas pleine ». Ce qu'une cuve donne à sa voisine lui est retiré, et par une paroi
+ * le flux s'arrête à niveaux égaux. Une pleine ne reçoit rien d'une autre par leur paroi, sauf à compenser ce qu'elle perd ; sans source, les cuves se répartissent l'eau. Des cases vides entre deux cuves superposées sont des
+ * fuites vers l'extérieur : l'eau ne fait alors que tomber. La surface penche de 2/16 par case depuis l'arrivée de l'eau, ou vers l'ouverture, et
+ * revient à plat au repos. Une hauteur d'eau est comptée en seizièmes depuis y = 0, et se relit dans les blocs.
  */
 import { FLUID_LEVELS } from "../blocks";
 import { decode, HORIZONTAL, keyOf } from "../cellKey";
 import { FLUID_RANGE, type Viewer } from "../fluids";
 import { nearest } from "../topology";
-import { RESIDUE } from "./canal";
 import { CUVE_DEPTH, CUVE_SIDE, findShape, SEARCH_SLICE, type Box, type Found, type Holes, type ShapeCells, type Throat } from "./cuve";
 import { REACH } from "./sheet";
 
 export const FILL_RATE = 6;
+/** Fuites d'une cuve pleine ; pas encore pleine, la moitié, sauf vers le bas. */
 export const HOLE_RATE = 6;
-export const LEAK_RATE = 4;
+export const LEAK_RATE = 2;
 /** Niveau du filet d'une fuite : 4 contre le bloc, puis 2. */
 export const LEAK_LEVEL = 4;
-/** Rangs de cuves en mouvement à la fois : le rang n + 5 attend que le rang n soit plein. */
-export const RANKS = 5;
+/**
+ * Vitesse des cuves : part des battements où leur bilan s'applique, de 0 à 1 (1 : à chaque battement). Les taux et les seuils restent ceux d'un
+ * battement ; apports, transferts et pertes ralentissent ensemble. Les chutes, la nappe et le canal dehors gardent leur vitesse. Sous 0,25, plus
+ * d'une seconde sépare deux bilans : le rendu (`glideFor`) ne lisse plus la surface.
+ */
+export const CUVE_SPEED = 1;
 /** Pente de la surface en mouvement, par case. */
 const SLOPE = 2;
-/** La nappe d'une source dans une cuve s'arrête là, comme dehors. */
-const SHEET_REACH = 7;
 /** Cases de recherche, et cases écrites, par pas. */
 export const POOL_STEP = 768;
 const WRITES_PER_STEP = 2048;
@@ -50,6 +55,9 @@ export interface PoolHost extends ShapeCells {
   wake(key: number): void;
   /** Cases d'une cuve qui n'en est peut-être plus une : à recalculer. */
   freed(cells: Iterable<number>): void;
+  /** Cases libérées d'un bloc et pas encore remplies ; `settled` en retire une. */
+  gaps(): Iterable<number>;
+  settled(key: number): void;
 }
 
 /** Écoulement qu'une cuve alimente dehors. */
@@ -63,7 +71,11 @@ export interface Outflow {
 interface Result {
   moved: Cuve[];
   out: Map<number, Outflow>;
+  drips: Drips;
 }
+
+/** Cases d'une chute dessinée entre deux cuves, et le niveau qu'elle y montre : un affichage, qui ne compte dans le volume d'aucune. */
+type Drips = Map<number, number>;
 
 interface Column {
   /** Cases de bas en haut, et leur couche. */
@@ -96,8 +108,14 @@ export interface Cuve {
   limit: number;
   openings: Opening[];
   box: Box;
+  /** Cases par où son trop-plein est sorti la dernière fois. */
+  ring?: number[];
   /** Fractions de seizième en attente. */
   carry: number;
+  /** Volume (seizièmes de case) tombé d'une cuve du dessus et pas encore versé, la case où il arrive et le trou d'où il tombe. */
+  pour?: { volume: number; at: number; from: number };
+  /** Volume déjà versé par les chutes de ses sources posées en hauteur, à retenir sur leur débit. */
+  debt: number;
   /** Gardés d'un battement à l'autre : volume, cases vides par couche, leur liste de bas en haut, mesure des colonnes, et vrai si la surface est à plat. */
   volume: number;
   layers: Map<number, number>;
@@ -152,7 +170,15 @@ interface State {
   rank: number;
   /** Tenue à son niveau par un amont alimenté au moins aussi haut. */
   held: boolean;
+  /** Apport de ce qui est tombé d'une cuve du dessus. */
+  poured: number;
+  /** Part de `out` passée à d'autres cuves, et fuites vers l'extérieur avant la borne du bilan : par les côtés, et par le plancher. */
+  sent: number;
+  side: number;
+  floor: number;
 }
+
+const leakRate = (hole: boolean, strong: boolean): number => (hole ? HOLE_RATE : LEAK_RATE) / (strong ? 1 : 2);
 
 /** Ouverture entre deux cuves, `from` d'un côté et `to` de l'autre. */
 interface Link {
@@ -173,23 +199,42 @@ interface Passing {
   hole: number;
   leak: number;
   loss: number;
-  water: number;
   side: Set<number>;
 }
 
 const column = (cuve: Cuve, x: number, z: number): number => cuve.columnOf.get(keyOf(x, 0, z)) ?? -1;
 const clamp = (level: number): number => Math.max(0, Math.min(FLUID_LEVELS, level));
 
-/** Pas de chaque colonne depuis les plus proches de `from`. */
-function distances(cuve: Cuve, from: Iterable<number>): number[] {
-  const out = new Array<number>(cuve.columns.length).fill(Infinity);
+/**
+ * Distance de chaque colonne aux plus proches de `from`, à vol d'oiseau et au pas de la pente : les fronts sont arrondis, sans les triangles d'une
+ * distance en pas. Le parcours de colonne en colonne garde les obstacles contournés ; chacune retient sa colonne de départ. 0 si hors d'atteinte.
+ */
+export function distances(cuve: Pick<Cuve, "columns">, from: Iterable<number>, period = 0): number[] {
+  const count = cuve.columns.length;
+  const out = new Array<number>(count).fill(Infinity);
+  const steps = new Array<number>(count).fill(Infinity);
+  const origin = new Array<number>(count);
+  const at = cuve.columns.map((col) => decode(col.keys[0]!));
   const queue = [...from];
-  for (const c of queue) out[c] = 0;
+  for (const c of queue) {
+    out[c] = steps[c] = 0;
+    origin[c] = c;
+  }
   for (let i = 0; i < queue.length; i++) {
-    for (const next of cuve.columns[queue[i]!]!.near) {
-      if (next < 0 || out[next] !== Infinity) continue;
-      out[next] = out[queue[i]!]! + 1;
-      queue.push(next);
+    const current = queue[i]!;
+    const [ox, , oz] = at[origin[current]!]!;
+    for (const next of cuve.columns[current]!.near) {
+      if (next < 0 || steps[next]! <= steps[current]!) continue;
+      if (steps[next] === Infinity) {
+        steps[next] = steps[current]! + 1;
+        queue.push(next);
+      }
+      const [x, , z] = at[next]!;
+      const far = Math.round(SLOPE * Math.hypot(nearest(x - ox, period), nearest(z - oz, period))) / SLOPE;
+      if (far < out[next]!) {
+        out[next] = far;
+        origin[next] = origin[current]!;
+      }
     }
   }
   return out.map((d) => (d === Infinity ? 0 : d));
@@ -292,15 +337,23 @@ export class Pools {
   /** Un bloc a changé depuis le chargement : l'eau n'est plus forcément celle d'un monde au repos qu'on relit. */
   private edited = false;
   private out = new Map<number, Outflow>();
+  private drips: Drips = new Map();
   /** Période du monde (tore), 0 sinon. */
   period = 0;
 
   /** Battements depuis le début, pour savoir depuis quand une cuve est au repos. */
   private tick = 0;
+  /** Temps accumulé vers le prochain bilan appliqué ; au repos, le suivant part aussitôt. */
+  private clock: number;
   /** Cases de couches non closes déjà parcourues. */
   private readonly sky = new Set<number>();
 
-  constructor(private readonly host: PoolHost, private readonly holesMode: Holes = "reunis", private readonly max = CUVES_MAX) {}
+  /** Fraction de seizième que chaque transfert entre cuves n'a pas encore passée. */
+  private readonly carried = new Map<number, number>();
+
+  constructor(private readonly host: PoolHost, private readonly holesMode: Holes = "reunis", private readonly max = CUVES_MAX, private readonly speed = CUVE_SPEED) {
+    this.clock = 1 - speed;
+  }
 
   /** Travail en attente. */
   get pending(): number {
@@ -341,7 +394,18 @@ export class Pools {
 
   /** Vrai si la case est celle d'une cuve : rien d'autre ne la change. */
   owns(key: number): boolean {
-    return this.byCell.has(key);
+    return this.byCell.has(key) || this.drips.has(key);
+  }
+
+  /** Vrai si la case montre une chute entre deux cuves : rien d'autre ne la change. */
+  dripping(key: number): boolean {
+    return this.drips.has(key);
+  }
+
+  /** Vrai si la case est celle d'une cuve sous une autre : ce qui en tombe est versé par le bilan, pas par la chute. */
+  hung(key: number): boolean {
+    const top = this.topOf(key);
+    return !!top && this.cuveAbove(...top);
   }
 
   /** Haut de la colonne de cuve qui passe par la case. */
@@ -394,6 +458,7 @@ export class Pools {
   }
 
   private drop(cuve: Cuve): void {
+    for (const key of this.drips.keys()) if (cuve.cells.has(key)) this.undrip(key);
     for (const key of cuve.cells) this.byCell.delete(key);
     for (const opening of cuve.openings) for (const cell of opening.cells) this.throats.delete(cell.key);
     for (const key of cuve.stones) this.behind.delete(key);
@@ -428,10 +493,16 @@ export class Pools {
 
   /** De l'eau a changé en dehors des cuves, ou dans une colonne que la chute remplit. */
   stir(key: number, level: number): void {
+    // La case montre une chute : son contenu n'est pas l'eau de la cuve.
+    if (this.drips.has(key)) return;
     const [x, y, z] = decode(key);
     const cuve = this.byCell.get(key);
     const old = cuve?.water.get(key);
-    if (cuve && old !== undefined && old !== level) this.note(cuve, key, old, level);
+    if (cuve && old !== undefined && old !== level) {
+      // Une écriture du dehors sous une source de la cuve est sa chute : son eau est prise sur le débit de la source, pas en plus.
+      if (level > old && this.under(cuve, key)) cuve.debt += level - old;
+      this.note(cuve, key, old, level);
+    }
     if (cuve || this.throats.has(key) || (this.host.contains(y - 1) && this.byCell.has(keyOf(x, y - 1, z)))) this.moving = true;
   }
 
@@ -440,6 +511,7 @@ export class Pools {
     this.waiting = undefined;
     this.sky.clear();
     this.edited = true;
+    for (const key of this.drips.keys()) this.undrip(key);
     const near = (box: Box) =>
       y >= box[2] - 2 && y <= box[3] + 2 &&
       Math.abs(nearest(x - (box[0] + box[1]) / 2, this.period)) <= (box[1] - box[0]) / 2 + 2 &&
@@ -521,7 +593,13 @@ export class Pools {
       this.adopt();
       only = new Set(this.cuves.filter((cuve) => cuve.sources.size > 0 && this.surrounded(cuve)));
       if (only.size === 0) return;
-    } else if (!this.moving) return;
+    } else if (!this.moving) {
+      this.clock = 1 - this.speed;
+      return;
+    }
+    this.clock += this.speed;
+    if (this.clock < 1) return;
+    this.clock -= 1;
     this.early = only !== undefined;
     this.far = new Set(viewers && !only ? this.cuves.filter((cuve) => !this.isNear(cuve, viewers)) : []);
     this.farBeats = only ? 0 : FAR_BEATS;
@@ -538,11 +616,12 @@ export class Pools {
         budget -= next.value;
         continue;
       }
-      const { moved, out } = next.value;
+      const { moved, out, drips } = next.value;
       this.work = undefined;
       if (!this.early) {
         this.moving = moved.length > 0;
         this.publish(out);
+        this.show(drips);
       }
       if (--this.farBeats > 0 && budget > 0 && moved.some((cuve) => this.far.has(cuve))) this.work = this.balance(true, this.far);
     }
@@ -577,8 +656,50 @@ export class Pools {
     for (const [key, level] of this.writes) {
       if (n++ >= WRITES_PER_STEP) break;
       this.writes.delete(key);
-      this.host.write(key, level);
+      this.host.write(key, Math.max(level, this.drips.get(key) ?? 0));
     }
+  }
+
+  /** Remplace les chutes montrées : les cases quittées reprennent l'eau de leur cuve, ou se vident. */
+  private show(drips: Drips): void {
+    for (const key of this.drips.keys()) if (!drips.has(key)) this.undrip(key);
+    for (const [key, level] of drips) {
+      if (this.drips.get(key) === level) continue;
+      this.drips.set(key, level);
+      this.writes.set(key, this.byCell.get(key)?.water.get(key) ?? 0);
+    }
+  }
+
+  private undrip(key: number): void {
+    this.drips.delete(key);
+    const water = this.byCell.get(key)?.water.get(key);
+    if (water !== undefined) this.writes.set(key, water);
+    // Hors des cuves, l'eau dehors décide : sous de l'eau, la case reste pleine sans s'éteindre un instant.
+    else this.host.wake(key);
+  }
+
+  /**
+   * Ajoute la chute qui descend de la couche `top` jusqu'à l'eau, à travers le vide et la cuve du dessous.
+   */
+  private fall(drips: Drips, from: number, top: number, level: number): void {
+    const [x, , z] = decode(from);
+    for (let y = top; this.host.contains(y) && !this.host.canal(x, y, z) && this.host.nature(x, y, z) !== "sol"; y--) {
+      const key = keyOf(x, y, z);
+      const cuve = this.byCell.get(key);
+      if (cuve) {
+        const water = cuve.water.get(key);
+        if (water === undefined || water >= (y === top ? FLUID_LEVELS : level)) return;
+      }
+      // La case de départ est pleine : un filet sans eau au-dessus ne serait dessiné qu'à plat, et la chute ne se verrait pas.
+      drips.set(key, Math.max(y === top ? FLUID_LEVELS : level, drips.get(key) ?? 0));
+    }
+  }
+
+  /** Eau passée par un plancher, de la cuve du haut à celle du bas : sa chute se voit. */
+  private trickle(drips: Drips, up: State, s: State, link: Link): void {
+    if (decode(up.cuve.id)[1] <= decode(s.cuve.id)[1]) return;
+    const cell = link.cells.find((c) => c.dir < 0);
+    if (cell) this.fall(drips, cell.key, decode(cell.key)[1] - (cell.hole ? 0 : 1), cell.hole ? FLUID_LEVELS : LEAK_LEVEL);
   }
 
   private canalUnder(x: number, y: number, z: number): boolean {
@@ -591,7 +712,7 @@ export class Pools {
   }
 
   private add(cells: Set<number>, rim: number, throats: Throat[], box: Box): void {
-    const cuve: Cuve = { id: Infinity, cells: new Set(), water: new Map(), sources: new Set(), columns: [], columnOf: new Map(), rim, limit: FLUID_LEVELS * rim, openings: [], stones: [], box: [...box], carry: 0, volume: 0, layers: new Map(), flat: false, touched: this.tick };
+    const cuve: Cuve = { id: Infinity, cells: new Set(), water: new Map(), sources: new Set(), columns: [], columnOf: new Map(), rim, limit: FLUID_LEVELS * rim, openings: [], stones: [], box: [...box], carry: 0, debt: 0, volume: 0, layers: new Map(), flat: false, touched: this.tick };
     for (const key of [...cells].sort((a, b) => a - b)) this.addCell(cuve, key);
     const passages = [...throats, ...this.throughStone(cuve, throats)];
     // Un trou d'un seul tenant compte une fois, sur toute sa hauteur ; deux trous l'un au-dessus de l'autre, séparés, comptent deux fois.
@@ -612,7 +733,7 @@ export class Pools {
         const [dx, dz] = HORIZONTAL[t.dir]!;
         const c = this.host.canon(x + dx, z + dz)!;
         beyond = keyOf(c.x, y, c.z);
-      } else beyond = keyOf(x, y - 1, z);
+      } else beyond = keyOf(x, t.dir === -2 ? y + 1 : y - 1, z);
       const stone = this.behind.get(t.from)?.cuve === cuve || this.host.nature(fx, fy, fz) === "sol";
       const hole = !stone && this.host.nature(x, y, z) !== "sol";
       if (!opening.cells.some((cell) => cell.key === t.key)) opening.cells.push({ key: t.key, beyond, dir: t.dir, hole, y: stone && t.dir >= 0 ? Math.max(y, fy) : y, stone });
@@ -795,7 +916,8 @@ export class Pools {
       for (const opening of cuve.openings) {
         for (const cell of opening.cells) {
           const other = this.byCell.get(cell.beyond);
-          if (!other || other === cuve || !cell.hole) continue;
+          // Le trou d'un plancher commun n'est à aucune des deux : il changerait le fond de celle du dessus.
+          if (!other || other === cuve || !cell.hole || cell.dir < 0) continue;
           const owner = cell.dir === 0 || cell.dir === 3 ? other : cuve;
           if (!this.byCell.has(cell.key)) this.addCell(owner, cell.key);
         }
@@ -803,10 +925,10 @@ export class Pools {
     }
   }
 
-  /** Hauteur à partir de laquelle l'eau passe par une case d'ouverture à la couche y. */
+  /** Hauteur à partir de laquelle l'eau passe par une case d'ouverture à la couche y. Au fond, par le plancher ou une paroi, tout sort, sans reste. */
   private sill(cuve: Cuve, adjacent: ReadonlySet<number>, y: number): number {
     const floor = cuve.columns[adjacent.values().next().value!]!.floor;
-    return y <= floor ? FLUID_LEVELS * floor + RESIDUE : FLUID_LEVELS * y;
+    return FLUID_LEVELS * Math.max(y, floor);
   }
 
   private measure(cuve: Cuve): Measure {
@@ -844,12 +966,21 @@ export class Pools {
     let inflow = 0;
     cuve.columns.forEach((col, i) => {
       if (sourced[i]! > 0) {
+        // La chute d'une source en hauteur n'est pas encore au fond : la cuve l'attend, comme une chute du dehors.
+        if (this.pouring(cuve, col)) {
+          falls.add(i);
+          return;
+        }
         inflow += FILL_RATE * sourced[i]!;
         feeders.add(i);
         return;
       }
       if ((cuve.water.get(col.keys.at(-1)!) ?? 0) === 0) return;
       const [x, y, z] = decode(col.keys.at(-1)!);
+      // Par le plancher d'une cuve posée dessus, l'eau est déjà comptée par l'ouverture entre les deux.
+      if (this.cuveAbove(x, y, z)) return;
+      // Son trop-plein s'étale aussi au-dessus d'elle : il ne la remplit pas, ni ne s'entretient.
+      if (cuve.ring?.some((key) => this.out.has(key))) return;
       if (!this.host.falling(x, y, z)) return;
       if ((cuve.water.get(col.keys[0]!) ?? 0) > 0) {
         inflow += FILL_RATE;
@@ -869,6 +1000,13 @@ export class Pools {
       standing.set(i, Math.min(base + SLOPE, Math.max(cuve.limit, FLUID_LEVELS * col.floor)));
     });
     for (const [i, height] of standing) top[i] = height;
+    // La chute d'une source posée en hauteur ne mesure pas la surface : sa colonne s'arrête à la hauteur des voisines.
+    for (const i of feeders) {
+      const col = cuve.columns[i]!;
+      if (cuve.sources.size === 0 || !col.keys.some((key, n) => n > 0 && cuve.sources.has(key))) continue;
+      const near = col.near.reduce((most, c) => (c >= 0 ? Math.max(most, top[c]!) : most), -Infinity);
+      if (near > -Infinity) top[i] = Math.min(top[i]!, near);
+    }
     // La colonne d'une chute monte au-dessus de la surface : elle ne la mesure pas.
     const highest = top.reduce((most, height, i) => (wet[i] && !feeders.has(i) ? Math.max(most, height) : most), -Infinity);
     const entries = new Set(feeders);
@@ -884,7 +1022,103 @@ export class Pools {
       inflow += FILL_RATE;
       for (const c of opening.adjacent) entries.add(c);
     }
-    return { cuve, top, wet, highest, roof, feeders, falls, standing, inflow, linked: 0, entries, sinks: new Set(), drainTo: Infinity, out: 0, cap: cuve.limit, inlets, rank: Infinity, held: false };
+    let poured = 0;
+    const pour = cuve.pour;
+    if (pour) {
+      const [x, y, z] = decode(pour.at);
+      // Comme pour la chute d'une source, la cuve ne compte l'eau qu'à son arrivée ; la chute retirée, ce qui reste tombe quand même.
+      if (this.host.level(x, y, z) > 0 || !this.out.has(pour.from)) {
+        poured = pour.volume;
+        cuve.pour = undefined;
+        entries.add(column(cuve, x, z));
+      }
+    }
+    return { cuve, top, wet, highest, roof, feeders, falls, standing, inflow, linked: poured, entries, sinks: new Set(), drainTo: Infinity, out: 0, cap: cuve.limit, inlets, rank: Infinity, held: false, poured, sent: 0, side: 0, floor: 0 };
+  }
+
+  /** Vrai si une cuve est au-dessus de la case, sans rien de solide entre les deux que son fond : ce qui en tombe est compté à part. */
+  private cuveAbove(x: number, y: number, z: number): boolean {
+    for (let cy = y + 1; this.host.contains(cy) && !this.host.canal(x, cy, z); cy++) {
+      const key = keyOf(x, cy, z);
+      if (this.byCell.has(key)) return true;
+      if (this.host.nature(x, cy, z) === "sol" && !this.throats.has(key)) return false;
+    }
+    return false;
+  }
+
+  /** La cuve où tombe l'eau sortie en `from`, et la case juste au-dessus d'elle. */
+  private below(from: number): { cuve: Cuve; at: number } | undefined {
+    const [x, y, z] = decode(from);
+    for (let cy = y; this.host.contains(cy) && !this.host.canal(x, cy, z) && this.host.nature(x, cy, z) !== "sol"; cy--) {
+      // Une recherche partie d'au-dessus de la cuve la trouve sans que la case en soit : une case plus bas la donnera.
+      this.at(x, cy, z);
+      const cuve = this.byCell.get(keyOf(x, cy, z));
+      if (cuve) return { cuve, at: keyOf(x, cy + 1, z) };
+    }
+    return undefined;
+  }
+
+  /** Verse à la cuve du dessous ce qui est sorti de `s` pendant le battement, sans rien créer. */
+  private spill(s: State, before: number, pours: [number, number][], drips: Drips): Cuve[] {
+    const out: Cuve[] = [];
+    if (pours.length === 0) return out;
+    const supply = s.inflow + s.linked;
+    const volume = supply >= s.out ? s.out - s.sent : Math.max(0, supply - s.sent) + Math.max(0, before - s.cuve.volume);
+    // Ce que chaque ouverture aurait pris : les parts de ce qui est sorti dehors.
+    const asked = s.side + s.floor;
+    for (const [from, rate] of pours) {
+      const target = this.below(from);
+      if (!target || target.cuve === s.cuve || volume <= 0) continue;
+      // La chute se voit, à travers le vide et la cuve du dessous jusqu'à son eau, qu'elle en prenne ou non.
+      this.fall(drips, from, decode(from)[1], rate === HOLE_RATE ? FLUID_LEVELS : LEAK_LEVEL);
+      // Pleine, elle n'en prend pas plus : le reste est perdu, et le réseau peut se reposer.
+      if (target.cuve.volume >= volumeUnder(target.cuve, target.cuve.limit)) continue;
+      const held = target.cuve.pour?.volume ?? 0;
+      target.cuve.pour = { volume: held + Math.floor((volume * rate) / asked + 1e-6), at: target.at, from };
+      out.push(target.cuve);
+    }
+    return out;
+  }
+
+  /**
+   * Une cuve pleine coiffée d'un plancher, ouverte sur les côtés au-dessus de ses parois : ce qui arrive en trop sort par ces cases vides.
+   * Chaque couche jusqu'au plancher porte au moins un bloc : séparée par une couche de vide, une cuve ne déborde pas.
+   */
+  private overflow(cuve: Cuve, out: Map<number, Outflow>): void {
+    const y = cuve.rim;
+    /** Colonnes sous un plancher de canal : la plupart, un trou n'en est pas une. */
+    let covered = 0;
+    let floor = Infinity;
+    for (const col of cuve.columns) {
+      const [x, , z] = decode(col.keys[0]!);
+      let cy = y;
+      while (this.host.contains(cy) && cy < y + CUVE_DEPTH && !this.host.canal(x, cy, z) && this.host.nature(x, cy, z) !== "sol") cy++;
+      if (!this.host.contains(cy) || !this.host.canal(x, cy, z)) continue;
+      covered++;
+      floor = Math.min(floor, cy);
+    }
+    if (2 * covered <= cuve.columns.length) return;
+    for (let cy = y; cy < floor; cy++) {
+      const blocked = cuve.columns.some((col) => {
+        const [x, , z] = decode(col.keys[0]!);
+        return HORIZONTAL.some(([dx, dz]) => {
+          const c = this.host.canon(x + dx, z + dz);
+          return !!c && column(cuve, c.x, c.z) < 0 && (this.host.canal(c.x, cy, c.z) || this.host.nature(c.x, cy, c.z) === "sol");
+        });
+      });
+      if (!blocked) return;
+    }
+    cuve.ring = [];
+    for (const col of cuve.columns) {
+      const [x, , z] = decode(col.keys[0]!);
+      for (const [dx, dz] of HORIZONTAL) {
+        const c = this.host.canon(x + dx, z + dz);
+        if (!c || column(cuve, c.x, c.z) >= 0 || this.host.canal(c.x, y, c.z) || this.host.nature(c.x, y, c.z) === "sol" || !this.host.canal(c.x, y - 1, c.z)) continue;
+        const key = keyOf(c.x, y, c.z);
+        cuve.ring.push(key);
+        out.set(key, { x: c.x, y, z: c.z, level: LEAK_LEVEL });
+      }
+    }
   }
 
   /** Vrai si la colonne n'est faite que d'un trou vers une autre cuve : deux cuves semblables n'en ont pas forcément autant. */
@@ -963,9 +1197,10 @@ export class Pools {
 
   /**
    * Apports des cuves amont, rang par rang depuis celles qui ont une source. Tous s'additionnent, comme toutes les pertes : chaque trou de chaque
-   * amont, et chaque bloc naturel.
+   * amont, et chaque bloc naturel. Une cuve pleine plus loin des sources alimente aussi les cuves plus proches, sauf si son eau ne lui vient que
+   * de celle qu'elle alimenterait : son eau ne lui reviendrait pas en plus.
    */
-  private feed(states: State[], links: Link[]): void {
+  private feed(states: State[], links: Link[], drips: Drips): void {
     const around = new Map<State, [State, Link][]>();
     for (const link of links) {
       for (const [a, b] of [[link.from, link.to], [link.to, link.from]] as const) {
@@ -974,7 +1209,7 @@ export class Pools {
         else around.set(a, [[b, link]]);
       }
     }
-    const order = states.filter((s) => s.inflow > 0);
+    const order = states.filter((s) => s.inflow > 0 || s.poured > 0);
     for (const s of order) s.rank = 0;
     for (let i = 0; i < order.length; i++) {
       for (const [other] of around.get(order[i]!) ?? []) {
@@ -983,132 +1218,303 @@ export class Pools {
         order.push(other);
       }
     }
-    const water = new Map<State, number>();
-    /** L'eau passe de `up` à `s` : d'un rang au suivant ou, à rang égal, de la plus haute à la plus basse. */
+    /** Cuves d'un réseau qu'une source alimente. */
+    const supplied = new Set(states.filter((s) => s.inflow > 0));
+    for (const s of supplied) for (const [other] of around.get(s) ?? []) supplied.add(other);
+    /** Une cuve donne ce qu'elle reçoit, et, dans un réseau à source, ce qu'elle contient. */
+    const gives = (up: State): boolean => up.inflow + up.linked > 0 || (supplied.has(up) && up.cuve.volume > 0);
+    /** Par une paroi, ce que l'eau de `up` a de plus haut que celle de `s`. */
+    const drop = (up: State, s: State, link: Link): number => {
+      const [a, b] = link.from === up ? [link.near, link.far] : [link.far, link.near];
+      return this.reach(up, a) - this.reach(s, b);
+    };
+    const lateral = (link: Link): boolean => link.cells.every((c) => c.dir >= 0);
+    /** Nettement plus haute, elle donne quel que soit son rang. */
+    const downhill = (up: State, s: State, link: Link): boolean => lateral(link) && supplied.has(up) && !this.full(s) && drop(up, s, link) > 0;
+    // Connues avant tout calcul : une cuve pleine plus loin doit savoir qu'elle pourra faire suivre en remontant.
+    const upstream = this.upstream(order, around, downhill);
+    const back = new Set(upstream.map(([, , link]) => link));
+    /** L'eau passe de `up` à `s` : d'un rang au suivant, en remontant par `back` ou, à rang égal, depuis une pleine ou de la plus haute. */
     const onto = (up: State, s: State, link: Link): boolean => {
-      if (s.rank !== up.rank) return s.rank === up.rank + 1;
+      if (brimming(up, s, link) || downhill(up, s, link)) return true;
+      if (s.rank !== up.rank) return s.rank > up.rank || back.has(link);
       const [upSide, side] = link.from === up ? [link.near, link.far] : [link.far, link.near];
       const [a, b] = [this.reach(up, upSide), this.reach(s, side)];
       // Deux cuves pleines s'alimentent encore : sinon celle qui perd de l'eau baisserait puis remonterait sans fin.
-      return a > b || (a === b && this.full(up) && this.full(s));
+      return a > b || (this.full(up) && (a === b || rising(up, link) || !this.full(s)));
+    };
+    /** Une pleine donne par une paroi à toute voisine qui ne l'est pas. */
+    const brimming = (up: State, s: State, link: Link): boolean => lateral(link) && this.full(up) && !this.full(s);
+    /** Vrai si `up` est sous le plancher commun : son eau ne monte par là qu'une fois pleine. */
+    const rising = (up: State, link: Link): boolean => link.cells.every((c) => c.dir < 0 && c.y >= up.cuve.rim);
+    /** Vrai si `up` est posée sur le plancher commun : son eau y descend comme dehors, et lui est retirée. */
+    const falling = (up: State, s: State, link: Link): boolean => link.cells.every((c) => c.dir < 0) && decode(up.cuve.id)[1] > decode(s.cuve.id)[1];
+    /** Hauteur que l'eau de `up`, à `level`, permet d'atteindre dans `s` : par un plancher, elle peut la remplir. */
+    const head = (up: State, s: State, link: Link, level: number): number => (rising(up, link) || falling(up, s, link) ? s.cuve.limit : level);
+    /** Vrai si l'eau de `up`, à `level`, passe par une des cases, trous ou blocs naturels. Alimentée, elle passe dès le bas de l'ouverture. */
+    const reaches = (up: State, s: State, link: Link, hole: boolean, level: number): boolean => {
+      const sills = link.cells.filter((c) => c.hole === hole).map((c) => this.across(up, link, c));
+      if (sills.length === 0) return false;
+      // Par un plancher, l'eau tombe même d'une cuve encore vide.
+      if (falling(up, s, link)) return hole || level >= Math.min(...sills);
+      if (rising(up, link)) return this.full(up) && level >= Math.min(...sills);
+      return level >= Math.min(...sills);
     };
     const room = (s: State, level: number) => s.top.some((height, i) => height < Math.min(level, s.roof[i]!));
     /**
-     * `s` prend l'eau d'un bloc naturel si elle a la place de monter ou, à la hauteur de l'amont et sans source, si elle la fait suivre : à défaut
-     * elle la redonnerait par le partage, pour la reprendre au battement suivant.
+     * `s` prend une fuite de `up` sans avoir la place de monter si, à la hauteur de l'amont et sans source, elle en perd elle-même : sans quoi
+     * une voisine pleine ne laisse rien passer.
      */
     const relays = (up: State, s: State, link: Link, level: number): boolean =>
-      s.inflow === 0 && s.rank > up.rank && level >= this.reach(s, link.from === up ? link.far : link.near) - SLOPE && leaks(s) > 0;
-    /** Nombre de blocs naturels par lesquels la cuve fuit vers d'autres. */
-    const leaks = (up: State): number =>
-      around.get(up)!.filter(([other, link]) => {
-        const stone = link.cells.filter((c) => !c.hole);
-        if (stone.length === 0 || !onto(up, other, link)) return false;
+      s.inflow === 0 && level >= this.reach(s, link.from === up ? link.far : link.near) - SLOPE && need(up, s, link) > 0;
+    /** Ce que `s` perd elle-même : dehors et, plus loin des sources, sans quoi la recherche tournerait en rond, vers d'autres cuves. */
+    const need = (up: State, s: State, link: Link): number => {
+      // Ce qu'elle rendrait à `up` n'est pas un besoin : deux cuves ne s'échangent pas la même eau.
+      const beyond = s.rank > up.rank ? outlets(s, up) : undefined;
+      return (s.rank > up.rank || back.has(link) || beyond ? outward(s).out : 0) + (beyond ? beyond.needy + beyond.passing : 0);
+    };
+    /** Ce que la liaison prendrait à `up` si rien ne la bornait : par trou et par bloc naturel. */
+    const rates = (up: State, s: State, link: Link, level: number): { hole: number; leak: number } => {
+      const down = falling(up, s, link);
+      const strong = down || this.full(up) || relaying.has(up);
+      return {
+        hole: reaches(up, s, link, true, level) ? leakRate(true, strong) : 0,
+        leak: reaches(up, s, link, false, level) ? leakRate(false, strong) : 0,
+      };
+    };
+    /**
+     * Fuites de `up` vers d'autres cuves : par un plancher (`down`), vers celles qui en manquent (place à remplir, ou perte dehors à compenser) et
+     * vers celles qui ne font que la faire suivre.
+     */
+    const outlets = (up: State, except?: State): { down: number; needy: number; passing: number; sill: number } => {
+      const found = { down: 0, needy: 0, passing: 0, sill: Infinity };
+      for (const [other, link] of around.get(up) ?? []) {
+        if (other === except || !onto(up, other, link)) continue;
         const level = this.reach(up, link.from === up ? link.near : link.far);
-        return level >= Math.min(...stone.map((c) => this.sill(link.from.cuve, link.near, c.y))) && (room(other, level) || relays(up, other, link, level));
-      }).length;
+        const { hole, leak } = rates(up, other, link, level);
+        if (hole + leak === 0) continue;
+        const height = head(up, other, link, level);
+        const open = room(other, height);
+        if (!open && !relays(up, other, link, height)) continue;
+        found.sill = Math.min(found.sill, ...link.cells.map((c) => this.across(up, link, c)));
+        if (falling(up, other, link)) found.down += hole + leak;
+        else if (open || outward(other).out > 0) found.needy += hole + leak;
+        else found.passing += hole + leak;
+      }
+      return found;
+    };
     const relaying = new Set<State>();
-    const lost = new Map<State, number>();
-    /** Ce que la cuve perd vers l'extérieur. */
-    const outward = (s: State): number => {
+    /** Fractions de seizième des transferts, par ouverture et par sens : retenues après la dernière passe seulement. */
+    const fractions = new Map<number, number>();
+    const lost = new Map<State, { out: number; drainTo: number }>();
+    /** Ce que la cuve perd vers l'extérieur, et jusqu'où. */
+    const outward = (s: State): { out: number; drainTo: number } => {
       let known = lost.get(s);
       if (known === undefined) {
-        const probe = { ...s, out: 0, drainTo: Infinity, sinks: new Set<number>() };
+        const probe = { ...s, out: 0, side: 0, floor: 0, drainTo: Infinity, sinks: new Set<number>() };
         this.drains(probe, new Map());
-        lost.set(s, (known = probe.out));
+        lost.set(s, (known = { out: probe.out, drainTo: probe.drainTo }));
       }
       return known;
+    };
+    /** Part de chaque demande que `up` peut servir : ce qui tombe d'abord, puis les voisines qui en manquent, puis celles qui font suivre. */
+    const shares = (up: State): { down: number; needy: number; passing: number } => {
+      const found = outlets(up);
+      const beyond = outward(up);
+      const supply = up.inflow + up.linked;
+      const full = this.full(up);
+      const sill = Math.min(found.sill, beyond.drainTo);
+      // Ce qu'elle contient au-dessus de l'ouverture part aussi.
+      const stored = sill === Infinity ? 0 : Math.max(0, up.cuve.volume - volumeUnder(up.cuve, sill));
+      const down = found.down > 0 ? Math.min(1, (supply + up.cuve.volume) / found.down) : 0;
+      let left = supply + stored - found.down * down;
+      const wanted = found.needy + beyond.out;
+      const needy = wanted > 0 ? Math.max(0, Math.min(1, left / wanted)) : 0;
+      const passing = found.passing > 0 ? Math.max(0, Math.min(1, (left - wanted) / found.passing)) : 0;
+      return { down, needy, passing };
+    };
+    /**
+     * Ce que `up` peut passer à `s` sans que les surfaces se croisent, apports et pertes dehors du battement comptés, partagé entre les voisines
+     * de l'une et de l'autre. Vers le haut, seul l'excédent monte : la cuve du dessous reste pleine. Vers le bas, rien ne le borne.
+     */
+    const equalizing = (up: State, s: State, link: Link): number => {
+      const net = up.inflow + up.linked - outward(up).out;
+      if (rising(up, link)) return Math.max(0, net);
+      if (!lateral(link)) return Infinity;
+      // Pleine, elle donne à plein vers plus loin des sources : la place de l'aval et ce qu'il fait suivre bornent seuls, et un seizième
+      // manquant au bout de la chaîne est comblé dans le battement. Jamais en remontant : les deux se le renverraient sans fin.
+      if (s.rank > up.rank && this.full(up)) return Infinity;
+      const [from, to] = [this.surface(up.cuve).area, this.surface(s.cuve).area];
+      // Hauteurs des surfaces, fraction de la couche entamée comprise ; le battement ajoute à chacune son bilan, réparti sur sa surface.
+      const depth = ({ height, volume, under, area }: NonNullable<Cuve["surface"]>): number => height + (volume - under(height)) / area;
+      const gap = depth(this.surface(up.cuve)) - depth(this.surface(s.cuve)) + net / from - (s.inflow + s.poured - outward(s).out) / to;
+      const faces = (of: State, higher: boolean) =>
+        (around.get(of) ?? []).filter(([o, l]) => lateral(l) && (higher ? drop(o, of, l) > 0 : drop(of, o, l) >= 0 && !this.full(o))).length;
+      const n = Math.max(1, faces(up, false), faces(s, true));
+      // À moins d'un seizième l'une de l'autre, les surfaces sont égales : sans ce seuil, des miettes circulent sans fin.
+      return gap < 1 ? 0 : (gap * from * to) / (n * from + to);
     };
     /** Ce qu'une ouverture de `link` apporte de `up` à `s`, et ce qu'elle retire à l'amont ; null si l'eau ne l'atteint pas. */
     const passing = (up: State, s: State, link: Link): Passing | null => {
       const [upSide, side] = link.from === up ? [link.near, link.far] : [link.far, link.near];
       const level = this.reach(up, upSide);
-      const sills = (hole: boolean) => link.cells.filter((c) => c.hole === hole).map((c) => this.sill(link.from.cuve, link.near, c.y));
-      const full = this.full(up);
-      const open = sills(true);
-      const leak = sills(false);
-      const hole = open.length > 0 && level > Math.min(...open) ? (full ? FILL_RATE : (up.inflow + up.linked) / 2) : 0;
-      // Par un bloc naturel : jusqu'à l'égalité des niveaux, et l'amont descend vers la fuite. Il se cumule avec le trou.
-      let rate = 0;
-      const relay = leak.length > 0 && !room(s, level) && relays(up, s, link, level);
-      if (leak.length > 0 && level >= Math.min(...leak) && (relay || room(s, level))) {
-        // Pleine et alimentée, elle partage ce qui lui reste entre ses fuites, sans quoi elle se viderait puis se remplirait sans fin.
-        const onward = Math.max(1, leaks(up));
-        const all = (full || relaying.has(up)) && up.inflow + up.linked > 0;
-        const share = all ? (up.inflow + up.linked - outward(up)) / onward : -Infinity;
-        if (!all) rate = LEAK_RATE / 2;
-        // Sans source à elle, une cuve qui fait suivre ne donne pas plus qu'elle ne reçoit.
-        else rate = Math.min(LEAK_RATE, up.inflow > 0 ? Math.max(LEAK_RATE / 2, share) : Math.max(0, share));
-        // Sans source à elle, une cuve pas encore pleine ne perd que la moitié de ce qu'elle reçoit : sinon elle ne se remplirait jamais.
-        if (!all && up.inflow === 0) rate = Math.min(rate, up.linked / (2 * onward));
-        if (relay) {
-          // Elle n'en prend que ce qu'elle pourra faire suivre : le reste serait perdu.
-          rate = Math.min(rate, Math.max(0, (LEAK_RATE * leaks(s) * this.surface(s.cuve).area) / this.surface(up.cuve).area - s.linked));
-          if (rate > 0) relaying.add(s);
-        }
-      }
-      if (hole === 0 && rate === 0) return null;
-      // Par un bloc naturel, le volume est conservé : compté sur les cases libres réelles des deux cuves.
-      return { hole, leak: rate > 0 ? (rate * this.surface(up.cuve).area) / this.surface(s.cuve).area : 0, loss: rate, water: level, side };
+      const height = head(up, s, link, level);
+      const wanted = rates(up, s, link, level);
+      if (wanted.hole + wanted.leak === 0) return null;
+      const open = room(s, height);
+      if (!open && !relays(up, s, link, height)) return null;
+      const share = shares(up);
+      const factor = falling(up, s, link) ? share.down : open || outward(s).out > 0 ? share.needy : share.passing;
+      // Elle ne prend que la place qu'elle a, et ce qu'elle pourra faire suivre : le reste serait perdu.
+      const space = Math.max(0, volumeUnder(s.cuve, s.inflow > 0 ? s.cuve.limit : Math.min(s.cuve.limit, height)) - s.cuve.volume) + need(up, s, link);
+      const due = Math.min((wanted.hole + wanted.leak) * factor, Math.max(0, space - s.linked), equalizing(up, s, link));
+      if (due <= 0) return null;
+      // L'amont perd et l'aval reçoit les mêmes seizièmes entiers ; la fraction attend, sur l'ouverture.
+      const way = link.cells[0]!.key * 2 + (link.from === up ? 1 : 0);
+      const owed = (this.carried.get(way) ?? 0) + due;
+      const taken = Math.floor(owed + 1e-6);
+      // Moins d'un seizième ce battement : rien ne passe encore, mais l'eau coule (la chute se voit).
+      fractions.set(way, owed - taken);
+      if (!open) relaying.add(s);
+      const hole = (taken * wanted.hole) / (wanted.hole + wanted.leak);
+      return { hole, leak: taken - hole, loss: taken, side };
     };
+    /** Ce qui passe d'une cuve à l'autre : ce que l'amont perd et ce que l'aval reçoit, chacun dans sa hauteur. */
+    let moves: [State, State, number, number][] = [];
     const lose = (up: State, link: Link, loss: number): void => {
       if (loss <= 0) return;
       up.out += loss;
-      up.drainTo = Math.min(up.drainTo, ...link.cells.filter((c) => !c.hole).map((c) => this.sill(link.from.cuve, link.near, c.y)));
+      up.sent += loss;
+      const stones = link.cells.filter((c) => !c.hole);
+      up.drainTo = Math.min(up.drainTo, ...(stones.length > 0 ? stones : link.cells).map((c) => this.across(up, link, c)));
       for (const c of link.from === up ? link.near : link.far) up.sinks.add(c);
-    };
-    /** Vrai si, en remontant sa chaîne de `steps` rangs, une cuve amont pleine se trouve. */
-    const ready = new Map<string, boolean>();
-    const fullUpstream = (s: State, steps: number): boolean => {
-      if (steps === 0) return this.full(s);
-      const id = `${s.cuve.id},${steps}`;
-      let known = ready.get(id);
-      if (known === undefined) ready.set(id, (known = (around.get(s) ?? []).some(([up]) => up.rank === s.rank - 1 && fullUpstream(up, steps - 1))));
-      return known;
     };
     const apply = (up: State, s: State, link: Link, through: Passing): void => {
       s.linked += through.hole + through.leak;
+      moves.push([up, s, through.loss, through.hole + through.leak]);
       lose(up, link, through.loss);
-      water.set(s, Math.max(water.get(s) ?? -Infinity, through.water));
+      this.trickle(drips, up, s, link);
       for (const c of through.side) s.entries.add(c);
     };
     const gain = (up: State, s: State, link: Link): void => {
-      const through = up.inflow + up.linked > 0 ? passing(up, s, link) : null;
+      if (!gives(up)) return;
+      const through = passing(up, s, link);
       if (through) apply(up, s, link, through);
+      // Sous une cuve pleine, le trou du plancher reste en eau, même avant que le front du haut le rejoigne.
+      else if (falling(up, s, link) && this.full(s)) this.trickle(drips, up, s, link);
     };
-    // Dans l'ordre des rangs : l'apport d'un amont est connu avant qu'il n'alimente la suite.
-    for (const s of order) {
-      s.held = s.inflow === 0 && around.get(s)!.some(([up, link]) => {
-        if (up.rank !== s.rank - 1 || !(up.held || up.inflow + up.linked > 0)) return false;
-        const [upSide, side] = link.from === up ? [link.near, link.far] : [link.far, link.near];
-        const level = this.reach(up, upSide);
-        return level >= this.reach(s, side) - SLOPE && level > Math.min(...link.cells.map((c) => this.sill(link.from.cuve, link.near, c.y)));
-      });
-      // Le rang n + 5 démarre dès qu'une cuve de rang n de sa chaîne est pleine ; les autres ne le retiennent pas.
-      if (s.rank === 0 || (s.rank >= RANKS && !fullUpstream(s, RANKS))) continue;
-      for (const [up, link] of around.get(s) ?? []) if (up.rank === s.rank - 1) gain(up, s, link);
+    const forward = (): void => {
+      // Dans l'ordre des rangs : l'apport d'un amont est connu avant qu'il n'alimente la suite.
+      for (const s of order) {
+        s.held = s.inflow === 0 && (around.get(s) ?? []).some(([up, link]) => {
+          if (up.rank !== s.rank - 1 || !(up.held || up.inflow + up.linked > 0)) return false;
+          const [upSide, side] = link.from === up ? [link.near, link.far] : [link.far, link.near];
+          const level = this.reach(up, upSide);
+          return level >= this.reach(s, side) - SLOPE && level > Math.min(...link.cells.map((c) => this.sill(link.from.cuve, link.near, c.y)));
+        });
+        for (const [up, link] of around.get(s) ?? []) if (up.rank === s.rank - 1) gain(up, s, link);
+      }
+      // Entre cuves de même rang : tout se calcule sur les apports d'avant, puis s'applique, pour que l'ordre des cuves ne change rien.
+      const across: [State, State, Link, Passing][] = [];
+      for (const link of links) {
+        if (link.from.rank !== link.to.rank || link.from.rank === Infinity) continue;
+        for (const [up, s] of [[link.from, link.to], [link.to, link.from]] as const) {
+          const through = gives(up) && onto(up, s, link) ? passing(up, s, link) : null;
+          if (through) across.push([up, s, link, through]);
+        }
+      }
+      for (const [up, s, link, through] of across) apply(up, s, link, through);
+    };
+    const entries = new Map(order.map((s) => [s, new Set(s.entries)]));
+    forward();
+    if (upstream.length > 0) {
+      // Ce que les cuves plus loin apportent, mesuré sur la première passe ; puis tout se recompte avec, pour que la suite en profite.
+      const found: [State, State, Link, Passing][] = [];
+      let pending = upstream;
+      // Une cuve qui n'a son eau que d'une autre plus loin attend que celle-ci soit comptée.
+      for (let more = true; more; ) {
+        more = false;
+        pending = pending.filter(([up, s, link]) => {
+          if (!gives(up)) return true;
+          const through = passing(up, s, link);
+          if (through) {
+            apply(up, s, link, through);
+            found.push([up, s, link, through]);
+            more = true;
+          }
+          return false;
+        });
+      }
+      for (const s of order) {
+        Object.assign(s, { linked: s.poured, out: 0, sent: 0, drainTo: Infinity, sinks: new Set<number>(), entries: new Set(entries.get(s)), held: false });
+      }
+      for (const memory of [lost, relaying, fractions]) memory.clear();
+      moves = [];
+      for (const [up, s, link, through] of found) apply(up, s, link, through);
+      forward();
     }
-    // Entre cuves de même rang : tout se calcule sur les apports d'avant, puis s'applique, pour que l'ordre des cuves ne change rien.
-    const across: [State, State, Link, Passing][] = [];
-    for (const link of links) {
-      if (link.from.rank !== link.to.rank || link.from.rank === Infinity) continue;
-      for (const [up, s] of [[link.from, link.to], [link.to, link.from]] as const) {
-        const through = up.inflow + up.linked > 0 && onto(up, s, link) ? passing(up, s, link) : null;
-        if (through) across.push([up, s, link, through]);
+    // Ce qu'une cuve ne peut ni garder ni faire suivre reste à ses amonts : rien ne se perd en route. Des plus loin vers les sources.
+    for (let i = order.length - 1; i >= 0; i--) {
+      const s = order[i]!;
+      const into = moves.filter((move) => move[1] === s);
+      if (s.inflow > 0 || into.length === 0) continue;
+      const room = Math.max(0, volumeUnder(s.cuve, s.cuve.limit) - s.cuve.volume);
+      const gained = into.reduce((sum, move) => sum + move[3], 0);
+      const surplus = Math.min(gained, s.linked - s.out - room);
+      if (surplus <= 1e-9) continue;
+      for (const [up, , , gain] of into) {
+        const back = Math.min(gain, Math.ceil((surplus * gain) / gained - 1e-6));
+        up.out -= back;
+        up.sent -= back;
+        s.linked -= back;
       }
     }
-    for (const [up, s, link, through] of across) apply(up, s, link, through);
-    // Un amont à un rien du bord ne plafonne pas : la pente vers une fuite l'y laisse, et l'aval ne serait jamais plein.
-    for (const [s, height] of water) if (s.inflow === 0 && height > -Infinity && height < s.cuve.limit - SLOPE) s.cap = Math.min(s.cap, height);
+    for (const [way, fraction] of fractions) this.carried.set(way, fraction);
+  }
+
+  /**
+   * Les ouvertures par lesquelles une cuve pleine alimente une voisine plus proche des sources : seulement si les sources l'atteignent aussi par
+   * un chemin qui évite cette voisine, là où l'eau passe, et en ne remontant que depuis des cuves pleines.
+   */
+  private upstream(order: State[], around: Map<State, [State, Link][]>, downhill: (up: State, s: State, link: Link) => boolean): [State, State, Link][] {
+    const full = new Set(order.filter((s) => this.full(s)));
+    const back = order.map((s) => [s, (around.get(s) ?? []).filter(([up, link]) => up.rank > s.rank && (full.has(up) || downhill(up, s, link)))] as const).filter(([, higher]) => higher.length > 0);
+    if (back.length === 0) return [];
+    const passes = (up: State, link: Link): boolean => {
+      const level = this.reach(up, link.from === up ? link.near : link.far);
+      return link.cells.some((c) => {
+        const rising = c.dir < 0 && c.y >= up.cuve.rim;
+        return (!rising || full.has(up)) && level >= this.across(up, link, c) + (c.hole && !rising ? 1 : 0);
+      });
+    };
+    /** Cuves vers lesquelles l'eau de chacune peut aller. */
+    const next = new Map(order.map((up) => [up, (around.get(up) ?? []).filter(([to, link]) => (to.rank >= up.rank || full.has(up)) && passes(up, link)).map(([to]) => to)]));
+    const out: [State, State, Link][] = [];
+    for (const [s, higher] of back) {
+      // Pas pleine, elle reçoit de toute voisine pleine par une paroi, même si sa seule eau passe par elle.
+      const open = !this.full(s);
+      // Un `Set` visite aussi ce qu'on lui ajoute pendant le parcours.
+      const reached = new Set(order.filter((o) => o !== s && (o.inflow > 0 || o.poured > 0)));
+      for (const up of reached) for (const to of next.get(up) ?? []) if (to !== s) reached.add(to);
+      for (const [up, link] of higher) if (reached.has(up) || (open && link.cells.every((c) => c.dir >= 0)) || downhill(up, s, link)) out.push([up, s, link]);
+    }
+    return out;
+  }
+
+  /** `sill` d'une case entre deux cuves, vue de `up` : par une paroi, mesurée du même côté pour les deux sens. */
+  private across(up: State, link: Link, cell: Opening["cells"][number]): number {
+    if (cell.dir >= 0) return this.sill(link.from.cuve, link.near, cell.y);
+    return this.sill(up.cuve, link.from === up ? link.near : link.far, cell.y);
   }
 
   /** Ouvertures vers l'extérieur que l'eau atteint ; renvoie leurs écoulements. */
-  private drains(s: State, out: Map<number, Outflow>): void {
+  private drains(s: State, out: Map<number, Outflow>, pours?: [number, number][]): void {
     const fed = s.inflow + s.linked > 0;
     for (const opening of s.cuve.openings) {
       if (s.inlets.has(opening)) continue;
       // Contre un bloc naturel qui ne mène à aucune case libre, rien ne passe.
-      let outside = opening.cells.filter((cell) => !this.byCell.has(cell.beyond) && !this.behind.has(cell.beyond) && !this.walled(cell.key, cell.beyond));
+      // Par un trou du dessus qui ne mène à aucune cuve, rien ne monte.
+      let outside = opening.cells.filter((cell) => cell.dir !== -2 && !this.byCell.has(cell.beyond) && !this.behind.has(cell.beyond) && !this.walled(cell.key, cell.beyond));
       if (outside.some((cell) => cell.hole)) outside = outside.filter((cell) => !cell.stone);
       const water = this.reach(s, opening.adjacent);
       const passes = (cell: Opening["cells"][number]) => {
@@ -1118,11 +1524,17 @@ export class Pools {
         return cell.y <= s.cuve.columns[opening.adjacent.values().next().value!]!.floor ? s.highest > sill : s.cuve.volume > volumeUnder(s.cuve, sill);
       };
       for (const hole of [true, false]) {
-        const active = outside.filter((cell) => cell.hole === hole && passes(cell));
+        // Un trou d'un plancher qui verse dans une cuve du dessous y verse même à sec.
+        const above = hole && fed && outside.some((cell) => cell.hole && cell.dir === -1 && this.below(cell.key) !== undefined);
+        const active = outside.filter((cell) => cell.hole === hole && (passes(cell) || (above && cell.dir === -1)));
         if (active.length === 0) continue;
         const sills = active.map((cell) => this.sill(s.cuve, opening.adjacent, cell.y));
         const lowest = Math.min(...sills);
-        s.out += hole ? HOLE_RATE : LEAK_RATE;
+        const down = active.some((cell) => cell.dir === -1);
+        const rate = leakRate(hole, down || this.full(s));
+        s.out += rate;
+        if (down) s.floor += rate;
+        else s.side += rate;
         s.drainTo = Math.min(s.drainTo, lowest);
         for (const c of opening.adjacent) s.sinks.add(c);
         // Dehors : les cases du trou noyées, ou le pied de la face extérieure du bloc qui fuit.
@@ -1133,6 +1545,9 @@ export class Pools {
           const [x, y, z] = decode(at);
           if (this.host.nature(x, y, z) !== "sol") out.set(at, { x, y, z, level: hole ? FLUID_LEVELS : LEAK_LEVEL });
         });
+        // Une ouverture verse par une de ses cases, une seule fois.
+        const first = active.find((_, i) => sills[i]! <= Math.max(water, lowest));
+        if (first) pours?.push([hole ? first.key : first.beyond, rate]);
       }
     }
   }
@@ -1145,6 +1560,31 @@ export class Pools {
     return true;
   }
 
+  /** Vrai tant que l'eau n'est pas arrivée au pied de la chute qui part de la plus basse source de la colonne. */
+  private pouring(cuve: Cuve, col: Column): boolean {
+    const n = col.keys.findIndex((key) => cuve.sources.has(key));
+    let foot = n;
+    while (foot > 0 && col.ys[foot - 1] === col.ys[foot]! - 1) foot--;
+    return foot < n && (cuve.water.get(col.keys[foot]!) ?? 0) === 0;
+  }
+
+  /** Vrai si une source de la cuve est au-dessus de la case, dans sa colonne. */
+  private under(cuve: Cuve, key: number): boolean {
+    if (cuve.sources.size === 0) return false;
+    const [x, , z] = decode(key);
+    return cuve.columns[column(cuve, x, z)]!.keys.some((k) => k > key && cuve.sources.has(k));
+  }
+
+  /** Vrai si la case est le filet qui tombe d'une source : sous elle, et sans eau autour à sa couche. La vidange ne le reprend pas. */
+  private trickling(cuve: Cuve, key: number): boolean {
+    if (!this.under(cuve, key)) return false;
+    const [x, y, z] = decode(key);
+    return !HORIZONTAL.some(([dx, dz]) => {
+      const c = this.host.canon(x + dx, z + dz);
+      return !!c && (cuve.water.get(keyOf(c.x, y, c.z)) ?? 0) > 0;
+    });
+  }
+
   private note(cuve: Cuve, key: number, old: number, level: number): void {
     cuve.water.set(key, level);
     cuve.volume += level - old;
@@ -1154,75 +1594,40 @@ export class Pools {
     cuve.touched = this.tick;
   }
 
-  /** Part entière de ce que la cuve gagne ou perd ce battement. */
+  /** Part entière de ce que la cuve gagne (positif) ou perd ; la fraction, signée par ce compte, attend le battement suivant : rien ne se crée. */
   private whole(cuve: Cuve, amount: number): number {
     const total = cuve.carry + amount;
-    const n = Math.floor(total);
+    // Les miettes de calcul ne décalent pas d'un seizième.
+    const n = Math.floor(total + 1e-6);
     cuve.carry = total - n;
     return n;
   }
 
-  /** La surface monte de 6 par apport, depuis les arrivées d'eau. Vrai tant qu'elle peut encore monter. */
+  /**
+   * La cuve gagne `amount` seizièmes d'un bloc, et la surface penche depuis les arrivées d'eau : rien n'y est créé, et aucune case n'y baisse.
+   * Vrai tant qu'elle peut encore monter.
+   */
   private rise(s: State, amount: number): boolean {
-    const { cuve, top, wet, roof } = s;
-    const room = (height: number, i: number) => height < Math.min(s.cap, roof[i]!);
-    if (!top.some(room)) return false;
-    const d = distances(cuve, s.entries);
-    if (s.inflow === 0) return this.fill(s, amount, d);
-    const nappe = this.sheet(s, d);
-    let target: (i: number) => number;
-    if (nappe !== null) target = (i) => (d[i]! <= nappe.reach ? nappe.height - SLOPE * d[i]! : -Infinity);
-    else {
-      const n = this.whole(cuve, amount);
-      if (n === 0) return true;
-      let low = Infinity;
-      let high = -Infinity;
-      top.forEach((height, i) => {
-        if (!wet[i] || s.feeders.has(i)) return;
-        if (room(height, i)) low = Math.min(low, height + SLOPE * d[i]!);
-        high = Math.max(high, height + SLOPE * d[i]!);
-      });
-      if (high === -Infinity) high = Math.max(...[...s.entries].map((i) => top[i]!));
-      const height = (low === Infinity ? high : low) + n;
-      target = (i) => height - SLOPE * d[i]!;
-    }
-    let changed = false;
-    cuve.columns.forEach((col, i) => {
-      const height = Math.min(s.cap, target(i));
-      // Sous la surface actuelle, tout est plein : rien à y ajouter.
-      if (height <= top[i]!) return;
-      col.keys.forEach((key, n) => {
-        const level = clamp(height - FLUID_LEVELS * col.ys[n]!);
-        const now = level > 0 ? cuve.water.get(key) : undefined;
-        if (now !== undefined && level > now) changed = this.set(cuve, key, level) || changed;
-      });
-    });
-    return changed;
-  }
-
-  /** Cuve remplie par d'autres cuves : elle gagne le volume de `amount` seizièmes de hauteur, et la surface penche depuis les entrées. */
-  private fill(s: State, amount: number, d: number[]): boolean {
-    const { cuve } = s;
+    const { cuve, top, roof } = s;
+    if (!top.some((height, i) => height < Math.min(s.cap, roof[i]!))) return false;
     const n = this.whole(cuve, amount);
     if (n === 0) return true;
-    const cells = listOf(cuve).map((c) => ({
-      key: c.key,
-      base: FLUID_LEVELS * c.y + SLOPE * d[c.column]!,
-      top: clamp(s.cap - FLUID_LEVELS * c.y),
-      now: cuve.water.get(c.key)!,
-      inside: !this.throats.has(c.key),
-    }));
+    const d = distances(cuve, s.entries, this.period);
+    // Le reste va aux cases les plus basses de la pente, donc les plus proches de l'arrivée d'abord.
+    const cells = listOf(cuve)
+      .map((c) => ({ key: c.key, base: FLUID_LEVELS * c.y + SLOPE * d[c.column]!, top: clamp(s.cap - FLUID_LEVELS * c.y), now: cuve.water.get(c.key)! }))
+      .sort((a, b) => a.base - b.base);
     const at = (c: (typeof cells)[number], height: number) => Math.max(c.now, Math.min(c.top, clamp(height - c.base)));
-    const under = (height: number) => cells.reduce((sum, c) => sum + (c.inside ? at(c, height) : 0), 0);
-    const flat = this.surface(cuve);
-    const goal = flat.volume + flat.under(flat.height + n) - flat.under(flat.height);
+    const under = (height: number) => cells.reduce((sum, c) => sum + at(c, height), 0);
+    const goal = cuve.volume + n;
+    const low = FLUID_LEVELS * Math.min(...cuve.columns.map((col) => col.floor));
     const high = FLUID_LEVELS * (cuve.rim + 1) + SLOPE * cuve.columns.length;
-    const height = goal >= under(high) ? high : heightFor(under, goal, FLUID_LEVELS * Math.min(...cuve.columns.map((col) => col.floor)), high);
+    const height = goal >= under(high) ? high : heightFor(under, goal, low, high);
     let rest = height === high ? 0 : goal - under(height);
     let changed = false;
     for (const c of cells) {
       let level = at(c, height);
-      if (rest > 0 && c.inside && at(c, height + 1) > level) {
+      if (rest > 0 && at(c, height + 1) > level) {
         level++;
         rest--;
       }
@@ -1231,49 +1636,28 @@ export class Pools {
     return changed;
   }
 
-  /** Tant que le front de la source n'a touché aucun mur dans un axe, l'eau s'étale en nappe, d'une case par battement ; sinon null. */
-  private sheet(s: State, d: number[]): { height: number; reach: number } | null {
-    if (s.feeders.size === 0 || s.linked > 0 || s.inlets.size > 0) return null;
-    let front = SHEET_REACH;
-    for (const feeder of s.feeders) {
-      for (let dir = 0; dir < 4; dir++) {
-        let n = 0;
-        for (let c = s.cuve.columns[feeder]!.near[dir]!; c >= 0 && n < front; c = s.cuve.columns[c]!.near[dir]!) n++;
-        front = Math.min(front, n);
-      }
-    }
-    const height = FLUID_LEVELS * (s.cuve.columns[s.feeders.values().next().value!]!.floor + 1);
-    let reach = 0;
-    for (let i = 0; i < d.length; i++) {
-      if (!s.wet[i] || s.feeders.has(i)) continue;
-      if (s.top[i]! > height - SLOPE * d[i]!) return null;
-      reach = Math.max(reach, d[i]!);
-    }
-    return reach < front ? { height, reach: reach + 1 } : null;
-  }
-
   /**
-   * La cuve perd le volume de `amount` seizièmes de hauteur, la surface penchant vers les ouvertures sans passer sous leur bas. Le volume, et non la seule
+   * La cuve perd `amount` seizièmes d'un bloc, la surface penchant vers les ouvertures sans passer sous leur bas. Le volume, et non la seule
    * surface : l'eau qui arrive d'une voisine ne freine pas la vidange.
    */
   private drain(s: State, amount: number): boolean {
     const { cuve } = s;
-    const d = distances(cuve, s.sinks);
+    const d = distances(cuve, s.sinks, this.period);
     // La chute d'en dehors reste debout ; la colonne d'une source descend avec les autres.
     const sourced = this.measure(cuve).sourced;
-    const n = this.whole(cuve, amount);
+    const n = -this.whole(cuve, -amount);
+    // Le reste reste sur les cases les plus hautes de la pente, les plus loin des ouvertures : d'un battement à l'autre, aucune ne remonte.
     const cells = listOf(cuve)
-      .filter((c) => !s.falls.has(c.column) && !(s.feeders.has(c.column) && sourced[c.column] === 0))
+      .filter((c) => !s.falls.has(c.column) && !(s.feeders.has(c.column) && sourced[c.column] === 0) && !this.trickling(cuve, c.key))
       .map((c) => {
         const now = cuve.water.get(c.key)!;
-        return { key: c.key, base: FLUID_LEVELS * c.y + SLOPE * d[c.column]!, keep: Math.min(now, clamp(s.drainTo - FLUID_LEVELS * c.y)), now, inside: !this.throats.has(c.key) };
-      });
+        return { key: c.key, base: FLUID_LEVELS * c.y + SLOPE * d[c.column]!, keep: Math.min(now, clamp(s.drainTo - FLUID_LEVELS * c.y)), now };
+      })
+      .sort((a, b) => b.base - a.base);
     if (n === 0) return cells.some((c) => c.now > c.keep);
     const at = (c: (typeof cells)[number], height: number) => Math.min(c.now, Math.max(c.keep, clamp(height - c.base)));
-    const under = (height: number) => cells.reduce((sum, c) => sum + (c.inside ? at(c, height) : 0), 0);
-    const flat = this.surface(cuve);
-    // Depuis la hauteur arrondie au-dessus : un reste d'un seizième sur une couche entamée sort aussi.
-    const goal = flat.under(flat.height + (flat.under(flat.height) < flat.volume ? 1 : 0) - n);
+    const under = (height: number) => cells.reduce((sum, c) => sum + at(c, height), 0);
+    const goal = cells.reduce((sum, c) => sum + c.now, 0) - n;
     const low = FLUID_LEVELS * Math.min(...cuve.columns.map((col) => col.floor));
     const done = goal <= under(low);
     const height = done ? low : heightFor(under, goal, low, FLUID_LEVELS * (cuve.rim + 1) + SLOPE * cuve.columns.length);
@@ -1281,7 +1665,7 @@ export class Pools {
     let changed = false;
     for (const c of cells) {
       let level = at(c, height);
-      if (rest > 0 && c.inside && at(c, height + 1) > level) {
+      if (rest > 0 && at(c, height + 1) > level) {
         level++;
         rest--;
       }
@@ -1303,8 +1687,32 @@ export class Pools {
     return changed;
   }
 
+  /**
+   * Cuves où un bloc retiré a laissé un creux : une case sous de l'eau, ou bien plus basse qu'une voisine. Les ouvertures suivent leurs propres
+   * règles.
+   */
+  private holed(): Set<Cuve> {
+    const out = new Set<Cuve>();
+    for (const key of this.host.gaps()) {
+      const cuve = this.byCell.get(key);
+      const level = cuve?.water.get(key);
+      if (!cuve || level === undefined || this.throats.has(key)) continue;
+      const [x, y, z] = decode(key);
+      const beside = HORIZONTAL.some(([dx, dz]) => {
+        const c = this.host.canon(x + dx, z + dz);
+        if (!c) return false;
+        const next = keyOf(c.x, y, c.z);
+        return (cuve.sources.has(next) ? FLUID_LEVELS : (cuve.water.get(next) ?? 0)) > level + SLOPE;
+      });
+      const above = cuve.columns[column(cuve, x, z)]!.keys.some((k) => k > key && (cuve.water.get(k) ?? 0) > 0);
+      if (level < FLUID_LEVELS && (beside || above)) out.add(cuve);
+      else this.host.settled(key);
+    }
+    return out;
+  }
+
   /** Sans source : ce que chaque ouverture entre deux cuves fait passer de la plus haute à l'autre, jusqu'au même niveau. */
-  private share(links: Link[], states: State[]): { volumes: Map<State, number>; offsets: Map<State, number[]> } {
+  private share(links: Link[], states: State[], drips: Drips): { volumes: Map<State, number>; offsets: Map<State, number[]>; sourced: Set<State> } {
     const volumes = new Map(states.map((s) => [s, s.cuve.volume]));
     /** Colonnes d'où l'eau de chaque cuve part, et par où elle arrive, toutes liaisons confondues. */
     const ways = new Map<State, [Set<number>, Set<number>]>();
@@ -1313,7 +1721,16 @@ export class Pools {
       if (!known) ways.set(s, (known = [new Set(), new Set()]));
       for (const c of columns) known[side].add(c);
     };
+    // Un réseau qu'une source alimente ne se partage pas : ses cuves, servies par à-coups, iraient et viendraient.
+    const sourced = new Set(states.filter((s) => s.inflow > 0));
+    for (const s of sourced) {
+      for (const link of links) {
+        const other = link.from === s ? link.to : link.to === s ? link.from : undefined;
+        if (other) sourced.add(other);
+      }
+    }
     for (const link of links) {
+      if (sourced.has(link.from)) continue;
       // Partage visé, toujours calculé dans le même ordre : le reste en seizièmes ne revient jamais en arrière.
       const [a, b] = [link.from, link.to].sort((u, v) => u.cuve.id - v.cuve.id) as [State, State];
       const total = volumes.get(a)! + volumes.get(b)!;
@@ -1324,7 +1741,8 @@ export class Pools {
       const [da, db] = [volumeUnder(a.cuve, height + 1) - va, volumeUnder(b.cuve, height + 1) - vb];
       const goal = va + (da + db > 0 ? Math.floor(((total - va - vb) * da) / (da + db)) : 0);
       const [u, v] = volumes.get(a)! > goal ? [a, b] : [b, a];
-      if (u.inflow + u.linked > 0) continue;
+      // Une cuve alimentée ne prend rien par ce partage : ce que sa voisine lui donnerait serait perdu.
+      if (u.inflow + u.linked > 0 || v.inflow + v.linked > 0) continue;
       const [from, to] = [volumes.get(u)!, volumes.get(v)!];
       const holes = link.cells.filter((c) => c.hole);
       // Par un bloc naturel, ce qu'une cuve tenue donnerait lui reviendrait aussitôt, pour repartir au battement suivant.
@@ -1333,11 +1751,12 @@ export class Pools {
       const sill = FLUID_LEVELS * Math.min(...(holes.length > 0 ? holes : link.cells).map((c) => decode(c.key)[1]));
       const full = (s: State) => volumeUnder(s.cuve, s.cuve.limit);
       const kept = Math.max(u === a ? goal : total - goal, volumeUnder(u.cuve, sill), total - full(v));
-      const rate = holes.length > 0 ? HOLE_RATE : from >= full(u) ? LEAK_RATE : LEAK_RATE / 2;
-      const q = Math.min(from - kept, Math.round(rate * this.surface(u.cuve).area));
+      const rate = leakRate(holes.length > 0, from >= full(u) || link.cells.every((c) => c.dir === -1));
+      const q = Math.min(from - kept, rate);
       if (q <= 0) continue;
       volumes.set(u, from - q);
       volumes.set(v, to + q);
+      this.trickle(drips, u, v, link);
       // La surface penche vers le trou d'où l'eau part, et depuis celui où elle arrive.
       const [near, far] = u === link.from ? [link.near, link.far] : [link.far, link.near];
       way(u, 0, near);
@@ -1345,10 +1764,10 @@ export class Pools {
     }
     const offsets = new Map<State, number[]>();
     for (const [s, [from, to]] of ways) {
-      const [away, into] = [distances(s.cuve, from), distances(s.cuve, to)];
+      const [away, into] = [distances(s.cuve, from, this.period), distances(s.cuve, to, this.period)];
       offsets.set(s, away.map((d, i) => SLOPE * ((to.size > 0 ? into[i]! : 0) - (from.size > 0 ? d : 0))));
     }
-    return { volumes, offsets };
+    return { volumes, offsets, sourced };
   }
 
   /** Amène chaque case vers son niveau pour ce volume, 6 seizièmes à la fois, sans rien perdre ni créer. */
@@ -1397,30 +1816,62 @@ export class Pools {
       }
     }
     const links = this.links(byCuve);
-    this.feed(states, links);
+    const drips: Drips = new Map();
+    this.feed(states, links, drips);
     const out = new Map<number, Outflow>();
-    for (const s of states) this.drains(s, out);
-    if (!apply) return { moved: [], out };
+    const pours = new Map<State, [number, number][]>();
+    for (const s of states) {
+      const list: [number, number][] = [];
+      this.drains(s, out, list);
+      // Amortissement : pleine, elle perdrait plus qu'elle ne reçoit, et moins dès la case du dessous, au taux « pas pleine » : sa surface
+      // battrait d'un battement à l'autre. Elle reste au bord et ne sort que ce qu'elle reçoit, soit la moyenne de ces deux bilans.
+      const supply = s.inflow + s.linked;
+      if (s.out > supply && (s.out - s.floor) / 2 + s.floor < supply && this.full(s)) s.out = Math.max(s.sent, supply);
+      pours.set(s, list);
+      // Ce qui tombe dans une cuve pleine ressort par ses côtés ouverts, tant que celle du haut verse.
+      for (const [from] of list) {
+        const target = this.below(from);
+        if (target && target.cuve !== s.cuve && target.cuve.volume >= volumeUnder(target.cuve, target.cuve.limit)) this.overflow(target.cuve, out);
+      }
+      // Ce qui tombe d'une cuve du dessus est rendu à son arrivée (`spill`) : sa fin ne doit pas laisser de fuite derrière elle.
+      if (this.full(s) && s.inflow + s.linked - s.poured > s.out) this.overflow(s.cuve, out);
+    }
+    if (!apply) return { moved: [], out, drips };
     const active = (s: State) => !only || only.has(s.cuve);
+    const holed = this.early ? new Set<Cuve>() : this.holed();
     for (const s of states) {
       if (!active(s)) continue;
-      const net = s.inflow + s.linked - s.out;
-      if (net > 0 && this.rise(s, net)) moved.add(s.cuve);
+      const before = s.cuve.volume;
+      // Les miettes de calcul ne tiennent pas le réseau éveillé.
+      let net = s.inflow + s.linked - s.out;
+      if (Math.abs(net) < 1e-6) net = 0;
+      if (net > 0 && s.cuve.debt > 0) {
+        const paid = Math.min(net, s.cuve.debt);
+        net -= paid;
+        s.cuve.debt -= paid;
+        // Le réseau reste éveillé tant que la chute se rembourse.
+        if (paid > 0) moved.add(s.cuve);
+      }
+      // Sans rien à gagner, une cuve alimentée comble d'abord le creux laissé par un bloc retiré, avec sa propre eau.
+      if (net <= 0 && s.inflow + s.linked > 0 && holed.has(s.cuve) && this.move(s.cuve, s.cuve.volume, [])) moved.add(s.cuve);
+      else if (net > 0 && this.rise(s, net)) moved.add(s.cuve);
       else if (net < 0 && !this.early && this.drain(s, -net)) moved.add(s.cuve);
+      if (!this.early) for (const cuve of this.spill(s, before, pours.get(s)!, drips)) moved.add(cuve);
       if (net !== 0) yield s.cuve.cells.size;
     }
     // Une cuve sans apport ni vidange se répartit avec ses voisines et revient à plat.
-    const { volumes, offsets } = this.share(links, states);
+    const { volumes, offsets, sourced } = this.share(links, states, drips);
     for (const s of states) {
       if (!active(s) || s.inflow + s.linked > 0 || s.cuve.water.size === 0 || s.falls.size > 0) continue;
       const received = volumes.get(s)! - s.cuve.volume;
-      if (received === 0 && (s.out > 0 || s.held || s.cuve.flat || s.cuve.volume === 0)) continue;
+      // Servie à par-coups par un réseau à source, elle garde sa surface : la remettre à plat entre deux apports la ferait aller et venir.
+      if (received === 0 && (s.out > 0 || s.held || s.cuve.flat || s.cuve.volume === 0 || (sourced.has(s) && !holed.has(s.cuve)))) continue;
       const slope = offsets.get(s);
       if (this.move(s.cuve, volumes.get(s)!, slope ?? [])) moved.add(s.cuve);
       else s.cuve.flat = !slope;
       yield s.cuve.cells.size;
     }
-    return { moved: [...moved], out };
+    return { moved: [...moved], out, drips };
   }
 
   private isNear(cuve: Cuve, viewers: readonly Viewer[]): boolean {
