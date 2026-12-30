@@ -13,7 +13,7 @@ import { decode, HORIZONTAL, keyOf } from "../cellKey";
 import { FLUID_RANGE, type Viewer } from "../fluids";
 import { nearest } from "../topology";
 import { CUVE_DEPTH, CUVE_SIDE, findShape, SEARCH_SLICE, type Box, type Found, type Holes, type ShapeCells, type Throat } from "./cuve";
-import { REACH } from "./sheet";
+import { REACH, SLOPE } from "./sheet";
 
 export const FILL_RATE = 6;
 /** Fuites d'une cuve pleine ; pas encore pleine, la moitié, sauf vers le bas. */
@@ -27,8 +27,6 @@ export const LEAK_LEVEL = 4;
  * d'une seconde sépare deux bilans : le rendu (`glideFor`) ne lisse plus la surface.
  */
 export const CUVE_SPEED = 1;
-/** Pente de la surface en mouvement, par case. */
-const SLOPE = 2;
 /** Cases de recherche, et cases écrites, par pas. */
 export const POOL_STEP = 768;
 const WRITES_PER_STEP = 2048;
@@ -1400,7 +1398,6 @@ export class Pools {
       const found = outlets(up);
       const beyond = outward(up);
       const supply = up.inflow + up.linked;
-      const full = this.full(up);
       const sill = Math.min(found.sill, beyond.drainTo);
       // Ce qu'elle contient au-dessus de l'ouverture part aussi.
       const stored = sill === Infinity ? 0 : Math.max(0, up.cuve.volume - volumeUnder(up.cuve, sill));

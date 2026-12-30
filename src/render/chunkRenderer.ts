@@ -20,8 +20,6 @@ export interface ChunkRendererOptions {
   pool?: MeshPool;
 }
 
-export { morphed, SHEET_MORPH_SECONDS, type FluidTop } from "./fluidFront";
-
 /** Un chunk traité : son maillage, ou `null` s'il n'a aucune face visible (air, roche pleine). */
 interface Entry {
   cx: number;

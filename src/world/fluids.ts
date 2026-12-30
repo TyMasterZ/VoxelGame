@@ -30,6 +30,10 @@ export const FLUID_RANGE = 96;
 /** Pas entre deux mises à jour des cellules dormantes et des chunks réveillés. */
 const REFRESH_EVERY = 10;
 
+/** Vrai si la case est à `FLUID_RANGE` au plus d'un joueur, sur chaque axe. */
+export const nearViewers = (x: number, y: number, z: number, viewers: readonly Viewer[], period: number): boolean =>
+  viewers.some((v) => Math.abs(y - v[1]) <= FLUID_RANGE && Math.abs(nearest(x - v[0], period)) <= FLUID_RANGE && Math.abs(nearest(z - v[2], period)) <= FLUID_RANGE);
+
 export interface FluidChange {
   x: number;
   y: number;
@@ -356,11 +360,7 @@ export class FluidSim {
   }
 
   private isNear(x: number, y: number, z: number, viewers: readonly Viewer[]): boolean {
-    const period = this.world.topology?.period ?? 0;
-    for (const v of viewers) {
-      if (Math.abs(y - v[1]) <= FLUID_RANGE && Math.abs(nearest(x - v[0], period)) <= FLUID_RANGE && Math.abs(nearest(z - v[2], period)) <= FLUID_RANGE) return true;
-    }
-    return false;
+    return nearViewers(x, y, z, viewers, this.world.topology?.period ?? 0);
   }
 
   /** Réveille les cellules dormantes qui sont devenues proches et les fluides des chunks modifiés entrés dans la zone. */

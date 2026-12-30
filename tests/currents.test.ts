@@ -143,3 +143,235 @@ describe("chute tout près d'un trou", () => {
     }
   });
 });
+
+/** Plaine synthétique : sa surface mouillée est à y = 25. `lake` : lac de sources à partir de cette abscisse ; `pond` : bassin vide 9 × 9. */
+interface Plain {
+  lake?: number;
+  pond?: number;
+}
+
+/**
+ * Un aqueduc de pierre amène l'eau d'une source (y = 28) jusqu'à une chute en (0, 0), vers +x. La vanne, en (-2, 28, 0), est posée ;
+ * `open` la retire. Le fluide est celui de `oldWaterRegistry` (viscosité 1, sans nappe), comme ceux des mods.
+ */
+function plain({ lake, pond }: Plain) {
+  const registry = oldWaterRegistry();
+  const stone = registry.require("base:stone");
+  const water = registry.require("base:water_source");
+  const block = (x: number, y: number, z: number) => {
+    const aqueduct = x >= -4 && x <= -1 && Math.abs(z) <= 1;
+    if (aqueduct && y >= 25 && y <= 28) return y < 28 || x === -4 || z !== 0 ? stone : 0;
+    if (y === 24 && lake !== undefined && x >= lake) return water;
+    if (y === 24 && pond !== undefined && x >= pond && x <= pond + 8 && Math.abs(z) <= 4) return 0;
+    return y <= 24 ? stone : 0;
+  };
+  const fresh = () =>
+    new World(registry, (chunk) => {
+      for (let y = 0; y < 16; y++) for (let z = 0; z < 16; z++) for (let x = 0; x < 16; x++) {
+        const id = block(chunk.cx * 16 + x, chunk.cy * 16 + y, chunk.cz * 16 + z);
+        if (id) chunk.set(x, y, z, id);
+      }
+    });
+  let world = fresh();
+  let sim = new FluidSim(world, -100);
+  world.setBlock(-3, 28, 0, water);
+  world.setBlock(-2, 28, 0, stone);
+  const viewers: Viewer[] = [[0, 28, 0]];
+  const level = (x: number, y: number, z: number) => {
+    const f = registry.get(world.getBlock(x, y, z)).fluid;
+    return f && !f.source ? f.level : 0;
+  };
+  /** Cases d'eau sur la plaine, en [x, z]. */
+  const wetCells = () => {
+    const out: [number, number][] = [];
+    for (let z = -20; z <= 20; z++) for (let x = -15; x <= 40; x++) if (level(x, 25, z) > 0) out.push([x, z]);
+    return out;
+  };
+  return {
+    open: () => world.setBlock(-2, 28, 0, 0),
+    close: () => world.setBlock(-2, 28, 0, stone),
+    step: (n: number, from: readonly Viewer[] = viewers) => {
+      for (let i = 0; i < n; i++) sim.step(2048, from);
+    },
+    far: [[400, 28, 0]] as Viewer[],
+    level,
+    levels: ([x0, x1, z0, z1]: Box, y: number) => {
+      const out: number[] = [];
+      for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) out.push(level(x, y, z));
+      return out;
+    },
+    wetCells,
+    wet: () => wetCells().length,
+    volume: ([x0, x1, z0, z1]: Box, y: number) => sim.totalVolume(x0, x1, y, y, z0, z1),
+    /** Partie sauvegardée puis rechargée : seuls les blocs sont gardés. */
+    reload: () => {
+      const saved = world;
+      world = fresh();
+      for (const key of saved.editedChunkKeys()) {
+        const [cx, cy, cz] = key.split(",").map(Number) as [number, number, number];
+        world.restoreChunkEdits(cx, cy, cz, saved.chunkEdits(key));
+      }
+      sim = new FluidSim(world, -100);
+    },
+  };
+}
+
+describe("cours d'eau sur une plaine (fluide de viscosité 1)", () => {
+  const POND: Box = [16, 24, -4, 4];
+
+  it("vers un lac : lit de 3 cases, centré derrière l'obstacle au pied de la chute, sans inonder la plaine", () => {
+    const t = plain({ lake: 20 });
+    t.open();
+    t.step(500);
+    expect(t.wet()).toBeLessThan(80);
+    for (const x of [6, 10, 15]) {
+      const across = t.levels([x, x, -5, 5], 25);
+      expect(across.map((v) => v > 0), `x=${x}`).toEqual([false, false, false, false, true, true, true, false, false, false, false]);
+      expect(across[5]).toBeGreaterThan(across[4]!);
+      expect(across[4]).toBe(across[6]);
+    }
+  });
+
+  it("l'eau avance peu à peu : pas de gerbe au départ", () => {
+    const t = plain({ lake: 20 });
+    t.open();
+    let before = 0;
+    let most = 0;
+    for (let i = 0; i < 160; i++) {
+      t.step(1);
+      const wet = t.wet();
+      most = Math.max(most, wet - before);
+      before = wet;
+    }
+    expect(before).toBeGreaterThan(20);
+    expect(most).toBeLessThanOrEqual(6);
+  });
+
+  it("vers un bassin : il se remplit à plat, sans déborder", () => {
+    const t = plain({ pond: 16 });
+    t.open();
+    t.step(900);
+    full(t.levels(POND, 24));
+    // Hors du lit (3 de large, en amont) et du dessus du bassin : tout est sec, autour comme au-delà.
+    const spilled = t.wetCells().filter(([x, z]) => !(x < 16 && Math.abs(z) <= 1) && !(x >= 16 && x <= 24 && Math.abs(z) <= 4));
+    expect(spilled).toEqual([]);
+  });
+
+  it("pendant le remplissage : la sortie reste mouillée, ne dépasse pas l'amont et ne clignote pas ; la première case du bassin ne bondit pas", () => {
+    const t = plain({ pond: 16 });
+    t.open();
+    const cells = [15, 16, 17, 18, 19];
+    const before = cells.map(() => 0);
+    const trend = cells.map(() => 0);
+    const turns = cells.map(() => 0);
+    let above = 0;
+    let drops = 0;
+    let spikes = 0;
+    let filled = 0;
+    for (let i = 0; i < 600; i++) {
+      t.step(1);
+      const now = cells.map((x) => t.level(x, 25, 0));
+      filled = t.levels(POND, 24).reduce((a, b) => a + b, 0) / (81 * FLUID_LEVELS);
+      if (now[1]! >= 4 && now[1]! > now[0]!) above++;
+      if (filled < 0.9 && now[1]! < before[1]!) drops++;
+      const sides = [t.level(17, 24, 0), t.level(16, 24, -1), t.level(16, 24, 1)];
+      if (t.level(16, 24, 0) === FLUID_LEVELS && sides.includes(0)) spikes++;
+      if (filled > 0.2 && filled < 0.9) expect(now[1]).toBeGreaterThan(0);
+      now.forEach((v, k) => {
+        const d = Math.sign(v - before[k]!);
+        if (d && trend[k] && d !== trend[k]) turns[k]!++;
+        if (d) trend[k] = d;
+        before[k] = v;
+      });
+    }
+    expect(filled).toBe(1);
+    expect(above).toBe(0);
+    expect(drops).toBe(0);
+    expect(spikes).toBe(0);
+    expect(Math.max(...turns)).toBeLessThanOrEqual(2);
+  });
+
+  it("source coupée : le lit se vide vite, de l'amont vers l'aval, sans reflux", () => {
+    const t = plain({ pond: 16 });
+    t.open();
+    t.step(500);
+    const xs = Array.from({ length: 15 }, (_, i) => i + 1); // de l'amont vers l'aval
+    const start = xs.map((x) => t.level(x, 25, 0));
+    let last = start;
+    const first = xs.map(() => 0);
+    const dry = xs.map(() => 0);
+    let rises = 0;
+    t.close();
+    for (let i = 1; i <= 140; i++) {
+      t.step(1);
+      const now = xs.map((x) => t.level(x, 25, 0));
+      now.forEach((v, k) => {
+        if (v > last[k]!) rises++;
+        if (!first[k] && v < start[k]!) first[k] = i;
+        if (!dry[k] && v === 0) dry[k] = i;
+      });
+      last = now;
+    }
+    expect(rises).toBe(0);
+    expect(first[0]).toBeGreaterThan(0);
+    expect(first[0]).toBeLessThanOrEqual(30);
+    for (let k = 0; k < xs.length; k++) {
+      expect(dry[k]).toBeGreaterThan(0);
+      expect(dry[k]! - first[k]!).toBeLessThanOrEqual(12);
+      if (k > 0) expect(first[k]).toBeGreaterThanOrEqual(first[k - 1]!);
+    }
+    expect(dry[xs.length - 1]! - dry[0]!).toBeGreaterThan(20); // un front, pas une baisse d'un bloc
+  });
+
+  it("source coupée pendant le remplissage : le bassin s'égalise sans perdre d'eau ; une chute endormie, non", () => {
+    const spread = (levels: readonly number[]) => Math.max(...levels) - Math.min(...levels);
+    const t = plain({ pond: 16 });
+    t.open();
+    t.step(200);
+    t.step(200, t.far);
+    t.step(10);
+    expect(spread(t.levels(POND, 24))).toBeGreaterThan(1);
+    const before = t.volume(POND, 24);
+    t.close();
+    t.step(600);
+    expect(spread(t.levels(POND, 24))).toBeLessThanOrEqual(1);
+    expect(t.volume(POND, 24)).toBeGreaterThanOrEqual(before - 1);
+    expect(t.volume(POND, 24)).toBeLessThanOrEqual(before + 4 * FLUID_LEVELS); // l'eau encore en route au moment de la coupure
+  });
+
+  it("partie rechargée ou joueur qui s'éloigne : le cours d'eau ne bouge pas ; source fermée : il se vide sans laisser de flaque", () => {
+    const t = plain({ pond: 16 });
+    t.open();
+    t.step(500);
+    const PLAIN: Box = [-15, 40, -20, 20];
+    const still = t.levels(PLAIN, 25);
+    expect(t.wet()).toBeGreaterThan(20);
+    t.reload();
+    // Défaut connu de l'ancien moteur : juste après le rechargement, le lit gonfle en amont, puis retrouve ses niveaux avant 50 pas.
+    t.step(50);
+    for (let i = 5; i < 20; i++) {
+      t.step(10);
+      expect(t.levels(PLAIN, 25), `rechargée, ${(i + 1) * 10} pas`).toEqual(still);
+    }
+    t.step(200, t.far);
+    t.step(100);
+    expect(t.levels(PLAIN, 25), "joueur revenu").toEqual(still);
+    t.close();
+    t.step(300);
+    // Hors du dessus du bassin : voir le scénario suivant.
+    const pondTop = t.levels(POND, 25).filter((v) => v > 0).length;
+    expect(t.wet() - pondTop).toBe(0);
+    full(t.levels(POND, 24)); // le bassin garde son eau
+  });
+
+  // Défaut connu de l'ancien moteur, figé ici : un film de 2/16 reste sur le coin du bassin plein, en (16, 25, -4), même après 1500 pas.
+  it("source fermée : seul reste le film connu sur le coin du bassin plein", () => {
+    const t = plain({ pond: 16 });
+    t.open();
+    t.step(500);
+    t.close();
+    t.step(300);
+    const films = t.wetCells().filter(([x, z]) => x >= 16 && x <= 24 && Math.abs(z) <= 4);
+    expect(films.map(([x, z]) => [x, z, t.level(x, 25, z)])).toEqual([[16, -4, 2]]);
+  });
+});

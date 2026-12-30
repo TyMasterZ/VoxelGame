@@ -78,17 +78,24 @@ function make(shape: Shape, options: { limits?: Partial<WaterLimits>; torus?: To
   const beat = (n = 1, viewers?: [number, number, number][]) => {
     for (let i = 0; i < n * BEAT_STEPS; i++) engine.step(2048, viewers);
   };
-  /** Jusqu'au repos ; renvoie l'état après chaque battement. */
-  const run = (maxBeats = 40000) => {
-    const history = [snapshot()];
+  /**
+   * Jusqu'au repos, atteint en `maxBeats` battements au plus. Un scénario plus long donne sa borne, d'un quart environ au-dessus de la durée
+   * mesurée ; `each` est appelé après chaque battement.
+   */
+  const run = (maxBeats = 500, each?: () => void) => {
     for (let i = 0; i < maxBeats && engine.water.activeCount > 0; i++) {
       beat();
-      history.push(snapshot());
+      each?.();
     }
-    expect(engine.water.activeCount).toBe(0);
+    expect(engine.water.activeCount, `repos en ${maxBeats} battements`).toBe(0);
+  };
+  /** Comme `run`, en renvoyant l'état après chaque battement. */
+  const record = (maxBeats?: number) => {
+    const history = [snapshot()];
+    run(maxBeats, () => history.push(snapshot()));
     return history;
   };
-  return { registry, world, engine, stone, canal, source, set, level, snapshot, beat, run };
+  return { registry, world, engine, stone, canal, source, set, level, snapshot, beat, run, record };
 }
 
 type Sim = ReturnType<typeof make>;
@@ -103,6 +110,24 @@ function onlyRises(history: Map<string, number>[]): void {
   for (let i = 1; i < history.length; i++) {
     for (const [cell, level] of history[i - 1]!) expect(history[i]!.get(cell) ?? 0, `battement ${i}, case ${cell}`).toBeGreaterThanOrEqual(level);
   }
+}
+
+/**
+ * Baisses cumulées de chaque valeur (cuves) au fil des relevés. La tolérance par battement laisse passer un aller-retour sans fin : ces bornes,
+ * prises sur la mesure, l'empêchent de grossir.
+ */
+function sinking() {
+  let last: number[] = [];
+  const falls: number[] = [];
+  return {
+    add: (values: number[]) => {
+      values.forEach((value, i) => (falls[i] = (falls[i] ?? 0) + Math.max(0, (last[i] ?? 0) - value)));
+      last = values;
+    },
+    /** La plus forte baisse cumulée d'une cuve, et celle de tout le réseau. */
+    worst: () => Math.max(0, ...falls),
+    total: () => falls.reduce((a, b) => a + b, 0),
+  };
 }
 
 const range = (from: number, to: number) => Array.from({ length: Math.max(0, to - from) }, (_, i) => from + i);
@@ -147,7 +172,7 @@ describe("canal plat", () => {
   test("canal de 8 × 3 : la forme exacte, sans baisse pendant l'avancée", () => {
     const t = make(shape);
     t.set(0, 0, 0, t.source);
-    onlyRises(t.run());
+    onlyRises(t.record());
     // Première et dernière case mouillée de chaque rangée, de z = -8 à 0 ; le sud est symétrique.
     const rows = [[0, 0], [-1, 1], [-2, 2], [-3, 9], [-4, 10], [-4, 11], [-5, 12], [-6, 13], [-7, 14]];
     for (let z = -9; z <= 9; z++) {
@@ -199,7 +224,7 @@ describe("canal plat", () => {
   test("canal en L : couvert d'un seul tenant", () => {
     const t = make(flat([0, 11, 0, 1], [10, 11, 0, 11]));
     t.set(0, 0, 0, t.source);
-    onlyRises(t.run());
+    onlyRises(t.record());
     for (const z of range(2, 12)) expect([t.level(10, 0, z), t.level(11, 0, z)]).toEqual([FLUID_LEVELS, FLUID_LEVELS]);
     expect(t.level(8, 0, 6)).toBe(10); // côté intérieur
   });
@@ -216,7 +241,7 @@ describe("canal plat", () => {
   test("une chute qui arrive sur un canal se comporte comme une source", () => {
     const t = make(shape);
     t.set(0, 6, 0, t.source);
-    onlyRises(t.run());
+    onlyRises(t.record());
     for (const x of range(1, 8)) expect(t.level(x, 0, 1)).toBe(FLUID_LEVELS);
     expect(t.level(14, 0, 0)).toBe(2);
     expect(t.level(4, 0, 5)).toBe(3);
@@ -242,7 +267,7 @@ describe("canal plat", () => {
     expect(t.snapshot()).toEqual(new Map());
     const saved = reloaded(t, shape);
     saved.set(0, 0, 0, saved.source);
-    onlyRises(saved.run());
+    onlyRises(saved.record());
     expect(saved.snapshot()).toEqual(whole);
   });
 
@@ -296,7 +321,7 @@ describe("réservoir", () => {
   test("bords inégaux : l'eau monte jusqu'au plus bas, sans déborder", () => {
     const t = make(uneven);
     t.set(0, 0, 0, t.source);
-    onlyRises(t.run());
+    onlyRises(t.record());
     expect(full(t, 5, 4, 4)).toEqual([19, 20, 0, 0]); // la source tient la place d'une case
     expect(t.snapshot().size).toBe(39); // rien dehors
     reloaded(t, uneven);
@@ -315,7 +340,7 @@ describe("réservoir", () => {
     const ray = range(6, 11).map((x) => t.level(x, 0, 5));
     ray.slice(1).forEach((level, i) => expect(level).toBeLessThanOrEqual(ray[i]!));
     expect(ray[0]).toBeGreaterThan(0);
-    onlyRises(t.run());
+    onlyRises(t.record(1200));
     for (const y of range(0, 3)) expect(new Set(levels(t, 11, 11, y)), `couche ${y}`).toEqual(y === 0 ? new Set([0, 16]) : new Set([16]));
   });
 
@@ -564,7 +589,7 @@ describe("cuve alimentée et pas pleine à plusieurs blocs naturels", () => {
     const stone = (x: number, z: number) => (x % 4 === 3 && z % 4 === 1 && x < 27) || (z % 4 === 3 && x % 4 === 1 && z < 19);
     const t = make((x, y, z) => (y >= 1 && y <= 2 && x >= 0 && z >= 0 && stone(x, z) ? "s" : walls(x, y, z)));
     t.set(25, 0, 9, t.source);
-    t.run();
+    t.run(5300);
     expect(t.level(26, 2, 9)).toBeGreaterThan(0);
   }, 30_000);
 });
@@ -666,7 +691,7 @@ describe("canal et réservoirs : cas signalés en relecture", () => {
   test("un mur ouvert et rebouché en boucle n'entasse pas les recherches", () => {
     const t = make(even(14, 14));
     t.set(0, 0, 0, t.source);
-    t.run();
+    t.run(2000);
     for (let i = 0; i < 30; i++) {
       t.set(-1, 0, 5, AIR);
       t.engine.step();
@@ -703,9 +728,9 @@ describe("canal et réservoirs : cas signalés en relecture", () => {
       t.set(...placed[i]!, t.stone);
       t.engine.step();
     }
-    t.run();
+    t.run(5700);
     for (const cell of placed) expect(t.world.getBlock(...cell)).toBe(t.stone);
-  });
+  }, 180_000);
 
   test("les cases libérées gardées en mémoire sont bornées", () => {
     const t = make(flat());
@@ -878,7 +903,7 @@ const pair = (wa: number, wb: number, d: number, h: number, thick = 1): Shape =>
 function poured(shape: Shape): Sim {
   const t = make(shape);
   t.set(0, 0, 0, t.source);
-  t.run();
+  t.run(1800);
   t.set(0, 0, 0, AIR);
   t.run();
   return t;
@@ -896,7 +921,7 @@ describe("partage entre cuves : changements en cours de route", () => {
       t.set(13, 0, 2, AIR);
       steps(t, 2);
       t.set(10, 2, 10, t.stone); // au-dessus de l'eau (h = 2), puis dedans (h = 3)
-      t.run();
+      t.run(1800);
       // Seule l'eau de la case occupée par le bloc disparaît.
       expect(total(t), `h = ${h}`).toBeLessThanOrEqual(before);
       expect(total(t), `h = ${h}`).toBeGreaterThanOrEqual(before - lost);
@@ -922,7 +947,7 @@ describe("partage entre cuves : changements en cours de route", () => {
     t.set(0, 0, 0, t.source);
     steps(t, 2);
     t.set(0, 0, 0, AIR);
-    t.run();
+    t.run(650);
     // Au même niveau, au reste en seizièmes près ; seule la place prise par la source, les deux fois, a pu perdre son eau.
     expect(Math.abs(total(t, (x) => x < 8) - total(t, (x) => x > 8))).toBeLessThanOrEqual(FLUID_LEVELS);
     expect(total(t)).toBeGreaterThanOrEqual((8 * 8 * 3 - 2) * FLUID_LEVELS);
@@ -954,7 +979,7 @@ describe("partage entre cuves : changements en cours de route", () => {
     t.set(-1, 0, 3, AIR);
     steps(t, 8);
     t.set(-1, 0, 3, t.stone);
-    t.run();
+    t.run(3800);
     expect(total(t, (x) => x < -1)).toBe(0);
   });
 
@@ -1052,7 +1077,6 @@ describe("partage entre cuves : changements en cours de route", () => {
 describe("cuves : bilan des vitesses", () => {
   /** Cuve de 3 × 3 et 5 couches, bords ouverts par `holes` : colonnes de paroi percées à la couche `y`. */
   const small = basin(3, 3, () => 5);
-  const volume = (t: Sim) => levels(t, 3, 3, 0).concat(...[1, 2, 3, 4].map((y) => levels(t, 3, 3, y))).reduce((a, b) => a + b, 0);
   const DOORS = [[-1, 1], [3, 1]] as const;
   /** Remplie puis la source retirée ou gardée, `doors` ouvertures à la couche 1. */
   function opened(doors: number, keep: boolean, block: "air" | "stone" = "air"): Sim {
@@ -1108,7 +1132,7 @@ describe("cuves : bilan des vitesses", () => {
     high.beat();
     // Un seizième d'un seul bloc.
     expect(before - held()).toBe(1);
-    high.run();
+    high.run(700);
     expect(surface(high)).toBe(16);
     // Au niveau du sol, le filet se voit : 8/16 au pied du bloc, sur 4 cases.
     const low = opened(0, false);
@@ -1116,7 +1140,7 @@ describe("cuves : bilan des vitesses", () => {
     low.beat(6);
     expect(range(2, 7).map((d) => low.level(-d, 0, 1))).toEqual([4, 2, 0, 0, 0]);
     // Fuite au fond : la cuve se vide entièrement.
-    low.run();
+    low.run(900);
     expect(surface(low)).toBe(0);
     expect(low.level(-2, 0, 1)).toBe(0);
   });
@@ -1209,7 +1233,7 @@ describe("cuves reliées avec une source", () => {
     const shape = grid(3, 3, 3, 3, true);
     const t = make(shape);
     t.set(1, 0, 1, t.source);
-    t.run();
+    t.run(850);
     for (const z of range(0, 11)) for (const x of range(0, 11)) if (x % 4 !== 3 && z % 4 !== 3) for (const y of range(0, 3)) expect(t.level(x, y, z) || (x === 1 && z === 1 && y === 0 ? 16 : 0), `${x},${y},${z}`).toBe(16);
     reloaded(t, shape);
   });
@@ -1218,7 +1242,7 @@ describe("cuves reliées avec une source", () => {
     const t = make(grid(3, 3, 3, 3, true));
     for (let z = 0; z < 11; z++) for (let x = 0; x < 11; x++) if ((x % 4 === 3 && z % 4 === 1) || (z % 4 === 3 && x % 4 === 1)) t.set(x, 0, z, t.stone);
     t.set(1, 0, 1, t.source);
-    t.run();
+    t.run(1150);
     for (const [x, z] of [[9, 9], [5, 5], [1, 9]] as const) expect(t.level(x, 2, z), `${x},${z}`).toBe(FLUID_LEVELS);
   });
 });
@@ -1403,7 +1427,7 @@ describe("cuves : eau sortie, ouvertures et calcul", () => {
       const t = filled();
       for (const y of ys) t.set(-1, y, 3, AIR);
       falls(t, 80);
-      t.run();
+      t.run(1600);
       expect(water(t), ys.join()).toBeLessThanOrEqual(64 * 2);
     }
   });
@@ -1727,12 +1751,13 @@ describe("cuves : bilan d'une cuve entre ses voisines", () => {
     expect(balance.nets.get(ordered(t)[1]!.id)).toBeCloseTo(9, 5);
   });
 
-  test("source, deux apports, un trou dehors et un bloc naturel dehors : bilan exact, quel que soit l'ordre", () => {
-    // Cuve du milieu : sa source, plus haute de ses voisines une couche plus tard.
+  test("pleine entre deux voisines à source : elle ne perd dehors (trou et bloc naturel) que ce que la sienne apporte, quel que soit l'ordre", () => {
+    // Cuve du milieu : sa source, un trou et un bloc naturel dehors ; un trou vers chacune de ses voisines, qui ont leur source.
     for (const widths of [[3, 3, 3], [5, 3, 4]]) {
       const shape = row(widths, [[1, 1], [2, 1]]);
       const east = widths[0]! + widths[1]! + 2;
       const x = widths[0]! + 1;
+      const full = widths[1]! * 3 * 5 * FLUID_LEVELS;
       const runs = [[[0, 0], [east, 0]], [[east, 0], [0, 0]]].map((sources) => {
         const t = make(shape);
         for (const [sx, sz] of sources as [number, number][]) t.set(sx, 0, sz, t.source);
@@ -1740,18 +1765,34 @@ describe("cuves : bilan d'une cuve entre ses voisines", () => {
         t.set(x, 0, 0, t.source);
         t.set(x + 1, 0, -1, AIR);
         t.set(x + 1, 0, 3, t.stone);
-        const balance = balances(t);
-        t.beat(40);
-        // Les apports dépassent les pertes : la cuve reste pleine, et plus rien n'est écrit.
+        // Le bilan de la cuve du milieu, relevé à chacune de ses lectures : un bilan nul n'appelle ni montée ni vidange.
+        const pools = (t.engine.water as unknown as { pools: any }).pools;
+        const read = pools.read.bind(pools);
+        const seen = new Set<string>();
+        let states: any[] = [];
+        pools.read = (...args: unknown[]) => {
+          const state = read(...args);
+          if (state.cuve === ordered(t)[1]) states.push(state);
+          return state;
+        };
+        for (let beat = 0; beat < 40; beat++) {
+          t.beat();
+          // Les pertes sont calculées après la lecture : les états se relisent une fois le battement fini.
+          for (const state of states) seen.add(`${state.inflow} + ${state.linked} - ${state.out}`);
+          states = [];
+          expect(ordered(t)[1]!.volume, `${widths.join()}, battement ${beat}`).toBe(full);
+        }
+        // La source donne, les voisines rien, le trou et le bloc naturel prennent autant.
+        expect([...seen], widths.join()).toEqual([`${FILL_RATE} + 0 - ${FILL_RATE}`]);
+        expect(t.level(x + 1, 0, -2), "trou").toBeGreaterThan(0);
+        expect(t.level(x + 1, 0, 4), "bloc naturel").toBe(LEAK_LEVEL);
+        // Plus rien n'est écrit dans la cuve.
         t.engine.drainChanges();
         t.beat(10);
         expect(t.engine.drainChanges().filter((c) => c.x >= x && c.x < x + widths[1]! && c.z >= 0 && c.z < 3)).toEqual([]);
-        // Le réseau au repos, le dernier bilan appliqué reste celui relevé.
-        return { snapshot: t.snapshot(), net: balance.nets.get(ordered(t)[1]!.id) };
+        return t.snapshot();
       });
-      expect(runs[1]!.snapshot).toEqual(runs[0]!.snapshot);
-      // Ses voisines ne lui passent rien par leurs parois : pleine, elle ne perd dehors que ce que sa source apporte.
-      expect(runs[0]!.net ?? 0, widths.join()).toBe(0);
+      expect(runs[1]).toEqual(runs[0]);
     }
   });
 });
@@ -1764,7 +1805,6 @@ describe("toutes les cuves d'une grille reliées par un trou dans chaque mur com
     return inner && y === 1 && ((x % 4 === 3 && z % 4 === 1) || (z % 4 === 3 && x % 4 === 1)) ? undefined : walls(x, y, z);
   };
   const cuves = range(0, down).flatMap((j) => range(0, across).map((i) => ({ i, j, rank: across - 1 - i + Math.abs(j - 2) })));
-  const ranks = range(0, Math.max(...cuves.map((c) => c.rank)) + 1);
   /** Seizièmes de l'intérieur d'une cuve, sans ses trous. */
   const inside = (t: Sim, { i, j }: { i: number; j: number }) =>
     range(0, 5).reduce((sum, y) => sum + range(0, 3).reduce((row, z) => row + range(0, 3).reduce((cells, x) => cells + t.level(i * 4 + x, y, j * 4 + z), 0), 0), 0);
@@ -1777,6 +1817,7 @@ describe("toutes les cuves d'une grille reliées par un trou dans chaque mur com
     const first: number[] = [];
     const full: number[] = [];
     let previous = cuves.map(() => 0);
+    const sunk = sinking();
     for (let beat = 1; beat <= 8000 && full.filter((v) => v !== undefined).length < cuves.length; beat++) {
       t.beat();
       const volumes = cuves.map((c) => inside(t, c) + (c.rank === 0 ? FLUID_LEVELS : 0));
@@ -1788,7 +1829,11 @@ describe("toutes les cuves d'une grille reliées par un trou dans chaque mur com
         expect(volume).toBeLessThanOrEqual(FULL);
       });
       previous = volumes;
+      sunk.add(volumes);
     }
+    // Mesuré : 5573 et 32220 seizièmes. Les cuves oscillent de quelques seizièmes pendant tout le remplissage.
+    expect(sunk.worst()).toBeLessThanOrEqual(5800);
+    expect(sunk.total()).toBeLessThanOrEqual(33000);
     expect(full.filter((v) => v !== undefined)).toHaveLength(cuves.length);
     const neighbors = (i: number) => cuves.flatMap((c, n) => (Math.abs(c.i - cuves[i]!.i) + Math.abs(c.j - cuves[i]!.j) === 1 ? [n] : []));
     cuves.forEach((c, i) => {
@@ -1838,13 +1883,18 @@ describe("longue chaîne de cuves dont la deuxième est percée", () => {
     t.set(1, 0, 1, t.source);
     const volume = (i: number) => range(0, 5).reduce((sum, y) => sum + range(0, 3).reduce((all, z) => all + range(0, 3).reduce((line, x) => line + t.level(i * 4 + x, y, z), 0), 0), 0);
     let previous = range(1, 8).map(() => 0);
+    const sunk = sinking();
     for (let beat = 1; beat <= 2000; beat++) {
       t.beat();
       const now = range(1, 8).map(volume);
       // Au plus 2/16 de couche rendus à la voisine.
       now.forEach((v, i) => expect(v, `battement ${beat}, cuve ${i + 1}`).toBeGreaterThanOrEqual(previous[i]! - 2 * 9));
       previous = now;
+      sunk.add(now);
     }
+    // Mesuré sur 2000 battements : 822 et 1892 seizièmes, en allers-retours entre voisines.
+    expect(sunk.worst()).toBeLessThanOrEqual(860);
+    expect(sunk.total()).toBeLessThanOrEqual(2000);
     // Toutes montent jusqu'au bas du trou, les trois couches du dessous pleines, la sixième et les suivantes comprises.
     for (const i of range(1, 8)) expect(volume(i), `cuve ${i}`).toBeGreaterThanOrEqual(27 * FLUID_LEVELS);
   });
@@ -1857,7 +1907,7 @@ describe("vitesse des cuves", () => {
   test("à la vitesse 1/2, chaque état dure deux battements, sans rien changer d'autre", () => {
     const [full, slow] = [make(shape), make(shape, { limits: { cuveSpeed: 0.5 } })];
     for (const t of [full, slow]) t.set(1, 0, 1, t.source);
-    const [a, b] = [full.run(), slow.run()];
+    const [a, b] = [full.record(1200), slow.record(1200)];
     // Par défaut, un bilan à chaque battement.
     expect(CUVE_SPEED).toBe(1);
     const distinct = (history: Map<string, number>[]) => history.map((state) => JSON.stringify([...state].sort())).filter((state, i, all) => state !== all[i - 1]);
@@ -1869,7 +1919,7 @@ describe("vitesse des cuves", () => {
     const [full, slow] = [make(shape), make(shape, { limits: { cuveSpeed: 0.3 } })];
     for (const t of [full, slow]) {
       t.set(1, 0, 1, t.source);
-      t.run();
+      t.run(2000);
     }
     expect(slow.snapshot()).toEqual(full.snapshot());
   });
@@ -1919,7 +1969,7 @@ describe("grille de cuves de contenances différentes", () => {
     const layout = shape(() => true);
     const t = make(layout);
     t.set(...source, t.source);
-    t.run();
+    t.run(5000);
     reloaded(t, layout);
   }, 400_000);
 
@@ -2083,26 +2133,35 @@ describe("cuves : réseaux à blocs naturels, au repos", () => {
   };
   const cuves = (t: Sim) => (t.engine.water as unknown as { pools: { cuves: { id: number; volume: number; columns: unknown[] }[] } }).pools.cuves;
 
-  for (const [name, shape] of [
-    ["en ligne", veins(5, 1, 4, 4)],
-    ["en grille", veins(3, 3, 3, 5)],
-    ["de grandes cuves", veins(4, 1, 8, 3)],
-    ["avec des trous ouverts dans un axe", veins(4, 3, 4, 4, (alongX) => alongX)],
+  for (const [name, shape, most, all] of [
+    ["en ligne", veins(5, 1, 4, 4), 0.5, 0.5],
+    ["en grille", veins(3, 3, 3, 5), 7, 20],
+    ["de grandes cuves", veins(4, 1, 8, 3), 0, 0],
+    ["avec des trous ouverts dans un axe", veins(4, 3, 4, 4, (alongX) => alongX), 22, 73],
   ] as const) {
+    // `most` et `all` : baisses cumulées, en seizièmes de couche, d'une cuve et de toutes ; bornes prises sur la mesure.
     test(`${name} : aucune cuve ne baisse de plus de 1/16 de couche en un battement, puis repos`, () => {
       const t = make(shape);
       t.set(1, 0, 1, t.source);
       const last = new Map<number, number>();
       let worst = 0;
+      const sunk = sinking();
+      const order: number[] = [];
+      const depths: number[] = [];
       for (let beat = 0; beat < 40000 && t.engine.water.activeCount > 0; beat++) {
         t.beat();
         for (const cuve of cuves(t)) {
           // En seizièmes de couche : ce que la cuve rend à une voisine pour rester à son niveau.
           worst = Math.max(worst, ((last.get(cuve.id) ?? 0) - cuve.volume) / (cuve as unknown as { water: Map<number, number> }).water.size);
           last.set(cuve.id, cuve.volume);
+          if (!order.includes(cuve.id)) order.push(cuve.id);
+          depths[order.indexOf(cuve.id)] = cuve.volume / (cuve as unknown as { water: Map<number, number> }).water.size;
         }
+        sunk.add([...depths]);
       }
       expect(worst).toBeLessThanOrEqual(1);
+      expect(sunk.worst()).toBeLessThanOrEqual(most);
+      expect(sunk.total()).toBeLessThanOrEqual(all);
       expect(t.engine.water.activeCount).toBe(0);
       reloaded(t, shape);
     });
@@ -2118,7 +2177,7 @@ describe("cuves : réseaux à blocs naturels, au repos", () => {
     for (const [sources, hole, rate] of [[1, false, 2], [2, false, 2], [2, true, 2]] as const) {
       const t = make(shape);
       for (let n = 0; n < sources; n++) t.set(8, 0, 1 + n, t.source);
-      t.run();
+      t.run(950);
       // Voisines vidées de force : la cuve du milieu, pleine, les alimente à nouveau.
       for (const x0 of [0, 12]) for (let y = 0; y < 3; y++) for (let z = 0; z < 5; z++) for (let x = x0; x < x0 + 5; x++) t.set(x, y, z, AIR);
       if (hole) t.set(8, 0, -1, AIR);
@@ -2146,9 +2205,15 @@ describe("cuves : réseaux à blocs naturels, au repos", () => {
       }
       return history;
     };
-    // Le passage d'un trou compte dans l'une des deux cuves, toujours du même côté : à sa contenance près.
-    const [mirrored, plain] = [after(true).flat(), after(false).flat()];
-    mirrored.forEach((sum, i) => expect(Math.abs(sum - plain[i]!), `relevé ${i}`).toBeLessThanOrEqual(FLUID_LEVELS));
+    // Passages exclus de la somme. Celui d'un trou compte pourtant dans l'une des deux cuves, toujours du même côté : la cuve du milieu et la
+    // somme des deux bouts sont exactes, chaque bout s'écarte de 4/16 au plus.
+    const [mirrored, plain] = [after(true), after(false)];
+    mirrored.forEach(([left, middle, right], beat) => {
+      const [west, center, east] = plain[beat]!;
+      expect(middle, `battement ${beat}`).toBe(center);
+      expect(left! + right!, `battement ${beat}`).toBe(west! + east!);
+      expect(Math.abs(left! - west!), `battement ${beat}`).toBeLessThanOrEqual(4);
+    });
   });
 
   test("une cuve qui se partage des deux côtés penche des deux côtés", () => {
@@ -2233,8 +2298,8 @@ describe("fuite par un bloc naturel en hauteur", () => {
 
 describe("cuves : la source n'attend pas la découverte du réseau", () => {
   /** Cuves reliées au fond, source venue du terrain dans la première, herbe contre elle : la casser fait découvrir tout le réseau. */
-  const network = (count: number, rows: number, height: number): Shape => {
-    const walls = grid(count, rows, 14, height, true);
+  const network = (count: number, rows: number, height: number, side = 14): Shape => {
+    const walls = grid(count, rows, side, height, true);
     return (x, y, z) => (x === 6 && y === 0 && z === 6 ? "w" : x === 7 && y === 0 && z === 6 ? "s" : walls(x, y, z));
   };
   const inSource = (c: { x: number; y: number; z: number }) => c.x >= 0 && c.x < 14 && c.z >= 0 && c.z < 14;
@@ -2266,14 +2331,19 @@ describe("cuves : la source n'attend pas la découverte du réseau", () => {
   }
 
   test("le résultat au repos est le même que si la source attendait tout le réseau", () => {
+    // Assez de cuves pour que la recherche dure ; les trois rangées du fond sont déjà pleines, seules les deux premières cuves se remplissent.
+    const base = network(4, 2, 2);
+    const shape: Shape = (x, y, z) => base(x, y, z) ?? (x >= 15 && x < 59 && z >= 0 && z < 29 && y >= 0 && y < 2 ? "w" : undefined);
     const run = (wait: boolean) => {
-      const t = make(network(2, 1, 2));
+      const t = make(shape);
       if (wait) (t.engine.water as unknown as { pools: { surrounded: () => boolean } }).pools.surrounded = () => false;
       for (let step = 0; step < 20; step++) t.engine.step();
       t.set(7, 0, 6, AIR);
-      t.run();
-      // Le réseau est bien rempli : deux cuves de 14 × 14 sur 2 couches.
-      expect(total(t)).toBeGreaterThan(14 * 14 * 2 * FLUID_LEVELS);
+      // Les deux exécutions diffèrent bien : sans attente, la cuve de la source bouge pendant que la recherche dure encore.
+      expect(firstMove(t)!.searching).toBe(!wait);
+      t.run(5000);
+      // Les deux cuves de 14 × 14 à remplir le sont bien, sur 2 couches.
+      expect(total(t)).toBeGreaterThan(2 * 14 * 14 * 2 * FLUID_LEVELS - FLUID_LEVELS);
       return t.snapshot();
     };
     expect(run(false)).toEqual(run(true));
@@ -2403,7 +2473,7 @@ describe("cuves : toute voisine pleine alimente, même plus loin des sources", (
   function emptied(shape: Shape, i: number, j: number): Sim {
     const t = make(shape);
     t.set(9, 0, 5, t.source);
-    t.run();
+    t.run(1400);
     for (const cell of inside(i, j)) t.set(...cell, AIR);
     return t;
   }
@@ -2449,16 +2519,20 @@ describe("cuves : toute voisine pleine alimente, même plus loin des sources", (
     expect(all()).toBeLessThanOrEqual(before + 8 * FILL_RATE);
   });
 
-  for (const [name, shape] of [["trous ouverts", nine], ["blocs naturels", veined]] as const) {
+  // `falls` : baisse cumulée pendant le remplissage, prise sur la mesure (55 et 0 seizièmes).
+  for (const [name, shape, falls] of [["trous ouverts", nine, 58], ["blocs naturels", veined, 0]] as const) {
     test(`${name} : la cuve se remplit sans baisser, puis repos ; source coupée, rien ne bouge en plus`, () => {
       const t = emptied(shape, 1, 1);
       let last = 0;
+      const sunk = sinking();
       for (let beat = 0; beat < 8000 && t.engine.water.activeCount > 0; beat++) {
         t.beat();
         // Pleine, elle donne à plein : au plus deux ouvertures de 6/16 d'un bloc rendues en un battement.
         expect(volume(t, 1, 1)).toBeGreaterThanOrEqual(last - 2 * FILL_RATE);
         last = volume(t, 1, 1);
+        sunk.add([last]);
       }
+      expect(sunk.worst()).toBeLessThanOrEqual(falls);
       expect(t.engine.water.activeCount).toBe(0);
       expect(last).toBe(45 * FLUID_LEVELS);
       const rest = t.snapshot();
@@ -2487,7 +2561,7 @@ describe("cuves : toute voisine pleine alimente, même plus loin des sources", (
       const shape: Shape = (x, y, z) => (has(stones, x, y, z) ? "s" : has(holes, x, y, z) ? undefined : walls(x, y, z));
       const t = make(shape);
       t.set(source[0], 0, source[1], t.source);
-      t.run();
+      t.run(900);
       const rest = t.snapshot();
       steps(t, 100);
       expect(t.snapshot()).toEqual(rest);
@@ -2512,11 +2586,11 @@ describe("deux cuves l'une au-dessus de l'autre", () => {
   test("plancher étanche : chaque cuve a son eau, et la garde sans source", () => {
     const t = make(stack());
     t.set(0, 4, 0, t.source);
-    onlyRises(t.run());
+    onlyRises(t.record());
     expect(layers(t, 0, 3).every((level) => level === 0)).toBe(true);
     expect(total(t)).toBe(75 * FLUID_LEVELS - FLUID_LEVELS);
     t.set(0, 0, 0, t.source);
-    onlyRises(t.run());
+    onlyRises(t.record());
     expect(cuves(t)).toHaveLength(2);
     expect(total(t)).toBe(2 * (75 * FLUID_LEVELS - FLUID_LEVELS));
     expect(outside(t)).toBe(0);
@@ -2526,7 +2600,7 @@ describe("deux cuves l'une au-dessus de l'autre", () => {
   test("source au-dessus du bord de la cuve du haut : elle la remplit sans déborder", () => {
     const t = make(stack());
     t.set(2, 7, 2, t.source);
-    onlyRises(t.run());
+    onlyRises(t.record());
     expect(layers(t, 4, 7)).toEqual(range(0, 75).map(() => FLUID_LEVELS));
     expect(layers(t, 0, 3).every((level) => level === 0)).toBe(true);
     expect(outside(t)).toBe(0);
@@ -2538,7 +2612,7 @@ describe("deux cuves l'une au-dessus de l'autre", () => {
         const shape = stack(middle);
         const t = make(shape);
         t.set(0, y, 0, t.source);
-        onlyRises(t.run());
+        onlyRises(t.record(1000));
         expect(cuves(t)).toHaveLength(2);
         // La source compte pour une case de sa cuve.
         expect(layers(t, 0, 3).reduce((a, b) => a + b, 0) + layers(t, 4, 7).reduce((a, b) => a + b, 0)).toBe(149 * FLUID_LEVELS);
@@ -2564,7 +2638,7 @@ describe("deux cuves l'une au-dessus de l'autre", () => {
     test(`séparées par du vide, bas de ${side} cases : la source du haut le remplit sans déborder, puis repos`, () => {
       const t = make(apart(side));
       t.set(0, 6, 0, t.source);
-      t.run();
+      t.run(820);
       expect(below(t, side)).toBe(side * side * 3 * FLUID_LEVELS);
       expect(total(t, (x, y, z) => y < 3 && !within(x, z, [0, side - 1, 0, side - 1]))).toBe(0);
     });
@@ -2580,7 +2654,7 @@ describe("deux cuves l'une au-dessus de l'autre", () => {
         t.run();
         const held = total(t);
         t.set(2, 5, 2, floor === "s" ? t.stone : AIR);
-        t.run();
+        t.run(750);
         expect(total(t, (_, y) => y > 5)).toBe(0);
         // À la dernière fraction de seizième près de chaque cuve.
         expect(below(t, side)).toBeLessThanOrEqual(held + FLUID_LEVELS / 4);
@@ -2725,7 +2799,7 @@ describe("cuve pleine : d'abord les voisines qui en manquent", () => {
     const walls = grid(4, 1, 3, 5);
     const t = make((x, y, z) => (y === 0 && z === 1 && (x === 3 || x === 7 || x === 11) ? "s" : walls(x, y, z)));
     t.set(5, 0, 1, t.source);
-    t.run();
+    t.run(1000);
     // La première et la dernière sont vidées : la troisième, pleine, ne fait plus que suivre vers la dernière.
     for (const x0 of [0, 12]) for (let y = 0; y < 5; y++) for (let z = 0; z < 3; z++) for (let x = x0; x < x0 + 3; x++) t.set(x, y, z, AIR);
     const balance = balances(t);

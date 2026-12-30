@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { beforeEach, describe, expect, test, vi } from "vitest";
-import { ChunkRenderer, morphed, SHEET_MORPH_SECONDS, type ChunkRendererOptions } from "../src/render/chunkRenderer";
+import { ChunkRenderer, type ChunkRendererOptions } from "../src/render/chunkRenderer";
+import { morphed, SHEET_MORPH_SECONDS } from "../src/render/fluidFront";
 import { AIR, createDefaultRegistry } from "../src/world/blocks";
 import { CHUNK_SIZE } from "../src/world/chunk";
 import { meshChunk } from "../src/world/mesher";

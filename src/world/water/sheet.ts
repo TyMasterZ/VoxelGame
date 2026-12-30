@@ -20,8 +20,8 @@ export const REACH = 7;
 export const SHADOW_EXTRA = 2;
 /** Largeur maximale d'un passage entre deux blocs alignés : ceux qui le bordent ne font pas d'ombre. */
 export const GAP_MAX = 3;
-/** Perte de niveau par pas. */
-const SLOPE = 2;
+/** Perte de niveau par pas, ici comme au front et au bout d'un canal, et pente de la surface d'une cuve en mouvement. */
+export const SLOPE = 2;
 
 /** Sens d'arrivée de l'eau d'un pied de chute (bits, dans l'ordre de `HORIZONTAL`) ; 0 si elle n'en a pas, ou tombe de plus d'un bloc. */
 export type Flow = number;

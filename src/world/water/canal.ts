@@ -8,14 +8,12 @@
  */
 import { FLUID_LEVELS } from "../blocks";
 import { decode, HORIZONTAL, keyOf } from "../cellKey";
-import type { SheetCells } from "./sheet";
+import { SLOPE, type SheetCells } from "./sheet";
 
 /** Cases qu'une source couvre au plus. */
 export const CANAL_MAX = 16384;
 /** Étendue d'un canal relié lue au plus, en multiple de `CANAL_MAX` : au-delà, le résultat peut dépendre de la case demandée. */
 const SCAN_FACTOR = 8;
-/** Perte de niveau par case au front et au bout de la partie couverte, comme une nappe. */
-export const SLOPE = 2;
 /** Portée d'une sortie dans l'axe de la source (et donc portée maximale depuis la région). */
 const AXIS = 7;
 /** Portée d'une sortie de côté ou de coin. */

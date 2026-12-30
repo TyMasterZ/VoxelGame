@@ -1,13 +1,13 @@
 import { AIR, FLUID_LEVELS } from "../blocks";
 import { CHUNK_SIZE } from "../chunk";
 import { decode, HORIZONTAL, keyOf } from "../cellKey";
-import { FLUID_RANGE, type FluidChange, type Viewer } from "../fluids";
+import { FLUID_RANGE, nearViewers, type FluidChange, type Viewer } from "../fluids";
 import { nearest } from "../topology";
 import type { World } from "../world";
-import { CANAL_MAX, Canals, SLOPE } from "./canal";
+import { CANAL_MAX, Canals } from "./canal";
 import { Rims, type Holes } from "./cuve";
 import { CUVE_SPEED, LEAK_LEVEL, CUVES_MAX, Pools, type PoolHost } from "./pool";
-import { REACH, sheet, type Flow } from "./sheet";
+import { REACH, sheet, SLOPE, type Flow } from "./sheet";
 import { isFed, isFullDef, natureOf, WATER, type Nature } from "./terrain";
 
 /** Un battement tous les 5 pas de 0,05 s : l'eau avance ou recule d'une case toutes les 0,25 s. */
@@ -443,8 +443,7 @@ export class WaterSim {
   }
 
   private isNear(x: number, y: number, z: number, viewers: readonly Viewer[]): boolean {
-    const period = this.world.topology?.period ?? 0;
-    return viewers.some((v) => Math.abs(y - v[1]) <= FLUID_RANGE && Math.abs(nearest(x - v[0], period)) <= FLUID_RANGE && Math.abs(nearest(z - v[2], period)) <= FLUID_RANGE);
+    return nearViewers(x, y, z, viewers, this.world.topology?.period ?? 0);
   }
 
   /** Nouveau lot : les cases actives proches d'un joueur, dans la limite d'un lot. Les autres attendent. */
