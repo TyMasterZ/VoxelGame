@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { createDefaultRegistry } from "../src/world/blocks";
 import { CHUNK_SIZE } from "../src/world/chunk";
-import { meshChunk } from "../src/world/mesher";
+import { meshChunk, WATER_TOP } from "../src/world/mesher";
 import { World } from "../src/world/world";
 
 /**
@@ -78,8 +78,8 @@ describe("surface d'une cuve qui penche d'une couche à la suivante", () => {
 
   test("une chute sur une eau basse reste dessinée comme avant", () => {
     const heights = surface(strip([16, 12, 10], [16], [16]));
-    // Le haut de la colonne reste au plafond de sa case.
-    expect(Math.max(...heights.get("5,5")!)).toBe(4);
+    // Le haut de la colonne reste plein : sa surface libre, juste sous le plafond de sa case.
+    expect(Math.max(...heights.get("5,5")!)).toBe(3 + WATER_TOP);
   });
 });
 

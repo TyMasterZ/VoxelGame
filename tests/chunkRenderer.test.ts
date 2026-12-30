@@ -4,7 +4,7 @@ import { ChunkRenderer, type ChunkRendererOptions } from "../src/render/chunkRen
 import { morphed, SHEET_MORPH_SECONDS } from "../src/render/fluidFront";
 import { AIR, createDefaultRegistry } from "../src/world/blocks";
 import { CHUNK_SIZE } from "../src/world/chunk";
-import { meshChunk } from "../src/world/mesher";
+import { meshChunk, WATER_TOP } from "../src/world/mesher";
 import { Torus } from "../src/world/torus";
 import { World } from "../src/world/world";
 
@@ -193,12 +193,12 @@ describe("surface des fluides", () => {
     t.settle(8, 8);
     expect(glides().filter(([from, to]) => from !== to)).not.toHaveLength(0);
     for (const [from, to] of glides()) if (from !== to) expect([from, to]).toEqual([5, 4]);
-    // On coupe le haut : la case vidée descend de 7 à 6, et la nouvelle case du haut reste pleine.
+    // On coupe le haut : la case vidée descend de sa surface (sous le plafond) à 6, et la nouvelle case du haut reste pleine.
     t.world.setBlock(2, 6, 2, AIR);
     t.settle(8, 8);
     const moving = glides().filter(([from, to]) => from !== to && !(from === 5 && to === 4));
     expect(moving).not.toHaveLength(0);
-    for (const [from, to] of moving) expect([from, to]).toEqual([7, 6]);
+    for (const [from, to] of moving) expect([from, to]).toEqual([6 + WATER_TOP, 6]);
   });
 
   test("une nappe déjà affichée qui reçoit une chute ne repart pas du plafond", () => {

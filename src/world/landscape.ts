@@ -23,6 +23,7 @@ interface Built {
 }
 
 const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]] as const;
+const DIAGONALS = [[1, 1], [1, -1], [-1, 1], [-1, -1]] as const;
 /** Dernière case d'eau d'une surface d'altitude `s`. */
 const topCell = (s: number): number => s - 1;
 
@@ -35,7 +36,8 @@ export interface Landscape {
 /**
  * Paysages : montagnes, vallées, rivières, lacs, marais et mer. L'eau générée n'est faite que de sources pleines, au repos sans aucun calcul.
  * Une rivière descend par marches : la source du haut est ouverte sur la case au-dessus de l'eau du bas, où la physique dessine la pente à
- * l'approche d'un joueur. Aucune eau n'est suspendue : la berge monte toujours au moins aussi haut que l'eau qu'elle retient.
+ * l'approche d'un joueur. Aucune eau n'est suspendue : la berge monte toujours au moins aussi haut que l'eau qu'elle retient,
+ * son dessus au niveau de la surface là où le relief le permet.
  */
 export function createLandscape(seed: number, registry: BlockRegistry, ores: readonly OreRule[] = []): Landscape {
   const grass = registry.require("base:grass");
@@ -61,6 +63,8 @@ export function createLandscape(seed: number, registry: BlockRegistry, ores: rea
         highest = Math.max(highest, beside ?? -Infinity);
         lowest = Math.min(lowest, beside ?? Infinity);
       }
+      // La berge retient aussi l'eau en diagonale : au pied d'une marche, la pente du haut ne s'y répand pas.
+      for (const [dx, dz] of DIAGONALS) highest = Math.max(highest, raw[(lz + 1 + dz) * WIDE + lx + 1 + dx]!.water ?? -Infinity);
       let top = Math.round(c.ground) - 1;
       if (c.water !== null) top = Math.min(Math.floor(c.ground) - 1, topCell(c.water) - 1); // toujours au moins une case d'eau
       else top = Math.max(top, topCell(highest)); // berge

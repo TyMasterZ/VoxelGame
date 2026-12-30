@@ -184,7 +184,7 @@ describe("nappe sur sol naturel", () => {
 
   test("petit monde généré, sources ouvertes non branchées : rien n'est écrit tant qu'on ne touche à rien", () => {
     const registry = createDefaultRegistry();
-    const { generate, topology } = createTerrain({ seed: 3, profile: { kind: "bounded", faceChunks: 64, relief: 3 }, ores: [] }, registry);
+    const { generate, topology } = createTerrain({ seed: 3, profile: { kind: "bounded", faceChunks: 64, relief: 4 }, ores: [] }, registry);
     const world = new World(registry, generate);
     world.topology = topology;
     const engine = new FluidEngine(world);

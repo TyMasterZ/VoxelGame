@@ -514,7 +514,7 @@ export class ChunkRenderer {
             const floor = Math.floor((hung ? k - HANG_KEY : k) / (17 * 17));
             // Coin nouveau : monte depuis le fond de sa couche. Le dessous d'une cellule suspendue part du plafond ; en nappe, une surface déjà
             // au plafond (haut d'une chute qu'on coupe) y reste, comme le bas d'une case déjà mouillée qui reçoit une chute.
-            const still = sheet && (hung ? previous?.has((k - HANG_KEY) * 2 + hot) === true : y === floor + 1);
+            const still = sheet && (hung ? previous?.has((k - HANG_KEY) * 2 + hot) === true : data.fluid.full[i] === 1);
             top = { prev: still ? y : floor + (hung ? 1 : 0), cur: y, birth: now, pace, sheet };
             // La surface qui passe à la couche au-dessus garde le rythme de celle du dessous.
             const under = sheet && !hung ? previous?.get((k - 17 * 17) * 2 + hot) : undefined;

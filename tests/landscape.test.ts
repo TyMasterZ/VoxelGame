@@ -110,6 +110,34 @@ describe("paysages", () => {
     expect(water).toBeGreaterThan(200);
   });
 
+  it("les berges sont au niveau de l'eau : jamais plus basses qu'elle, diagonales et limites de chunk comprises", () => {
+    for (const seed of [1, 3]) {
+      const { registry, world, fluid } = land(seed);
+      const h = new Hydrology(seed);
+      const solid = (x: number, y: number, z: number) => registry.get(world.getBlock(x, y, z)).solid;
+      let banks = 0;
+      let flush = 0;
+      for (let z = 660; z < 780; z++) for (let x = 320; x < 512; x++) {
+        const c = h.column(x, z);
+        if (c.water !== null) continue;
+        const around: number[] = [];
+        for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
+          const w = h.column(x + dx, z + dz).water;
+          if (w !== null && w > SEA_SURFACE) around.push(w);
+        }
+        if (around.length === 0) continue;
+        const level = Math.max(...around);
+        expect(solid(x, level - 1, z), `berge en ${x},${z}`).toBe(true);
+        expect(fluid(x, level, z)).toBeUndefined();
+        banks++;
+        if (!solid(x, level, z)) flush++;
+      }
+      expect(banks).toBeGreaterThan(100);
+      // Avant, une berge sur deux dépassait l'eau d'un bloc.
+      expect(flush / banks).toBeGreaterThan(0.8);
+    }
+  });
+
   it("l'eau générée n'est faite que de sources pleines, à surfaces entières", () => {
     const h = new Hydrology(3);
     const surfaces = new Set<number>();
@@ -343,14 +371,14 @@ describe("nappe et eau générée", () => {
 
 describe("version du relief", () => {
   it("les nouveaux mondes bornés ont le nouveau relief ; une ancienne sauvegarde garde le sien", () => {
-    expect(parseProfile(newProfile("bounded", 64))).toEqual({ kind: "bounded", faceChunks: 64, relief: 3 });
+    expect(parseProfile(newProfile("bounded", 64))).toEqual({ kind: "bounded", faceChunks: 64, relief: 4 });
     expect(parseProfile({ kind: "bounded", faceChunks: 64 })).toEqual({ kind: "bounded", faceChunks: 64 });
     expect(newProfile("torus", 64)).toEqual({ kind: "torus", faceChunks: 64 });
-    for (const relief of [1, 2, 4, "3", null]) expect(parseProfile({ kind: "bounded", faceChunks: 64, relief })).toBeNull();
+    for (const relief of [1, 2, 3, 5, "4", null]) expect(parseProfile({ kind: "bounded", faceChunks: 64, relief })).toBeNull();
   });
 
   it("un monde à l'ancien relief est refusé, avec la raison", async () => {
-    const world = { kind: "bounded", faceChunks: 64, relief: 2 };
+    const world = { kind: "bounded", faceChunks: 64, relief: 3 };
     expect(isOldRelief(world)).toBe(true);
     expect(isOldRelief(newProfile("bounded", 64))).toBe(false);
     const save = { version: 2, seed: 1, savedAt: 0, player: { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }, mods: [], world };

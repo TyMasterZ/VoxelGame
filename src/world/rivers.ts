@@ -31,12 +31,18 @@ const SUNK = 0.3;
 /** Demi-largeur d'un ruisseau et d'une rivière, en blocs : elle grandit avec la distance à la source. */
 const THIN = 0.95;
 const WIDE = 2.7;
-/** Largeur de la transition entre la berge et le relief. */
-const VALLEY = 9;
+/** Berge plate au ras de l'eau, en blocs : en plaine, et ce que la montagne y ajoute. */
+const SHELF = 2;
+const SHELF_MOUNTAIN = 2;
+/** Au-delà de la berge, largeur de la pente qui rejoint le relief : en plaine, et ce que la montagne y ajoute. */
+const SLOPE = 9;
+const SLOPE_MOUNTAIN = 3;
+/** Plus grande distance à l'eau où une rivière change le relief. */
+const VALLEY = SHELF + SHELF_MOUNTAIN + SLOPE + SLOPE_MOUNTAIN;
 /** Côté des tuiles qui indexent les rivières, en blocs. */
 const TILE = 64;
-/** Plus grande distance à laquelle une rivière ou un lac change le relief. */
-const MARGIN = 16;
+/** Plus grande distance à laquelle une rivière ou un lac change le relief : la vallée, la demi-largeur et le décalage des méandres (5 au plus). */
+const MARGIN = Math.ceil(VALLEY + WIDE + 5);
 
 const clamp01 = (t: number): number => (t < 0 ? 0 : t > 1 ? 1 : t);
 const smooth = (t: number): number => {
@@ -331,7 +337,11 @@ export class Hydrology {
         water = lake.surface;
         ground = lake.surface - 1.2 + rise * 0.9;
         marsh = false;
-      } else if (rise >= 0 && water === null) ground = base + (ground - base) * Math.max(smooth(rise / 5), smooth((away - NODE * 0.75) / (NODE * 0.75))); // rive en pente douce
+      } else if (rise >= 0 && water === null) {
+        // Rive plate au niveau du lac tant que le relief ne le dépasse que de peu, puis en pente douce.
+        const up = rise - 1 - 2 * mountain;
+        ground = lake.surface + (ground - lake.surface) * Math.max(smooth(up / 5), smooth((away - NODE * 0.75) / (NODE * 0.75)));
+      }
     }
 
     // Les méandres : la colonne est décalée par un bruit lent avant de chercher la rivière la plus proche.
@@ -364,7 +374,11 @@ export class Hydrology {
         ground = Math.min(ground, water - depth);
         marsh = false;
       } else ground = Math.min(ground, water - depth);
-    } else if (near < VALLEY && water === null && (ground >= SEA_SURFACE || bank > SEA_SURFACE + 0.05)) ground = bank + 0.6 + (ground - bank - 0.6) * smooth(near / VALLEY);
+    } else if (near < VALLEY && water === null && (ground >= SEA_SURFACE || bank > SEA_SURFACE + 0.05)) {
+      // Le dessus de la berge est au niveau de l'eau, à plat sur quelques blocs ; le relief ne monte (ou ne descend) qu'ensuite.
+      const level = Math.round(bank);
+      ground = level + (ground - level) * smooth((near - SHELF - SHELF_MOUNTAIN * mountain) / (SLOPE + SLOPE_MOUNTAIN * mountain));
+    }
     if (water === null && ground < SEA_SURFACE) water = SEA_SURFACE;
     return { ground: Math.max(4, Math.min(LAND_TOP, ground)), water, mountain, marsh };
   }

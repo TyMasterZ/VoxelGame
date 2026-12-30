@@ -6,7 +6,7 @@
 export type WorldProfile = { kind: "bounded"; faceChunks: number; /** Générateur du relief : `RELIEF` (montagnes, rivières, lacs) ; absent : le premier, gardé pour les parties qui l'utilisent. */ relief?: typeof RELIEF } | { kind: "torus"; faceChunks: number } | { kind: "test"; faceChunks: number };
 
 /** Version du générateur de relief des nouveaux mondes bornés. Les blocs non modifiés ne sont pas sauvegardés : un ancien monde doit garder le sien. */
-export const RELIEF = 3;
+export const RELIEF = 4;
 
 /** Profil d'un monde qui vient d'être créé. */
 export const newProfile = (kind: WorldProfile["kind"], faceChunks: number): WorldProfile => (kind === "bounded" ? { kind, faceChunks, relief: RELIEF } : { kind, faceChunks });

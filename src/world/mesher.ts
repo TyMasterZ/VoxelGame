@@ -18,7 +18,7 @@ export interface MeshData {
   indices: Uint32Array;
   faceCount: number;
   /** Surfaces des fluides (couleurs RGBA, maillage translucide à part) ; absent si le chunk n'en contient pas. */
-  fluid?: { positions: Float32Array; normals: Float32Array; colors: Float32Array; indices: Uint32Array; faceCount: number; /** Par sommet : clé du coin de surface (stable d'un maillage à l'autre, pour animer les hauteurs) ou -1 si le sommet n'est pas en surface. */ tops: Float32Array; /** Par sommet : courant (x, z ; longueur 0 à 1) et écume (0 à 1), ou `FALLING` sur la paroi d'une chute. */ flows: Float32Array; /** Par sommet : allure de l'animation (1 = l'eau, 1/c² pour un fluide visqueux), négative pour un fluide brûlant. */ traits: Float32Array; /** Par sommet : 1 pour un fluide en nappe (la hauteur glisse sur un battement), 0 sinon. */ sheets: Float32Array };
+  fluid?: { positions: Float32Array; normals: Float32Array; colors: Float32Array; indices: Uint32Array; faceCount: number; /** Par sommet : clé du coin de surface (stable d'un maillage à l'autre, pour animer les hauteurs) ou -1 si le sommet n'est pas en surface. */ tops: Float32Array; /** Par sommet : courant (x, z ; longueur 0 à 1) et écume (0 à 1), ou `FALLING` sur la paroi d'une chute. */ flows: Float32Array; /** Par sommet : allure de l'animation (1 = l'eau, 1/c² pour un fluide visqueux), négative pour un fluide brûlant. */ traits: Float32Array; /** Par sommet : 1 pour un fluide en nappe (la hauteur glisse sur un battement), 0 sinon. */ sheets: Float32Array; /** Par sommet : 1 pour un coin du haut d'une surface qui remplit sa case (dessinée au plafond, ou à `WATER_TOP`). */ full: Float32Array };
 }
 
 interface Face {
@@ -51,6 +51,9 @@ const JOIN_HEIGHT = 0.6;
 
 /** Hauteur maximale d'une nappe à un coin qui touche l'air : celle de sa dernière case sur sol plat. Le bord finit en biseau, sans paroi. */
 const EDGE_HEIGHT = 2 / FLUID_LEVELS;
+
+/** Hauteur dessinée (fraction de case) de la surface libre d'une nappe qui remplit sa case : un peu sous le plafond. Rendu seulement. */
+export const WATER_TOP = 14 / 16;
 
 const SIDES = [[1, 0], [-1, 0], [0, 1], [0, -1]] as const;
 
@@ -166,6 +169,7 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
   const fFlows = new Floats(384);
   const fTraits = new Floats(128);
   const fSheets = new Floats(128);
+  const fFull = new Floats(128);
   let fluidFaces = 0;
 
   /** Couleurs et UV par face d'un bloc : calculés à la première rencontre du bloc dans ce chunk. */
@@ -419,6 +423,22 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
     return height;
   };
 
+  /**
+   * Hauteur dessinée d'un coin : celle de `cornerHeight`, sauf pour la surface libre d'une nappe, abaissée à `WATER_TOP`. Un coin que touche une
+   * eau posée au-dessus garde le plafond (colonne, chute, passage d'une couche à l'autre), à moins qu'elle repose sur un sol : ni marche ni fente.
+   */
+  const drawnHeight = (x: number, y: number, z: number, fluid: string): number => {
+    const height = cornerHeight(x, y, z, fluid);
+    if (height <= WATER_TOP || registry.fluidDef(fluid)?.sheet !== true) return height;
+    for (let k = 0; k < 4; k++) {
+      const cx = x - (k & 1);
+      const cz = z - (k >> 1);
+      if (gushes(cx, y, cz, fluid)) return height;
+      if (fluidAt(cx, y + 1, cz)?.fluid === fluid && (vacant(cx, y, cz) || fluidAt(cx, y, cz)?.fluid === fluid)) return height;
+    }
+    return WATER_TOP;
+  };
+
   /** Vrai si de l'eau touche ce coin : une case qui se vide à côté y reste jointe. */
   const wetAt = (x: number, y: number, z: number, fluid: string): boolean => [0, 1, 2, 3].some((k) => fluidAt(x - (k & 1), y, z - (k >> 1))?.fluid === fluid);
   /** Vrai si la case se vide. */
@@ -457,7 +477,7 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
       const along = ways.map((w) => w[axis]!).filter((d) => d !== 0);
       return along.length > 0 ? along.reduce((s, d) => s + d, 0) / along.length : 0;
     }) as [number, number];
-    return { held: false, fold: [dx, dz, wetAt(x + dx, y, z + dz, fluid) ? cornerHeight(x + dx, y, z + dz, fluid) : 0] };
+    return { held: false, fold: [dx, dz, wetAt(x + dx, y, z + dz, fluid) ? drawnHeight(x + dx, y, z + dz, fluid) : 0] };
   };
 
   /** Niveau d'une case pour le courant : 0 au bord d'une chute, null si l'eau n'y va pas. */
@@ -537,12 +557,13 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
               const base = fPositions.n / 3;
               for (const [cx, cy, cz] of face.corners) {
                 const { held, fold }: { held: boolean; fold: readonly [number, number, number] } = cy === 1 ? leaving(x + cx, y, z + cz, fl.fluid) : { held: false, fold: [0, 0, 0] as const };
-                fPositions.push3(x + cx, held ? y + cornerHeight(x + cx, y, z + cz, fl.fluid) : y, z + cz);
+                fPositions.push3(x + cx, held ? y + drawnHeight(x + cx, y, z + cz, fl.fluid) : y, z + cz);
                 fTops.push(cy ? DRAIN_KEY + (held ? HELD_KEY : 0) + (y * 17 + z + cz) * 17 + x + cx : -1);
                 // Pas de courant sur une case qui se vide : ici, vers où le rendu replie ce coin.
                 fFlows.push3(...fold);
                 fTraits.push(trait);
                 fSheets.push(1);
+                fFull.push(0);
                 fNormals.push3(dx, dy, dz);
                 fColors.push3(srgbToLinear((fdef.color >> 16) & 255) * face.shade, srgbToLinear((fdef.color >> 8) & 255) * face.shade, srgbToLinear(fdef.color & 255) * face.shade);
                 fColors.push(fdef.alpha);
@@ -561,9 +582,9 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
               exposed = !side.source && side.level < FLUID_LEVELS && fluidAt(x + dx, y + 1, z + dz)?.fluid !== fl.fluid;
             }
             // Sous un plafond solide, la surface de l'eau reste visible quand elle n'atteint pas ce plafond : sinon la cellule paraît vide.
-            const openTop = dy === 1 && !sameSide && face.corners.some(([cx, , cz]) => cornerHeight(x + cx, y, z + cz, fl.fluid) < 1 - 1e-3);
+            const openTop = dy === 1 && !sameSide && face.corners.some(([cx, , cz]) => drawnHeight(x + cx, y, z + cz, fl.fluid) < 1 - 1e-3);
             if (!exposed && !openTop && (sameSide || !nd.transparent || nd.barrier)) continue;
-            if (exposed && face.corners.every(([cx, cy, cz]) => cy === 1 || cornerHeight(x + cx, y, z + cz, fl.fluid) >= 1 - 1e-3)) continue;
+            if (exposed && face.corners.every(([cx, cy, cz]) => cy === 1 || drawnHeight(x + cx, y, z + cz, fl.fluid) >= 1 - 1e-3)) continue;
             const base = fPositions.n / 3;
             const falling = dy === 0 && !fl.source && (aboveSame || belowSame);
             const shade = face.shade;
@@ -579,12 +600,12 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
               const fixed = (joined && y === 0) || (y === CHUNK_SIZE - 1 && height === 1 && crossing(x + cx, y, z + cz, fl.fluid));
               if (exposed) {
                 // Bande de paroi : du niveau de la surface voisine (coin partagé) jusqu'au plafond de la case.
-                const low = cornerHeight(x + cx, y, z + cz, fl.fluid);
+                const low = drawnHeight(x + cx, y, z + cz, fl.fluid);
                 fPositions.push3(x + cx, y + (cy ? 1 : Math.min(1, low)), z + cz);
                 // Le bas de la bande suit le coin de la surface voisine (même clé) : sans cela il resterait fixe pendant que la surface bouge, d'où des interstices.
                 fTops.push(cy ? -1 : corner);
               } else {
-                fPositions.push3(x + cx, y + (cy ? (aboveSame ? 1 : cornerHeight(x + cx, y, z + cz, fl.fluid)) : 0), z + cz);
+                fPositions.push3(x + cx, y + (cy ? (aboveSame ? 1 : drawnHeight(x + cx, y, z + cz, fl.fluid)) : 0), z + cz);
                 // Chute en nappe : son bas descend du plafond de la case quand elle apparaît.
                 if (!cy && hangs) {
                   fTops.push(HANG_KEY + corner);
@@ -592,7 +613,7 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
                 else if (cy) {
                   // Sommet de paroi au plafond d'une cellule sous du fluide : il suit le coin de surface voisin au lieu de sauter.
                   fTops.push(aboveSame ? FOLLOW_KEY + corner : corner);
-                } else if (y >= 1 && belowSame && cornerHeight(x + cx, y - 1, z + cz, fl.fluid) >= 1 - 1e-3) {
+                } else if (y >= 1 && belowSame && drawnHeight(x + cx, y - 1, z + cz, fl.fluid) >= 1 - 1e-3) {
                   // Pied de paroi posé sur une surface du dessous qui monte jusqu'au plafond de sa case : il la suit.
                   fTops.push(FOLLOW_KEY + ((y - 1) * 17 + z + cz) * 17 + x + cx);
                 } else fTops.push(-1);
@@ -603,6 +624,7 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
               } else fFlows.push3(0, 0, falling ? FALLING : 0);
               fTraits.push(trait);
               fSheets.push(fdef.sheet ? 1 : 0);
+              fFull.push(cy && height === 1 ? 1 : 0);
               fNormals.push3(dx, dy, dz);
               fColors.push3(r, g, b);
               fColors.push(fdef.alpha);
@@ -653,7 +675,7 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
     indices: indices.done(),
     faceCount,
     ...(fluidFaces > 0
-      ? { fluid: { positions: fPositions.done(), normals: fNormals.done(), colors: fColors.done(), indices: fIndices.done(), faceCount: fluidFaces, tops: fTops.done(), flows: fFlows.done(), traits: fTraits.done(), sheets: fSheets.done() } }
+      ? { fluid: { positions: fPositions.done(), normals: fNormals.done(), colors: fColors.done(), indices: fIndices.done(), faceCount: fluidFaces, tops: fTops.done(), flows: fFlows.done(), traits: fTraits.done(), sheets: fSheets.done(), full: fFull.done() } }
       : {}),
   };
 }
