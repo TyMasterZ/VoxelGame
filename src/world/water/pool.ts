@@ -36,6 +36,14 @@ export const CUVES_MAX = 512;
 const MISSES_MAX = 256;
 /** Battements calculés d'affilée au plus pour les cuves loin des joueurs. */
 const FAR_BEATS = 64;
+/**
+ * Coût (en cases lues) des bilans enchaînés au plus par battement. Sans cette borne, un grand réseau qui coule sans cesse (source et fuite)
+ * enchaînait des bilans à chaque pas, sans jamais s'arrêter : le jeu tombait à quelques images par seconde. Un réseau dont un seul bilan dépasse
+ * la borne suit donc la même cadence que près des joueurs.
+ */
+export const FAR_COST = 8192;
+/** Coût minimal d'une cuve dans un bilan : relier et vidanger coûtent même quand sa mesure est gardée. */
+const CUVE_COST = 64;
 /** Côté des tuiles où l'eau attend une recherche de cuve. */
 const WAIT_TILE = 16;
 /** Cases de cuve parcourues par pas : un battement de grandes cuves s'étale sur plusieurs pas. */
@@ -339,6 +347,9 @@ export class Pools {
   private work?: Generator<number, Result>;
   private far = new Set<Cuve>();
   private farBeats = 0;
+  /** Coût du bilan en cours, et ce qu'il reste à enchaîner pendant ce battement. */
+  private cost = 0;
+  private farCost = 0;
   /** Le battement en cours a commencé avant la fin d'une recherche : il ne touche pas aux écoulements, pas tous connus. */
   private early = false;
   /** Un bloc a changé depuis le chargement : l'eau n'est plus forcément celle d'un monde au repos qu'on relit. */
@@ -656,6 +667,8 @@ export class Pools {
     this.early = only !== undefined;
     this.far = new Set(viewers && !only ? this.cuves.filter((cuve) => !this.isNear(cuve, viewers)) : []);
     this.farBeats = only ? 0 : FAR_BEATS;
+    this.farCost = FAR_COST;
+    this.cost = this.cuves.length * CUVE_COST;
     this.tick++;
     this.work = this.balance(true, only);
     this.advance(SLICE);
@@ -667,6 +680,7 @@ export class Pools {
       const next = this.work.next();
       if (!next.done) {
         budget -= next.value;
+        this.cost += next.value;
         continue;
       }
       const { moved, out, drips } = next.value;
@@ -676,7 +690,12 @@ export class Pools {
         this.publish(out);
         this.show(drips);
       }
-      if (--this.farBeats > 0 && budget > 0 && moved.some((cuve) => this.far.has(cuve))) this.work = this.balance(true, this.far);
+      // Le suivant est supposé coûter autant que celui-ci : il n'est lancé que s'il tient dans ce qui reste du battement.
+      if (--this.farBeats > 0 && budget > 0 && this.cost <= this.farCost && moved.some((cuve) => this.far.has(cuve))) {
+        this.farCost -= this.cost;
+        this.cost = this.cuves.length * CUVE_COST;
+        this.work = this.balance(true, this.far);
+      }
     }
   }
 
