@@ -141,6 +141,7 @@ describe("flaque", () => {
     const wet = () => [...t.world.allEdits()].filter(({ id }) => isFed(t.registry.get(id)));
     let front = 0;
     let gone = false;
+    const full = new Set<string>();
     let flat: Record<string, number> = {};
     for (let i = 0; i < 40; i++) {
       t.beat();
@@ -152,6 +153,11 @@ describe("flaque", () => {
       // Neuf cases, et au plus la marche qui finit de sécher derrière elles.
       expect(new Set(cells.map((c) => `${c.x},${c.z}`)).size, `battement ${i}`).toBeLessThanOrEqual(PUDDLE_CELLS + 3);
       for (const c of cells) if (c.z > 0) expect(Math.abs(c.x)).toBeLessThanOrEqual(1);
+      // Une marche mouillée sur toute sa largeur sèche d'un seul tenant.
+      const wide = new Map<string, number>();
+      for (const c of cells) if (c.z < steps) wide.set(`${c.y},${c.z}`, (wide.get(`${c.y},${c.z}`) ?? 0) + 1);
+      for (const row of full) expect(wide.get(row) ?? 3, `battement ${i}, marche ${row}`).toBe(3);
+      for (const [row, n] of wide) if (n === 3) full.add(row);
       const top = cells.some((c) => c.y === 0);
       if (!top) gone = true;
       // Une case sèche ne se remouille pas.
@@ -161,6 +167,28 @@ describe("flaque", () => {
     expect(flat).toEqual(FULL);
     expect(t.volume()).toBe(0);
     expect(t.engine.water.activeCount).toBe(0);
+  });
+
+  test("escalier en angle avec un pilier : la flaque ne grossit pas, elle sèche toujours derrière son front", () => {
+    const t = make();
+    // Le haut de l'angle est en (0, 0), sol à y = -1 ; le bloc est posé en (-1, 0).
+    for (let z = -12; z <= 14; z++) for (let x = -12; x <= 14; x++) {
+      const top = Math.max(-6, -1 - Math.max(0, x, z)) + (x === -1 && z === 2 ? 3 : 0);
+      for (let y = top; y >= -7; y--) t.set(x, y, z, t.stone);
+      for (let y = top + 1; y <= 3; y++) t.set(x, y, z, AIR);
+    }
+    t.rest();
+    t.set(-1, 0, 0, t.water);
+    let most = 0;
+    for (let i = 0; i < 40; i++) {
+      t.beat();
+      const cells = [...t.world.allEdits()].filter(({ id }) => isFed(t.registry.get(id)));
+      most = Math.max(most, new Set(cells.map((c) => `${c.x},${c.z}`)).size);
+    }
+    expect(most).toBeGreaterThan(9);
+    expect(most).toBeLessThanOrEqual(18);
+    t.rest();
+    expect(t.volume()).toBe(0);
   });
 
   /** Palier : le sol sous x >= 1 est retiré sur `depth` blocs ; un autre sol se trouve dessous. */

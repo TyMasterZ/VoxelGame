@@ -213,7 +213,7 @@ export function stage(land?: { generate: ChunkGenerator; topology: World["topolo
 }
 
 /** Hauteur du triangle à la verticale de (x, z), s'il y passe. */
-function heightIn(t: ArrayLike<number>, x: number, z: number): number | undefined {
+export function heightIn(t: ArrayLike<number>, x: number, z: number): number | undefined {
   const [ax, az, bx, bz, cx, cz] = [t[0]!, t[2]!, t[3]!, t[5]!, t[6]!, t[8]!];
   const d = (bz - cz) * (ax - cx) + (cx - bx) * (az - cz);
   if (Math.abs(d) < 1e-9) return undefined;

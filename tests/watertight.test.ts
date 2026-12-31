@@ -4,7 +4,7 @@ import { morphed, slid, type FluidMotion } from "../src/render/fluidFront";
 import { CHUNK_SIZE } from "../src/world/chunk";
 import { newProfile } from "../src/world/profile";
 import { createTerrain } from "../src/world/terrain";
-import { GROUND as G, stage } from "./helpers/watertight";
+import { GROUND as G, heightIn, stage } from "./helpers/watertight";
 
 type Stage = ReturnType<typeof stage>;
 interface Scene {
@@ -98,6 +98,13 @@ const scenes: Record<string, Scene> = {
     go: (t, _source, block) => void t.world.setBlock(O, G + 4, O - 3, block),
     ms: 7000,
   },
+  "bloc versé sur un escalier en angle": {
+    build(t) {
+      for (let i = 0; i < 4; i++) t.box(O - 6, G, O - 6, O - 2 + i, G + 3 - i, O - 2 + i, t.stone);
+    },
+    go: (t, _source, block) => void t.world.setBlock(O - 2, G + 4, O - 2, block),
+    ms: 7000,
+  },
   "bloc versé au bord d'une falaise": {
     build(t) {
       t.box(O - 5, G, O - 5, O + 5, G + 3, O, t.stone);
@@ -173,9 +180,64 @@ describe("eau et lave sans vide", () => {
     const near = (v: number, at: number) => Math.abs(v - at) < 0.02;
     const walls = t.shown(true).filter((tri) => [0, 3, 6].every((i) => near(tri[i]!, O + 5)) && [0, 3, 6].every((i) => tri[i + 2]! > O + 0.98 && tri[i + 2]! < O + 2.02 && tri[i + 1]! > G + 0.98));
     expect(walls).toEqual([]);
-    const slopes = t.shown(true).filter((tri) => [0, 3, 6].some((i) => near(tri[i]!, O + 5) && near(tri[i + 1]!, G + 2) && near(tri[i + 2]!, O + 1)) && [0, 3, 6].every((i) => tri[i]! > O + 4.98 && tri[i + 2]! > O + 0.98));
+    const slopes = t.shown(true).filter((tri) => [0, 3, 6].some((i) => near(tri[i]!, O + 5) && tri[i + 1]! > G + 1.02 && tri[i + 1]! < G + 2.02 && near(tri[i + 2]!, O + 1)) && [0, 3, 6].every((i) => tri[i]! > O + 4.98 && tri[i + 2]! > O + 0.98));
     expect(slopes).toHaveLength(2);
     expect(t.gaps(true, 0.03)).toEqual([]);
+  });
+
+  test("sur un escalier, la pente a l'épaisseur de l'eau : mince pour une flaque, pleine pour une source", () => {
+    /** Épaisseur de l'eau au nez de chaque marche, au milieu de l'escalier, au plus haut de l'écoulement. */
+    const noses = (id: (t: Stage) => number, ms: number) => {
+      const t = stage();
+      scenes["escalier large"]!.build(t, 0);
+      t.box(O - 1, G + 4, O - 3, O + 1, G + 4, O - 3, id(t));
+      const most = [0, 0, 0];
+      for (let at = 0; at < ms; at += 50) {
+        t.frame(50);
+        if (at % 250 !== 0) continue;
+        for (const tri of t.shown(true)) for (let i = 0; i < 9; i += 3) {
+          if (!tri.kind!.endsWith("dessus") || Math.abs(tri[i]! - O) > 0.01) continue;
+          [1, 2, 3].forEach((n, j) => {
+            const h = tri[i + 1]! - (G + 4 - n);
+            if (Math.abs(tri[i + 2]! - (O - 2 + n)) < 0.01 && h < 1.01) most[j] = Math.max(most[j]!, h);
+          });
+        }
+      }
+      vi.restoreAllMocks();
+      return most;
+    };
+    const puddle = noses((t) => t.registry.fluidBlock("base:water", 16), 5000);
+    const stream = noses((t) => t.registry.fluidBlock("base:water", "source"), 5000);
+    for (const h of puddle) {
+      expect(h).toBeGreaterThan(0.05);
+      expect(h).toBeLessThan(0.3);
+    }
+    for (const h of stream) expect(h).toBeGreaterThan(0.8);
+  });
+
+  test.each(["bloc versé en haut d'un escalier", "bloc versé sur un escalier en angle", "bloc versé au bord d'une marche"])("%s : en séchant, l'eau ne remonte jamais d'un coup", (name) => {
+    const t = stage();
+    scenes[name]!.build(t, 0);
+    for (let at = 0; at < 1500; at += 25) t.frame(25);
+    scenes[name]!.go(t, 0, t.registry.fluidBlock("base:water", 16));
+    const spots = Array.from({ length: 100 }, (_, i) => [O - 5 + (i % 10) + 0.47, O - 4 + Math.floor(i / 10) + 0.53] as const);
+    let before: (number | undefined)[] = [];
+    const jumps: string[] = [];
+    for (let at = 0; at < 5000; at += 25) {
+      t.frame(25);
+      const tops = t.shown().filter((tri) => tri.kind!.endsWith("dessus"));
+      const now = spots.map(([x, z]) => tops.reduce<number | undefined>((most, tri) => {
+        const h = heightIn(tri, x, z);
+        return h === undefined || (most !== undefined && most >= h) ? most : h;
+      }, undefined));
+      // Le bloc qui vient d'être posé change de forme pendant ses premiers instants.
+      if (at > 700) now.forEach((h, i) => {
+        const was = before[i];
+        if (h !== undefined && was !== undefined && h - was > 0.3) jumps.push(`${at} ms en ${spots[i]!.join(", ")} : ${was.toFixed(2)} -> ${h.toFixed(2)}`);
+      });
+      before = now;
+    }
+    expect(jumps).toEqual([]);
   });
 
   // Des marches droites, en biais et dans un angle rentrant, dont une à la limite de deux chunks superposés (y = 48).

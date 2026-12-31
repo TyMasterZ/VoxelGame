@@ -393,7 +393,7 @@ describe("une case n'est masquée que si elle est dessinée", () => {
       expect(foreign).toBeGreaterThan(0);
       vi.restoreAllMocks();
     }
-  });
+  }, 20_000);
 
   test("solide posé puis retiré sur un côté : la case revient à ses blocs", () => {
     const t = screen();

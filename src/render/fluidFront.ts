@@ -220,10 +220,18 @@ export function animate(
   };
   const isWet = (x: number, layer: number, z: number, hot: number): boolean =>
     x >= 0 && z >= 0 && x < CHUNK_SIZE && z < CHUNK_SIZE ? wet.has(((layer * CHUNK_SIZE + z) * CHUNK_SIZE + x) * 2 + hot) : beside(Math.floor(x / CHUNK_SIZE), Math.floor(z / CHUNK_SIZE)) !== undefined && wasWet(x, layer, z, hot);
-  /** Hauteur affichée de l'eau au milieu d'une case, d'après ses coins. */
+  /** Hauteur affichée d'un coin de la surface d'une couche ; le bas d'une pente a son état dans la couche du dessous. */
+  const cornerAt = (x: number, layer: number, z: number, hot: number): number | undefined => {
+    const at = ((layer * 17 + z) * 17 + x) * 2 + hot;
+    const top = previous?.tops.get(at) ?? previous?.tops.get(at - LAYER * 2);
+    return top && morphed(top, now);
+  };
+  /** Hauteur affichée de l'eau au milieu d'une case : son sommet du milieu, sinon ses coins (ceux que le contour coupe n'ont pas d'état). */
   const heightAt = (x: number, layer: number, z: number, hot: number): number | undefined => {
-    const seen = [0, 1, 2, 3].flatMap((k) => previous?.tops.get(((layer * 17 + z + (k >> 1)) * 17 + x + (k & 1)) * 2 + hot) ?? []);
-    return seen.length > 0 ? seen.reduce((sum, t) => sum + morphed(t, now), 0) / seen.length : undefined;
+    const middle = x >= 0 && z >= 0 && x < CHUNK_SIZE && z < CHUNK_SIZE ? previous?.tops.get((HUB_KEY + (layer * CHUNK_SIZE + z) * CHUNK_SIZE + x) * 2 + hot) : undefined;
+    if (middle) return morphed(middle, now);
+    const seen = [0, 1, 2, 3].flatMap((k) => cornerAt(x + (k & 1), layer, z + (k >> 1), hot) ?? []);
+    return seen.length > 0 ? seen.reduce((sum, h) => sum + h, 0) / seen.length : undefined;
   };
   const middles = new Map<number, readonly [number, number]>();
   /**
@@ -371,8 +379,7 @@ export function animate(
     let top = tops.get(key) ?? previous?.tops.get(key);
     if (!top) {
       const [cx, cz] = [Math.floor(x), Math.floor(z)];
-      const corner = previous?.tops.get(((layer * 17 + z) * 17 + x) * 2 + hotOf(i));
-      const height = Number.isInteger(x) && Number.isInteger(z) ? corner && morphed(corner, now) : x - cx === 0.5 && z - cz === 0.5 ? heightAt(cx, layer, cz, hotOf(i)) : undefined;
+      const height = Number.isInteger(x) && Number.isInteger(z) ? cornerAt(x, layer, z, hotOf(i)) : x - cx === 0.5 && z - cz === 0.5 ? heightAt(cx, layer, cz, hotOf(i)) : undefined;
       top = { prev: height ?? y, cur: y + dy, birth: now, pace: Math.abs(fluid.traits[i]!), sheet: true, from: [-dx, -dz] };
     }
     tops.set(key, top);

@@ -504,6 +504,7 @@ describe("maillage d'une chute", () => {
     for (const z of [7, 9]) t.set(1, 10, z, t.stone);
     t.run();
     const f = meshChunk(t.world, t.world.getChunk(0, 0, 0)).fluid!;
+    const heights = new Map<string, number>();
     let checked = 0;
     for (let i = 0; i < f.positions.length / 3; i++) {
       const [x, z] = [f.positions[i * 3]!, f.positions[i * 3 + 2]!];
@@ -514,7 +515,13 @@ describe("maillage d'une chute", () => {
       const fallen = [[-1, -1], [0, -1], [-1, 0], [0, 0]].some(([dx, dz]) => t.level(x + dx!, layer, z + dz!) === FLUID_LEVELS && t.level(x + dx!, layer + 1, z + dz!) > 0);
       if (!fallen) continue;
       checked++;
-      expect(f.positions[i * 3 + 1], `${x},${layer},${z}`).toBe(layer + 1);
+      // L'épaisseur de la pente suit la quantité d'eau, mais toutes les faces qui touchent ce coin y ont la même hauteur.
+      const name = `${x},${layer},${z}`;
+      const y = f.positions[i * 3 + 1]!;
+      expect(y, name).toBeGreaterThan(layer);
+      expect(y, name).toBeLessThanOrEqual(layer + 1);
+      expect(heights.get(name) ?? y, name).toBe(y);
+      heights.set(name, y);
     }
     expect(checked).toBeGreaterThan(0);
   });

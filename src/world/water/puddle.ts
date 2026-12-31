@@ -423,8 +423,12 @@ export class Puddles {
       const oldest = trail.find((c) => !c.dries);
       if (!oldest) break;
       // Ce qui est passé par le même bord sèche d'un seul tenant : l'arrière de la flaque est droit, comme son front.
-      const row = [...new Set(trail.filter((c) => !c.dries && c.since === oldest.since).flatMap((c) => this.row(trail, c)))].filter((c) => !c.dries);
-      if (row.some((c) => flow.beat <= c.since + 1 || c.falls || c.fresh)) break;
+      const group = (partly: boolean): Column[] => [...new Set(trail.filter((c) => !c.dries && c.since === oldest.since).flatMap((c) => this.row(trail, c, partly)))].filter((c) => !c.dries);
+      const busy = (c: Column): boolean => flow.beat <= c.since + 1 || c.falls || c.fresh;
+      let row = group(true);
+      // Une voisine arrive encore : ce qui est plus vieux qu'elle sèche sans l'attendre, sinon la flaque grossirait.
+      if (row.some(busy)) row = group(false);
+      if (row.some(busy)) break;
       for (const c of row) this.leave(c);
       wet -= row.length;
     }
@@ -437,10 +441,11 @@ export class Puddles {
     flow.columns = flow.columns.filter((c) => c.cells.length > 0);
   }
 
-  /** Les colonnes qui descendent du même bord que `c`, à côté d'elle, elle comprise. */
-  private row(columns: readonly Column[], c: Column): Column[] {
+  /** Les colonnes qui descendent du même bord que `c`, à côté d'elle, elle comprise ; pour la case du bloc posé, celles qu'elle a mouillées autour d'elle. `partly` : même si leur case du haut a déjà séché. */
+  private row(columns: readonly Column[], c: Column, partly = true): Column[] {
     const top = (o: Column): number => decode(o.cells[0]!)[1];
-    return columns.filter((o) => o === c || (o.cells.length > 1 && c.cells.length > 1 && top(o) === top(c) && square(o, c) <= 4));
+    const drops = (o: Column): boolean => (partly && o.cut) || o.cells.length > 1;
+    return columns.filter((o) => o === c || (drops(o) && drops(c) && top(o) === top(c) && square(o, c) <= 4) || (c.since === 0 && o.from === c && !drops(o) && o.y === c.y));
   }
 
   /** L'eau a quitté cette colonne : la case du haut sèche tout de suite, celles du dessous à sa suite. */

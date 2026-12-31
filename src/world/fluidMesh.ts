@@ -60,12 +60,18 @@ const PILLAR_FACETS = 4;
 const TIP = 0.3;
 const STAGGER = 0.5;
 
+/** De combien le dernier film d'une eau qui sèche finit sous la surface du sol, qui le cache (case). */
+const SUNK = 0.01;
+
+/** Coins d'une case, rangés par z puis x. */
+const CORNERS_ZX = [[0, 0], [1, 0], [0, 1], [1, 1]] as const;
+
 const AROUND = [[1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1], [0, -1], [1, -1]] as const;
 
 /** `beside(dx, dz)` : vrai si de l'eau a pu couler dans le chunk voisin de ce côté ; les autres ne sont pas lus. */
 export function createFluidMesher(registry: BlockRegistry, blockAt: (x: number, y: number, z: number) => number, beside: (dx: number, dz: number) => boolean) {
   const surface = createSurface(registry, blockAt);
-  const { fluidAt, vacant, posed, cornerHeight, crossing, drawnHeight, draining, cornerFlow } = surface;
+  const { fluidAt, vacant, posed, cornerHeight, crossing, drawnHeight, slack, draining, cornerFlow } = surface;
   const positions = new Floats(384);
   const normals = new Floats(384);
   const colors = new Floats(512);
@@ -100,8 +106,13 @@ export function createFluidMesher(registry: BlockRegistry, blockAt: (x: number, 
     return look;
   };
 
+  /** Hauteur affichée d'un coin (x, z) placé en y : au bord d'une marche, il descend à l'épaisseur de l'eau. */
+  const settled = (x: number, y: number, z: number, fluid: string): number => (Number.isInteger(y) && Number.isInteger(x) && Number.isInteger(z) ? y - slack(x, y, z, fluid) : y);
+
   const vertex = (x: number, y: number, z: number, normal: readonly [number, number, number], shade: number, key: number, flow: readonly [number, number, number], def: FluidDef, brim = false): void => {
-    positions.push3(x, y, z);
+    const shown = settled(x, y, z, def.name);
+    brim &&= shown === y;
+    positions.push3(x, shown, z);
     normals.push3(...normal);
     const { r, g, b, trait } = lookOf(def);
     colors.push3(r * shade, g * shade, b * shade);
@@ -224,7 +235,7 @@ export function createFluidMesher(registry: BlockRegistry, blockAt: (x: number, 
       if (foot === y) return RIM_HEIGHT;
       return foot >= 0 && touched(cx, foot, cz) ? drawnHeight(x + cx, foot, z + cz, def.name) - 1 : 0;
     };
-    const h = [heightOf(0, 0), heightOf(1, 0), heightOf(0, 1), heightOf(1, 1)];
+    const h = CORNERS_ZX.map(([cx, cz]) => settled(x + cx, y + heightOf(cx, cz), z + cz, def.name) - y);
     const flow = [cornerFlow(x, y, z, def.name), cornerFlow(x + 1, y, z, def.name), cornerFlow(x, y, z + 1, def.name), cornerFlow(x + 1, y, z + 1, def.name)];
     const mix = (px: number, pz: number, of: (i: number) => number): number => (of(0) * (1 - px) + of(1) * px) * (1 - pz) + (of(2) * (1 - px) + of(3) * px) * pz;
     /** Vrai si le point est sur un côté que la case partage avec le haut de la marche. */
@@ -284,7 +295,7 @@ export function createFluidMesher(registry: BlockRegistry, blockAt: (x: number, 
             // Là où le bord de cette eau passe par le coin, elle y est à la hauteur d'un bord.
             const rims = contour(nx, foot, nz, def.name)?.flatMap(({ points }) => points.filter((p) => !p.corner)) ?? [];
             const [h0, h1] = [low!, high!].map(([cx, cz]) => {
-              const h = drawnHeight(x + cx!, foot, z + cz!, def.name);
+              const h = settled(x + cx!, foot + drawnHeight(x + cx!, foot, z + cz!, def.name), z + cz!, def.name) - foot;
               return rims.some((p) => p.x === cx! - sx && p.z === cz! - sz) ? Math.min(RIM_HEIGHT, h) : h;
             }) as [number, number];
             base = (p) => foot + h0 + (h1 - h0) * (sx !== 0 ? p.z : p.x);
@@ -351,12 +362,18 @@ export function createFluidMesher(registry: BlockRegistry, blockAt: (x: number, 
   /** Une case qui se vide : l'eau qui reste à côté se retire d'elle-même ; la dernière bande s'amincit jusqu'à la ligne de ses centres, et disparaît. */
   const drained = (x: number, y: number, z: number, def: FluidDef): void => {
     const floating = !posed(x, y, z);
-    if (floating ? same(x, y - 1, z, def.name) : !isolated(x, y, z, def.name)) return;
+    // Sur une pente, elle finit sur la marche du dessous, pas en l'air.
+    const step = floating && posed(x, y - 1, z);
+    if (floating ? same(x, y - 1, z, def.name) || (step && !isolated(x, y - 1, z, def.name)) : !isolated(x, y, z, def.name)) return;
+    // Son pied, sur la marche, se vide avec elle : un seul film pour les deux.
+    if (!floating && draining(x, y + 1, z, def.name)) return;
     const gone = (dx: number, dz: number): boolean => draining(x + dx, y, z + dz, def.name);
     const value = (dx: number, dz: number): number => (gone(dx, dz) ? WET : vacant(x + dx, y, z + dz) ? DRY : NONE);
     const beside = AROUND.map(([dx, dz]) => gone(dx, dz));
     // Une eau large (plusieurs cases qui se vident en même temps) descend sur place.
     const wide = floating || [1, 3, 5, 7].some((i) => beside[i - 1] && beside[i] && beside[(i + 1) % 8]);
+    // Une eau qui descend sur place passe juste sous le sol : rien n'y reste affiché.
+    const drop = (step ? 1 : 0) + (step || (wide && !floating) ? SUNK : 0);
     const ways = AROUND.filter((_, i) => beside[i] && (i % 2 === 0 || (!beside[i - 1] && !beside[(i + 1) % 8])));
     /** Où finit un point de la case. */
     const end = (p: OutlinePoint): readonly [number, number] => {
@@ -378,7 +395,7 @@ export function createFluidMesher(registry: BlockRegistry, blockAt: (x: number, 
       const put = (p: OutlinePoint, thick: boolean): void => {
         const [ex, ez] = to(p);
         const top = thick || p.corner ? EDGE_HEIGHT : RIM_HEIGHT;
-        vertex(cx + p.x, y + top, cz + p.z, UP, 1, DRAIN_KEY, [ex - p.x, -top, ez - p.z], def);
+        vertex(cx + p.x, y + top, cz + p.z, UP, 1, DRAIN_KEY, [ex - p.x, -top - drop, ez - p.z], def);
       };
       for (let i = 0; i < last; i += 2) {
         put(hub, true);
@@ -558,7 +575,7 @@ export function createFluidMesher(registry: BlockRegistry, blockAt: (x: number, 
       if (!cy) ring.reverse();
       const n = ring.length;
       // Le milieu garde l'avance que ses angles libres perdent.
-      const base = CORNERS.reduce((sum, [cx, cz], i) => sum + place(cx, cy, cz, false)[0] + ((cy ? cut : tip) && reaches[i]! === -TIP ? (cy ? TIP : -TIP) : 0), 0) / 4;
+      const base = CORNERS.reduce((sum, [cx, cz], i) => sum + settled(x + cx, y + place(cx, cy, cz, false)[0], z + cz, fl.fluid) - y + ((cy ? cut : tip) && reaches[i]! === -TIP ? (cy ? TIP : -TIP) : 0), 0) / 4;
       const put = (i: number): void => {
         const p = ring[i % n]!;
         vertex(p.px, y + p.top, p.pz, normal, shade, p.key, cy ? flowOf(p.cx, p.cz) : fallFlow, def, cy === 1 && cornerHeight(x + p.cx, y, z + p.cz, fl.fluid) === 1);

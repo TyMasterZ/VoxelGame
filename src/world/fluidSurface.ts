@@ -30,6 +30,9 @@ export const JET_DROP = 10 / 16;
 /** Début d'une pente : hauteur gardée par la surface au bord, sur la case d'avant la pente (part de ce qu'elle y aurait sans pente). Rendu seulement. */
 export const SLOPE_START = 0.6;
 
+/** Épaisseur minimale de l'eau au bord d'une marche (case) : celle d'une flaque. Rendu seulement. */
+const SLOPE_MIN = 1 / FLUID_LEVELS;
+
 const SIDES = [[1, 0], [-1, 0], [0, 1], [0, -1]] as const;
 
 /** Troisième composante de `flows` sur la paroi d'une chute : l'eau y descend. */
@@ -401,6 +404,47 @@ export function createSurface(registry: BlockRegistry, blockAt: (x: number, y: n
     return WATER_TOP;
   };
 
+  const thinned = new Map<string, Map<number, number>>();
+  /**
+   * De combien descend le point (x, z) au plafond de la couche y - 1, sur une pente (case, 0 ailleurs) : l'eau y a l'épaisseur de son volume, d'un
+   * filet pour une flaque à un bloc entier pour un cours plein. Toutes les faces qui touchent ce point descendent avec lui : ni marche ni fente.
+   */
+  const slack = (x: number, y: number, z: number, fluid: string): number => {
+    if (registry.fluidDef(fluid)?.sheet !== true) return 0;
+    let memo = thinned.get(fluid);
+    if (!memo) thinned.set(fluid, (memo = new Map()));
+    const at = ((y + 1) * 19 + z + 1) * 19 + x + 1;
+    let known = memo.get(at);
+    if (known === undefined) memo.set(at, (known = slackOf(x, y, z, fluid)));
+    return known;
+  };
+  const slackOf = (x: number, y: number, z: number, fluid: string): number => {
+    let slope = false;
+    let edge = false;
+    let [below, under, above, over] = [0, 0, 0, 0];
+    for (let k = 0; k < 4; k++) {
+      const [cx, cz] = [x - (k & 1), z - (k >> 1)];
+      const high = fluidAt(cx, y, cz);
+      if (high?.fluid === fluid) {
+        // Une eau posée à cette hauteur touche déjà son sol.
+        if (posed(cx, y, cz) || !pouring(cx, y, cz, fluid)) return 0;
+        slope = true;
+        above += high.level;
+        over++;
+      }
+      const low = fluidAt(cx, y - 1, cz);
+      if (low?.fluid === fluid) {
+        below += low.level;
+        under++;
+      }
+      // Au-dessus d'un vide plus profond, l'eau tombe : elle ne suit pas de sol.
+      edge ||= posed(cx, y - 1, cz) && (low?.fluid === fluid || vacant(cx, y - 1, cz));
+    }
+    if (!slope || !edge || cornerHeight(x, y, z, fluid) !== 0 || arrives(x, y, z, fluid) || (under > 0 && cornerHeight(x, y - 1, z, fluid) !== 1)) return 0;
+    const thickness = (under > 0 ? below / under : above / over) / FLUID_LEVELS;
+    return thickness >= WATER_TOP ? 0 : 1 - Math.max(SLOPE_MIN, thickness);
+  };
+
   /** Vrai si la case se vide. */
   const draining = (x: number, y: number, z: number, fluid: string): boolean => {
     const f = registry.get(blockAt(x, y, z)).fluid;
@@ -457,5 +501,5 @@ export function createSurface(registry: BlockRegistry, blockAt: (x: number, y: n
     return flow;
   };
 
-  return { fluidAt, vacant, posed, cornerHeight, crossing, drawnHeight, draining, cornerFlow };
+  return { fluidAt, vacant, posed, cornerHeight, crossing, drawnHeight, slack, draining, cornerFlow };
 }
