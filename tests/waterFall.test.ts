@@ -539,10 +539,11 @@ describe("maillage d'une chute", () => {
     expect(turned).toBeGreaterThan(0);
   });
 
-  test("la lave garde son dessin : au bord du vide, à côté d'une source, sa surface ne plonge pas", () => {
+  test("un fluide de mod épais garde son dessin : au bord du vide, à côté d'une source, sa surface ne plonge pas", () => {
     const t = make((x, y) => y === 5 && x <= 4);
-    t.set(4, 6, 4, t.registry.fluidBlock("base:lava", "source"));
-    t.set(5, 6, 4, t.registry.require("base:lava_12"));
+    t.registry.registerFluid({ name: "m:boue", color: 0x806040, alpha: 1, viscosity: 8, hot: false });
+    t.set(4, 6, 4, t.registry.fluidBlock("m:boue", "source"));
+    t.set(5, 6, 4, t.registry.require("m:boue_12"));
     const f = meshChunk(t.world, t.world.getChunk(0, 0, 0)).fluid!;
     const edge = range(0, f.positions.length / 3).filter((i) => f.positions[i * 3] === 6 && f.normals[i * 3 + 1] === 1).map((i) => f.positions[i * 3 + 1]!);
     expect(edge).not.toHaveLength(0);

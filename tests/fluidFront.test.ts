@@ -225,7 +225,31 @@ describe("front continu d'une nappe", () => {
     expect(glideFor(10, 10.5)).toBe(0.5);
     expect(glideFor(10, 10.75)).toBe(0.75);
     expect(glideFor(10, 12)).toBe(0.25);
+    // Fluide épais : en temps du fluide, une seconde est un battement de la lave.
+    expect(glideFor(10, 11, 0.25)).toBe(0.25);
+    expect(glideFor(10, 12, 0.25)).toBe(0.5);
     expect(morphed({ prev: 0, cur: 1, birth: 10, pace: 1, sheet: true, seconds: 0.5 }, 10.25)).toBeCloseTo(0.5);
+  });
+
+  test("eau et lave voisines : le bord de l'une ne part jamais du bord de l'autre", () => {
+    const run = (withWater: boolean) => {
+      const t = setup();
+      const lava = (x: number, level: number) => t.world.setBlock(x, 1, 8, t.world.registry.fluidBlock("base:lava", level));
+      if (withWater) for (const [x, level] of [[6, 14], [5, 12], [4, 10]] as const) t.water(x, 8, level);
+      lava(8, 13);
+      t.frame();
+      t.wait(1000);
+      lava(7, 10);
+      t.frame();
+      // Bord de la case de lave du côté de l'eau : là où il va, et d'où il part.
+      return top(t).filter((v) => v.bx > 7 && v.bx < 8).map((v) => [v.bx, v.bz, v.ax, v.az].map((n) => Math.round(n * 1000) / 1000)).sort();
+    };
+    const alone = run(false);
+    expect(alone.length).toBeGreaterThan(0);
+    expect(alone.every(([, , ax]) => ax! > 7.4)).toBe(true);
+    const beside = run(true);
+    expect(beside.length).toBeGreaterThan(0);
+    for (const v of beside) expect(v[2]).toBeGreaterThan(7.4);
   });
 
   test("le glissement suit la même allure que la hauteur", () => {

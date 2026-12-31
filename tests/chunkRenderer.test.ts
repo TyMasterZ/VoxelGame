@@ -300,4 +300,29 @@ describe("surface des fluides", () => {
     const traits = t.scene.children.flatMap((o) => (o instanceof THREE.Mesh && o.geometry.getAttribute("aTrait") ? Array.from(o.geometry.getAttribute("aTrait").array) : []));
     expect(new Set(traits)).toEqual(new Set([1, -0.25]));
   });
+
+  test("lave opaque : ses faces passent dans une matière qui cache ce qui est derrière, sans toucher à l'eau", () => {
+    const registry = createDefaultRegistry();
+    /** Matières du maillage des fluides, avec les opacités des faces que chacune dessine. */
+    const drawn = (...blocks: [number, string][]) => {
+      const t = setup();
+      for (const [x, name] of blocks) t.world.setBlock(x, 1, 5, registry.require(name));
+      t.settle(8, 8);
+      const mesh = t.scene.children.find((o): o is THREE.Mesh => o instanceof THREE.Mesh && !!o.geometry.getAttribute("aSlide"))!;
+      const index = mesh.geometry.index!.array;
+      const color = mesh.geometry.getAttribute("color").array;
+      const alphas = (from: number, count: number) => [...new Set(Array.from(index.slice(from, from + count), (i) => (color[i * 4 + 3]! === 1 ? "opaque" : "clair")))];
+      const materials = [mesh.material].flat() as THREE.Material[];
+      const groups = Array.isArray(mesh.material) ? mesh.geometry.groups : [{ start: 0, count: index.length, materialIndex: 0 }];
+      expect(groups.reduce((n, g) => n + g.count, 0)).toBe(index.length);
+      return groups.map((g) => ({ alphas: alphas(g.start, g.count), transparent: materials[g.materialIndex!]!.transparent, depth: materials[g.materialIndex!]!.depthWrite }));
+    };
+    const clear = { alphas: ["clair"], transparent: true, depth: false };
+    const opaque = { alphas: ["opaque"], transparent: false, depth: true };
+    expect(drawn([2, "base:water_8"])).toEqual([clear]);
+    expect(drawn([2, "base:lava_8"])).toEqual([opaque]);
+    // Lave maillée avant l'eau, puis après : le rangement ne dépend pas de l'ordre.
+    expect(drawn([2, "base:lava_8"], [9, "base:water_8"])).toEqual([clear, opaque]);
+    expect(drawn([2, "base:water_8"], [9, "base:lava_8"], [12, "base:water_4"])).toEqual([clear, opaque]);
+  });
 });

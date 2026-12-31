@@ -52,8 +52,6 @@ const REACH = WATER_PROFILE.reach;
 export const SHADOW_EXTRA = 2;
 /** Largeur maximale d'un passage entre deux blocs alignés : ceux qui le bordent ne font pas d'ombre. */
 export const GAP_MAX = 3;
-/** Pente de l'eau (voir `SheetProfile.slope`). */
-export const SLOPE = WATER_PROFILE.slope;
 
 /** Sens d'arrivée de l'eau d'un pied de chute (bits, dans l'ordre de `HORIZONTAL`) ; 0 si elle n'en a pas, ou tombe de plus d'un bloc. */
 export type Flow = number;

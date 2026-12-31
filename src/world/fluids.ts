@@ -158,7 +158,8 @@ export class FluidSim {
   /** Cellules visqueuses en attente de leur tour, par cadence. */
   private later = new Map<number, Set<number>>();
   /** Cases brûlantes au contact d'un fluide froid, en train de se figer : premier pas et dernier contact. Non sauvegardé. */
-  private cooling = new Map<number, { since: number; last: number }>();
+  /** Cases en train de se figer ; `v` : leur plus grand volume depuis le contact (la nappe de lave, elle, continue de couler). */
+  private cooling = new Map<number, { since: number; last: number; v: number }>();
   /** Cellules trop minces et immobiles : nombre de pas consécutifs. */
   private thinTicks = new Map<number, { n: number; v: number }>();
   /** Nappes explorées (clé de cellule → origine de son eau) ; vidé dès qu'un bloc change de l'extérieur. */
@@ -219,7 +220,7 @@ export class FluidSim {
       this.forget(x, y, z);
       if (this.applying) return;
       const key = keyOf(x, y, z);
-      // La nappe d'eau qui change loin de nos fluides ne nous concerne pas : sinon chacune de ses cases relancerait les cours d'eau.
+      // Une nappe qui change loin de nos fluides ne nous concerne pas : sinon chacune de ses cases relancerait les cours d'eau.
       if (this.isSheetOrAir(previous) && this.isSheetOrAir(next) && !this.oldFluidAround(x, y, z)) {
         this.precise.delete(key);
         return;
@@ -461,11 +462,10 @@ export class FluidSim {
   private due(keys: number[]): number[] {
     return keys.filter((key) => {
       const [x, y, z] = decode(key);
+      const hot = this.hotAt(x, y, z);
+      if (hot && !this.cooling.has(key) && this.coldAround(x, y, z, hot.fluid)) this.cooling.set(key, { since: this.tickCount, last: this.tickCount, v: hot.v });
       const cell = this.read(x, y, z);
       if (cell.kind !== "fluid") return true;
-      if (this.world.registry.fluidDef(cell.fluid)!.hot && !this.cooling.has(key) && this.coldAround(x, y, z, cell.fluid)) {
-        this.cooling.set(key, { since: this.tickCount, last: this.tickCount });
-      }
       const { every } = this.profile(cell.fluid);
       if (this.tickCount % every === 0) return true;
       let set = this.later.get(every);
@@ -504,7 +504,7 @@ export class FluidSim {
     if (id === 0) return precise && precise.v > 0 ? { kind: "fluid", fluid: precise.fluid, v: precise.v, source: false } : EMPTY;
     const fluid = this.world.registry.get(id).fluid;
     if (fluid) {
-      // La nappe d'eau est un obstacle : eau et lave se bloquent sans réagir.
+      // Une nappe est un obstacle (voir `hotAt` pour la lave).
       if (this.isSheet(id)) return BLOCKED;
       if (fluid.source === true) return { kind: "fluid", fluid: fluid.fluid, v: fluid.level / FLUID_LEVELS, source: true };
       const v = precise && precise.fluid === fluid.fluid ? precise.v : fluid.level / FLUID_LEVELS;
@@ -1320,7 +1320,15 @@ export class FluidSim {
     return distances;
   }
 
-  /** Première voisine (par une face) qui porte un fluide froid, ou null. */
+  /** Fluide brûlant de la case, ou null ; la lave, calculée en nappe ailleurs, compte aussi. */
+  private hotAt(x: number, y: number, z: number): { fluid: string; v: number; source: boolean } | null {
+    const cell = this.read(x, y, z);
+    if (cell.kind === "fluid") return this.world.registry.fluidDef(cell.fluid)!.hot ? cell : null;
+    const f = cell.kind === "blocked" && this.world.contains(y) ? this.world.registry.get(this.world.getBlock(x, y, z)).fluid : undefined;
+    return f && this.world.registry.fluidDef(f.fluid)!.hot ? { fluid: f.fluid, v: f.level / FLUID_LEVELS, source: f.source === true } : null;
+  }
+
+  /** Première voisine (par une face) qui porte un fluide froid, ou null. Une nappe d'eau n'en est pas un : elle et la lave se bloquent. */
   private coldAround(x: number, y: number, z: number, fluid: string): { x: number; y: number; z: number; cell: Cell } | null {
     for (const [dx, dy, dz] of AROUND) {
       const cell = this.read(x + dx, y + dy, z + dz);
@@ -1344,8 +1352,8 @@ export class FluidSim {
         continue;
       }
       if (++done > COOL_MAX) break;
-      const here = this.read(x, y, z);
-      if (here.kind !== "fluid" || !this.world.registry.fluidDef(here.fluid)!.hot) {
+      const here = this.hotAt(x, y, z);
+      if (!here) {
         this.cooling.delete(key);
         continue;
       }
@@ -1358,10 +1366,11 @@ export class FluidSim {
         }
         continue;
       }
-      const duration = Math.round(20 + 40 * here.v);
+      state.v = Math.max(state.v, here.v);
+      const duration = Math.round(20 + 40 * state.v);
       const age = this.tickCount - state.since;
       if (age < duration) continue;
-      const obsidian = here.source || here.v >= PRESSURE_FULL;
+      const obsidian = here.source || state.v >= PRESSURE_FULL;
       if (!obsidian && Math.round(here.v * FLUID_LEVELS) < STONE_LEVELS) {
         this.cooling.delete(key);
         this.write(x, y, z, here.fluid, 0);

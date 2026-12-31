@@ -74,12 +74,15 @@ describe("surface de l'eau sous le plafond de sa case", () => {
     expect(all.every((v) => v.up && v.y === WATER_TOP)).toBe(true);
   });
 
-  it("un niveau 15 ne dépasse pas l'eau pleine ; la lave garde sa hauteur", () => {
+  it("un niveau 15 ne dépasse pas l'eau pleine ; la lave pleine s'arrête de même ; un fluide de mod garde sa hauteur", () => {
     const t = scene();
     t.put(4, 0, 4, t.registry.fluidBlock("base:water", FLUID_LEVELS - 1));
     for (let x = 3; x <= 5; x++) for (let z = 3; z <= 5; z++) if (x !== 4 || z !== 4) t.put(x, 0, z, t.stone);
     expect(Math.max(...t.mesh().map((v) => v.y))).toBe(WATER_TOP);
     t.put(4, 0, 4, t.registry.fluidBlock("base:lava", "source"));
+    expect(Math.max(...t.mesh().map((v) => v.y))).toBe(WATER_TOP);
+    t.registry.registerFluid({ name: "m:boue", color: 0x806040, alpha: 1, viscosity: 8, hot: false });
+    t.put(4, 0, 4, t.registry.fluidBlock("m:boue", "source"));
     expect(Math.max(...t.mesh().map((v) => v.y))).toBe(1);
   });
 });

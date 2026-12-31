@@ -1008,12 +1008,21 @@ describe("rendu d'une case qui se vide", () => {
     expect(world.drainingCells("1,0,0")).toEqual([]);
   });
 
-  test("la lave n'est pas concernée", () => {
+  test("un fluide de mod n'est pas concerné ; la lave se vide en un de ses battements, quatre fois plus longs", () => {
     const registry = createDefaultRegistry();
+    registry.registerFluid({ name: "m:boue", color: 0x806040, alpha: 1, viscosity: 8, hot: false });
     const world = new World(registry, () => {});
-    world.setBlock(2, 0, 2, registry.fluidBlock("base:lava", 8));
+    let now = 1000;
+    world.ghostClock = () => now;
+    world.setBlock(2, 0, 2, registry.fluidBlock("m:boue", 8));
     expect(meshChunk(world, world.getChunk(0, 0, 0)).fluid!.sheets.every((s) => s === 0)).toBe(true);
     world.setBlock(2, 0, 2, AIR);
+    expect(world.drainingCells("0,0,0")).toEqual([]);
+    world.setBlock(2, 0, 2, registry.fluidBlock("base:lava", 8));
+    world.setBlock(2, 0, 2, AIR);
+    now += 4 * DRAIN_MS - 1;
+    expect(world.drainingCells("0,0,0")).toHaveLength(1);
+    now += 1;
     expect(world.drainingCells("0,0,0")).toEqual([]);
   });
 

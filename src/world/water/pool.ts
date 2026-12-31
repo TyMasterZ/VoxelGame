@@ -15,7 +15,7 @@ import { FLUID_RANGE, type Viewer } from "../fluids";
 import { nearest } from "../topology";
 import { CUVE_DEPTH, CUVE_SIDE, findShape, SEARCH_SLICE, type Box, type Found, type Holes, type ShapeCells, type Throat } from "./cuve";
 import { HOLE_FLOW, LEAK_FLOW, pressureSteps, volumeAt, type Drain, type Pipe, type Vessel } from "./pressure";
-import { sheet, SLOPE, WATER_PROFILE, type SheetProfile } from "./sheet";
+import { sheet, WATER_PROFILE, type SheetProfile } from "./sheet";
 
 /** Débit d'une source, et plus qu'une chute ou un trou d'arrivée ne tire d'une même source ou d'un même pied. */
 export const FILL_RATE = 96;
@@ -298,7 +298,7 @@ const clamp = (level: number): number => Math.max(0, Math.min(FLUID_LEVELS, leve
  * Distance de chaque colonne aux plus proches de `from`, à vol d'oiseau et au pas de la pente : les fronts sont arrondis, sans les triangles d'une
  * distance en pas. Le parcours de colonne en colonne garde les obstacles contournés ; chacune retient sa colonne de départ. 0 si hors d'atteinte.
  */
-export function distances(cuve: Pick<Cuve, "columns">, from: Iterable<number>, period = 0, slope = SLOPE): number[] {
+export function distances(cuve: Pick<Cuve, "columns">, from: Iterable<number>, period = 0, slope = WATER_PROFILE.slope): number[] {
   const count = cuve.columns.length;
   const out = new Array<number>(count).fill(Infinity);
   const steps = new Array<number>(count).fill(Infinity);

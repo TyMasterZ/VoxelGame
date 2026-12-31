@@ -5,6 +5,7 @@ import { UP_Y, type UpIndex } from "./frames";
 import type { Topology } from "./topology";
 import type { WorldProfile } from "./profile";
 import type { TerrainSpec } from "./terrain";
+import { sheetProfile } from "./water/sheet";
 
 export type ChunkGenerator = (chunk: Chunk) => void;
 
@@ -273,10 +274,16 @@ export class World {
     while (this.contains(top) && this.isFullWater(this.getBlock(x, top, z), f.fluid)) top++;
     const left = this.draining.get(ghostKey(x, top, z));
     const now = this.ghostClock();
-    if (!left?.full || left.until - now < DRAIN_MS - FALL_MS) return;
+    const beat = this.beatMs(f.fluid);
+    if (!left?.full || left.until - now < beat - FALL_MS) return;
     this.undrain(x, top, z);
     if (this.falls.size > DRAIN_MAX) this.falls.clear();
-    for (let cy = y; cy < top; cy++) this.falls.set(ghostKey(x, cy, z), now + DRAIN_MS);
+    for (let cy = y; cy < top; cy++) this.falls.set(ghostKey(x, cy, z), now + beat);
+  }
+
+  /** Durée d'un battement de ce fluide en nappe (ms). */
+  private beatMs(fluid: string): number {
+    return DRAIN_MS * sheetProfile(this.registry.fluidDef(fluid)!.viscosity).every;
   }
 
   private isFullWater(id: number, fluid: string): boolean {
@@ -302,7 +309,7 @@ export class World {
     }
     if (this.draining.size >= DRAIN_MAX) return;
     const key = ghostKey(x, y, z);
-    this.draining.set(key, { x, y, z, id: this.registry.drainedBlock(fluid), until: now + DRAIN_MS, full });
+    this.draining.set(key, { x, y, z, id: this.registry.drainedBlock(fluid), until: now + this.beatMs(fluid), full });
     const chunk = chunkKey(floorDiv(x, CHUNK_SIZE), floorDiv(y, CHUNK_SIZE), floorDiv(z, CHUNK_SIZE));
     let cells = this.drainingByChunk.get(chunk);
     if (!cells) this.drainingByChunk.set(chunk, (cells = new Set()));

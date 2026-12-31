@@ -230,6 +230,6 @@ export function createDefaultRegistry(): BlockRegistry {
   r.register({ name: "base:canal", solid: true, transparent: false, top: 0xb4623c, side: 0x9a5233, bottom: 0x9a5233, canal: true });
   r.register({ name: "base:barrier", solid: true, transparent: true, top: 0, side: 0, bottom: 0, unbreakable: true, barrier: true });
   r.registerFluid({ name: "base:water", color: 0x3a6fd8, alpha: 0.6, viscosity: 1, hot: false, sheet: true });
-  r.registerFluid({ name: "base:lava", color: 0xe8590c, alpha: 1, viscosity: 8, hot: true });
+  r.registerFluid({ name: "base:lava", color: 0xe8590c, alpha: 1, viscosity: 8, hot: true, sheet: true });
   return r;
 }

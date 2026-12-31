@@ -8,7 +8,7 @@ import { CORNERS, DRY, NONE, outline, OUTLINE_SIDES, SOON, WET, type OutlinePiec
 import { createSurface, EDGE_HEIGHT, FALLING, RIM_HEIGHT, type ShownFluid, WATER_TOP } from "./fluidSurface";
 import { FACES, Floats, Indices, srgbToLinear } from "./meshBuffers";
 import { isSpring, type SpringCell } from "./springs";
-import { SLOPE } from "./water/sheet";
+import { sheetProfile } from "./water/sheet";
 import { WATER } from "./water/terrain";
 
 /** Surfaces des fluides d'un chunk : quatre sommets et deux triangles par face. */
@@ -142,7 +142,7 @@ export function createFluidMesher(registry: BlockRegistry, blockAt: (x: number, 
   /** Vrai si l'eau de la case avance encore : assez haute, et pas un bloc qui vient d'être posé. */
   const spreads = (x: number, y: number, z: number, fluid: string): boolean => {
     const f = fluidAt(x, y, z);
-    return f?.fluid === fluid && (f.source === true || f.level > SLOPE) && !block(x, y, z, fluid);
+    return f?.fluid === fluid && (f.source === true || f.level > sheetProfile(registry.fluidDef(fluid)!.viscosity).slope) && !block(x, y, z, fluid);
   };
   /** Valeur d'une case pour le contour de la couche y (voir `fluidOutline.ts`). */
   const stake = (x: number, y: number, z: number, fluid: string, steps = 2): number => {
@@ -400,7 +400,7 @@ export function createFluidMesher(registry: BlockRegistry, blockAt: (x: number, 
     const belowSame = fluidAt(x, y - 1, z)?.fluid === fl.fluid;
     const foams = def.viscosity === 1; // la lave a un courant, sans écume
     const hangs = def.sheet === true && !fl.source && fl.level === FLUID_LEVELS && aboveSame;
-    if (def.sheet && !aboveSame) wet.push(owner);
+    if (def.sheet && !aboveSame) wet.push(owner * 2 + (def.hot ? 1 : 0));
     // Au bord d'une nappe posée, le dessus et les parois suivent le contour lissé.
     let outlined = false;
     let foot = y;

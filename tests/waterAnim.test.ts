@@ -432,6 +432,32 @@ describe("une case n'est masquée que si elle est dessinée", () => {
     expect(seen).toBeGreaterThan(10);
   });
 
+  test("bloc de lave : la flaque de l'eau, quatre fois plus lente ; côte à côte, chacune garde son rythme", () => {
+    /** Instants où chaque flaque est dessinée, de la première à la dernière image. */
+    const seen = (...names: string[]) => {
+      const t = screen();
+      names.forEach((name, i) => t.world.setBlock(4 + 6 * i, 1, 8, t.registry.fluidBlock(name, FLUID_LEVELS)));
+      const spans = names.map(() => [Infinity, -Infinity]);
+      play(t, 10_000, (time) => {
+        const xs = t.flaque().flat().map((p) => p[0]);
+        names.forEach((_, i) => {
+          if (!xs.some((x) => Math.abs(x - 4.5 - 6 * i) < 2.5)) return;
+          spans[i] = [Math.min(spans[i]![0]!, time), Math.max(spans[i]![1]!, time)];
+        });
+      });
+      for (const y of [1, 2]) for (let x = 0; x < CHUNK_SIZE; x++) expect(t.world.getBlock(x, y, 8)).toBe(AIR);
+      vi.restoreAllMocks();
+      return spans.map(([from, to]) => to! - from!);
+    };
+    const [water] = seen("base:water");
+    const [lava] = seen("base:lava");
+    expect(lava! / water!).toBeGreaterThan(3.5);
+    expect(lava! / water!).toBeLessThan(4.5);
+    const [a, b] = seen("base:water", "base:lava");
+    expect(Math.abs(a! - water!)).toBeLessThan(120);
+    expect(Math.abs(b! - lava!)).toBeLessThan(400);
+  });
+
   test("maillages en retard : ni trou entre le bloc qui tombe, la flaque et les blocs", () => {
     const t = screen(undefined, 4);
     t.world.setBlock(8, 4, 8, t.water(16));
@@ -626,16 +652,16 @@ describe("flaque au bord d'un vide", () => {
 
 describe("arrivée dans de l'eau, autres cas", () => {
   /** La goutte est dessinée, descend sans saut ni plaque jusqu'à la surface, puis plus rien. */
-  function enters(t: Screen) {
-    t.world.setBlock(8, 6, 8, t.water(16));
+  function enters(t: Screen, fluid = "base:water", slower = 1) {
+    t.world.setBlock(8, 6, 8, t.registry.fluidBlock(fluid, FLUID_LEVELS));
     const seen: [number, number][] = [];
-    play(t, 3000, () => {
+    play(t, 3000 * slower, () => {
       const y = t.flaque().flat().map((p) => p[1]);
       if (y.length > 0) seen.push([Math.min(...y), Math.max(...y)]);
     });
-    expect(seen.length).toBeGreaterThan(20);
+    expect(seen.length).toBeGreaterThan(20 * slower);
     for (let i = 9; i < seen.length; i++) {
-      expect(seen[i - 1]![1] - seen[i]![1], `image ${i}`).toBeLessThan(0.14);
+      expect(seen[i - 1]![1] - seen[i]![1], `image ${i}`).toBeLessThan(0.14 / slower);
       expect(seen[i]![1] - seen[i - 1]![1], `image ${i}`).toBeLessThan(0.05);
     }
     expect(seen.at(-1)![1] - seen.at(-1)![0]).toBeLessThan(0.2);
@@ -656,6 +682,13 @@ describe("arrivée dans de l'eau, autres cas", () => {
     for (const [x, z] of sources) t.world.setBlock(x!, 1, z!, t.registry.require("base:water_source"));
     play(t, 4000, () => {});
     enters(t);
+  });
+
+  test("bloc de lave dans un lac de lave : même entrée, quatre fois plus lente", () => {
+    const t = screen();
+    for (const x of [7, 8, 9]) for (const z of [7, 8, 9]) t.world.setBlock(x, 1, z, t.registry.require("base:lava_source"));
+    play(t, 12_000, () => {});
+    enters(t, "base:lava", 4);
   });
 
   test("canal en eau", () => {
@@ -847,7 +880,7 @@ describe("rideau et nappe du pied", () => {
 
   /** Triangles du maillage animé avec leurs normales et leur couleur. */
   function detailed(t: Screen): Triangle[] {
-    const mesh = (t.renderer as unknown as { puddles: { mesh: THREE.Mesh | null } }).puddles.mesh;
+    const mesh = (t.renderer as unknown as { puddles: { mesh: THREE.Mesh | null }[] }).puddles[0]!.mesh;
     if (!mesh?.visible) return [];
     const g = mesh.geometry;
     const [at, normal, color] = ["position", "normal", "color"].map((n) => g.getAttribute(n).array as Float32Array) as [Float32Array, Float32Array, Float32Array];

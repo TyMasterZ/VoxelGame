@@ -1,6 +1,6 @@
 import { AIR, FLUID_LEVELS, type BlockDef } from "../blocks";
 
-/** Fluide de nappe par défaut ; la lave et les fluides des mods gardent l'ancien moteur. */
+/** Fluide de nappe par défaut ; la lave en est un autre, les fluides des mods gardent l'ancien moteur. */
 export const WATER = "base:water";
 
 /**

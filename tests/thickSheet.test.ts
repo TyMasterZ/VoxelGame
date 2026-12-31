@@ -228,3 +228,75 @@ describe("eau et fluide épais", () => {
     expect(saved.engine.water.activeCount + saved.gel.activeCount).toBe(0);
   });
 });
+
+describe("lave du jeu", () => {
+  /** Une case de lave et une d'acide (fluide de mod froid) face à face dans une rigole fermée. */
+  function contact(lava: string) {
+    const registry = createDefaultRegistry();
+    registry.registerFluid({ name: "m:acide", color: 0x33ff44, alpha: 0.6, viscosity: 1, hot: false });
+    const stone = registry.require("base:stone");
+    const world = new World(registry, () => {});
+    for (let y = -1; y <= 1; y++) for (let z = -1; z <= 1; z++) for (let x = -1; x <= 2; x++) world.setBlock(x, y, z, stone);
+    const engine = new FluidEngine(world);
+    world.setBlock(0, 0, 0, registry.require(lava));
+    world.setBlock(1, 0, 0, registry.require("m:acide_16"));
+    const name = (x: number) => registry.get(world.getBlock(x, 0, 0)).name;
+    const until = (steps: number) => {
+      for (let i = 0; i < steps; i++) if ((engine.step(), !name(0).startsWith("base:lava"))) return i + 1;
+      return undefined;
+    };
+    return { registry, world, engine, name, until, stone };
+  }
+
+  test.each(["base:lava_source", "base:lava_16"])("%s au contact d'un fluide froid de mod : de l'obsidienne, et lui perd un niveau", (lava) => {
+    const t = contact(lava);
+    expect(t.until(200)).toBe(61);
+    expect(t.name(0)).toBe("base:obsidian");
+    expect(t.name(1)).toBe("m:acide_15");
+  });
+
+  test("contact rompu avant la fin : la source reste", () => {
+    const t = contact("base:lava_source");
+    expect(t.until(40)).toBeUndefined();
+    t.world.setBlock(1, 0, 0, t.stone);
+    expect(t.until(200)).toBeUndefined();
+    expect(t.name(0)).toBe("base:lava_source");
+  });
+
+  test("la nappe d'une source s'arrête sur une croûte de pierre quand un fluide de mod arrive", () => {
+    const registry = createDefaultRegistry();
+    registry.registerFluid({ name: "m:acide", color: 0x33ff44, alpha: 0.6, viscosity: 1, hot: false });
+    const stone = registry.require("base:stone");
+    const world = new World(registry, (chunk) => {
+      for (let y = 0; y < CHUNK_SIZE; y++) for (let z = 0; z < CHUNK_SIZE; z++) for (let x = 0; x < CHUNK_SIZE; x++) if (chunk.cy < 0) chunk.set(x, y, z, stone);
+    });
+    const engine = new FluidEngine(world);
+    world.setBlock(0, 0, 0, registry.fluidBlock("base:lava", "source"));
+    for (let i = 0; i < 200; i++) engine.step();
+    expect(registry.get(world.getBlock(5, 0, 0)).name).toBe("base:lava_1");
+    world.setBlock(8, 0, 0, registry.fluidBlock("m:acide", "source"));
+    for (let i = 0; i < 3000; i++) engine.step();
+    const names = [0, 1, 2, 3, 4, 5].map((x) => registry.get(world.getBlock(x, 0, 0)).name);
+    expect(names[0]).toBe("base:lava_source");
+    expect(names).toContain("base:stone");
+    // Tout est au repos : la croûte ne grandit plus.
+    engine.drainChanges();
+    for (let i = 0; i < 400; i++) engine.step();
+    expect(engine.drainChanges()).toEqual([]);
+  });
+
+  test("lac de lave finie d'une ancienne partie : il se retire, sa source reste", () => {
+    const registry = createDefaultRegistry();
+    const stone = registry.require("base:stone");
+    const world = new World(registry, (chunk) => {
+      for (let y = 0; y < CHUNK_SIZE; y++) for (let z = 0; z < CHUNK_SIZE; z++) for (let x = 0; x < CHUNK_SIZE; x++) if (chunk.cy < 0) chunk.set(x, y, z, stone);
+    });
+    for (let x = 0; x < 6; x++) for (let z = 0; z < 6; z++) world.setBlock(x, 0, z, registry.fluidBlock("base:lava", 9));
+    world.setBlock(12, 0, 12, registry.fluidBlock("base:lava", "source"));
+    const engine = new FluidEngine(world);
+    for (let i = 0; i < 1200; i++) engine.step();
+    expect(world.getBlock(2, 0, 2)).toBe(AIR);
+    expect(registry.get(world.getBlock(12, 0, 12)).name).toBe("base:lava_source");
+    expect(registry.get(world.getBlock(11, 0, 12)).fluid?.level).toBe(13);
+  });
+});

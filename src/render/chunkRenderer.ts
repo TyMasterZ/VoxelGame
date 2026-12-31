@@ -120,16 +120,35 @@ vec4 withCurrent(vec4 color) {
 }
 `;
 
+/** Range les faces opaques après les translucides ; renvoie le nombre d'indices de ces dernières. */
+function opaqueLast(fluid: NonNullable<MeshData["fluid"]>): number {
+  const { colors, indices, faceCount } = fluid;
+  const isOpaque = (face: number): boolean => colors[face * 16 + 3] === 1;
+  let clear = 0;
+  for (let f = 0; f < faceCount; f++) if (!isOpaque(f)) clear++;
+  if (clear === 0 || clear === faceCount) return clear * 6;
+  const from = indices.slice();
+  let [low, high] = [0, clear * 6];
+  for (let f = 0; f < faceCount; f++) {
+    const face = from.subarray(f * 6, f * 6 + 6);
+    indices.set(face, isOpaque(f) ? high : low);
+    if (isOpaque(f)) high += 6;
+    else low += 6;
+  }
+  return clear * 6;
+}
+
 export class ChunkRenderer {
   private entries = new Map<Key, Entry>();
   /** Les seuls chunks qui ont des sources à faire bouillonner. */
   private springEntries = new Map<Key, Entry>();
   private material: THREE.MeshLambertMaterial;
-  private fluidMaterial: THREE.MeshLambertMaterial;
+  /** Matières des fluides translucides, et des opaques (la lave) : celles-ci cachent ce qui est derrière elles. */
+  private fluidMaterials: [clear: THREE.MeshLambertMaterial, opaque: THREE.MeshLambertMaterial];
   private remesh = new Set<Key>();
   private fluidUniforms = { uTime: { value: 0 } };
-  /** Chutes et flaques des blocs d'eau posés, dessinées à part. */
-  private puddles!: PuddleSheet;
+  /** Chutes et flaques des blocs posés, dessinées à part, un par fluide en nappe. */
+  private readonly puddles: PuddleSheet[];
   /** Champ de vision (sphère de rayon vue + 1), recalculé seulement quand le joueur change de chunk ou de distance de vue. */
   private visible = new Map<Key, Visible>();
   private center: { cx: number; cy: number; cz: number; vd: number } | null = null;
@@ -158,9 +177,15 @@ export class ChunkRenderer {
     this.pool = options.pool && !options.pool.failed ? options.pool : null;
     if (this.pool) this.pool.onFailure = (reason) => this.dropPool(reason);
     this.material = new THREE.MeshLambertMaterial({ vertexColors: true, map: options.atlas ?? null });
-    this.fluidMaterial = new THREE.MeshLambertMaterial({ vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide });
+    this.fluidMaterials = [this.fluidMaterial(false), this.fluidMaterial(true)];
+    const { registry } = world;
+    this.puddles = registry.fluidNames.filter((name) => registry.fluidDef(name)!.sheet).map((name) => new PuddleSheet(scene, world, this.fluidMaterials[registry.fluidDef(name)!.alpha < 1 ? 0 : 1], name));
+  }
+
+  private fluidMaterial(opaque: boolean): THREE.MeshLambertMaterial {
+    const material = new THREE.MeshLambertMaterial({ vertexColors: true, transparent: !opaque, depthWrite: opaque, side: THREE.DoubleSide });
     // Les sommets de surface glissent de leur ancienne hauteur à la nouvelle (~0,12 s) et ondulent très légèrement.
-    this.fluidMaterial.onBeforeCompile = (shader) => {
+    material.onBeforeCompile = (shader) => {
       shader.uniforms.uTime = this.fluidUniforms.uTime;
       shader.vertexShader = shader.vertexShader
         .replace("#include <common>", "#include <common>\nattribute float aPrev;\nattribute float aBirth;\nattribute float aTop;\nattribute vec3 aFlow;\nattribute float aTrait;\nattribute float aSheet;\nattribute vec2 aSlide;\nvarying vec3 vFlow;\nvarying vec3 vWater;\nvarying float vTrait;\nuniform float uTime;")
@@ -190,7 +215,7 @@ export class ChunkRenderer {
         // La lave luit : sa couleur s'ajoute à la lumière reçue.
         .replace("#include <emissivemap_fragment>", "#include <emissivemap_fragment>\nif (vTrait < 0.0) totalEmissiveRadiance += 0.6 * diffuseColor.rgb;");
     };
-    this.puddles = new PuddleSheet(scene, world, this.fluidMaterial);
+    return material;
   }
 
   /** Nombre de chunks qui ont un maillage affiché. */
@@ -230,8 +255,9 @@ export class ChunkRenderer {
   update(px: number, py: number, pz: number): void {
     this.refresh(px, py, pz);
     // Après les maillages de l'image : une flaque est dessinée dès que ses blocs sont masqués.
-    const released = this.puddles.update(performance.now() / 1000, (x, y, z) => this.visible.get(renderKey(Math.floor(x / CHUNK_SIZE), Math.floor(y / CHUNK_SIZE), Math.floor(z / CHUNK_SIZE)))?.place);
-    for (const [x, y, z] of released) {
+    const now = performance.now() / 1000;
+    const placeOf = (x: number, y: number, z: number): Placement | undefined => this.visible.get(renderKey(Math.floor(x / CHUNK_SIZE), Math.floor(y / CHUNK_SIZE), Math.floor(z / CHUNK_SIZE)))?.place;
+    for (const [x, y, z] of this.puddles.flatMap((p) => p.update(now, placeOf))) {
       const key = renderKey(Math.floor(x / CHUNK_SIZE), Math.floor(y / CHUNK_SIZE), Math.floor(z / CHUNK_SIZE));
       if (this.visible.has(key)) this.remesh.add(key);
     }
@@ -502,28 +528,29 @@ export class ChunkRenderer {
     if (old) this.dispose(key, old);
     let fluid: THREE.Mesh | undefined;
     let motion: FluidMotion | undefined;
-    if (this.puddles.size > 0) {
-      this.puddles.applied(cx, cy, cz, performance.now() / 1000);
-      for (const [x, y, z] of this.puddles.sunk(cx, cy, cz))
+    const posed = this.puddles.filter((p) => p.size > 0);
+    for (const p of posed) {
+      p.applied(cx, cy, cz, performance.now() / 1000);
+      for (const [x, y, z] of p.sunk(cx, cy, cz))
         for (let i = 0; i < 4; i++) {
-          const corner = ((y * 17 + z + (i >> 1)) * 17 + x + (i & 1)) * 2;
+          const corner = ((y * 17 + z + (i >> 1)) * 17 + x + (i & 1)) * 2 + (p.hot ? 1 : 0);
           if (previous?.has(corner)) previous.set(corner, { prev: y, cur: y, birth: 0, pace: 1, sheet: true });
         }
     }
     if (data.fluid) {
       const now = performance.now() / 1000;
-      if (this.puddles.size > 0) this.calm(data.fluid, cx, cy, cz);
+      for (const p of posed) this.calm(p, data.fluid, cx, cy, cz);
       const animated = animate(
         data.fluid,
         old?.motion,
         old !== undefined,
         (dx, dz) => this.motionOf(cx + dx, cy, cz + dz),
         now,
-        this.puddles.size > 0 ? (tops) => this.delayRises(tops, previous, cx, cy, cz, now) : undefined,
+        posed.length > 0 ? (tops) => posed.forEach((p) => this.delayRises(p, tops, previous, cx, cy, cz, now)) : undefined,
       );
       motion = animated.motion;
       const { aPrev, aBirth, aTop, aSheet, aSlide } = animated.attributes;
-      if (this.puddles.size > 0) this.hidePuddles(data.fluid, cx, cy, cz);
+      if (posed.length > 0) this.hidePuddles(posed, data.fluid, cx, cy, cz);
       const fg = new THREE.BufferGeometry();
       fg.setAttribute("position", new THREE.BufferAttribute(data.fluid.positions, 3));
       fg.setAttribute("normal", new THREE.BufferAttribute(data.fluid.normals, 3));
@@ -537,7 +564,13 @@ export class ChunkRenderer {
       fg.setAttribute("aSlide", new THREE.BufferAttribute(aSlide, 2));
       fg.setIndex(new THREE.BufferAttribute(data.fluid.indices, 1));
       fg.computeBoundingSphere();
-      fluid = new THREE.Mesh(fg, this.fluidMaterial);
+      const clear = opaqueLast(data.fluid);
+      const total = data.fluid.indices.length;
+      if (clear > 0 && clear < total) {
+        fg.addGroup(0, clear, 0);
+        fg.addGroup(clear, total - clear, 1);
+      }
+      fluid = new THREE.Mesh(fg, clear === total ? this.fluidMaterials[0] : clear === 0 ? this.fluidMaterials[1] : this.fluidMaterials);
       fluid.matrixAutoUpdate = false;
       fluid.renderOrder = 1;
       this.place(fluid, cx, cy, cz, place);
@@ -564,22 +597,22 @@ export class ChunkRenderer {
   }
 
   /** Sous un bloc qui tombe dans de l'eau, la surface garde sa hauteur jusqu'à son entrée. */
-  private calm(fluid: NonNullable<MeshData["fluid"]>, cx: number, cy: number, cz: number): void {
+  private calm(posed: PuddleSheet, fluid: NonNullable<MeshData["fluid"]>, cx: number, cy: number, cz: number): void {
     for (let i = 0; i < fluid.tops.length; i++) {
       const k = fluid.tops[i]!;
       const y = fluid.positions[i * 3 + 1]!;
-      if (k < 0 || k >= HANG_KEY || !Number.isInteger(y)) continue;
-      const height = this.puddles.calm(cx * CHUNK_SIZE + fluid.positions[i * 3]!, cy * CHUNK_SIZE + y, cz * CHUNK_SIZE + fluid.positions[i * 3 + 2]!);
+      if (k < 0 || k >= HANG_KEY || !Number.isInteger(y) || fluid.traits[i]! < 0 !== posed.hot) continue;
+      const height = posed.calm(cx * CHUNK_SIZE + fluid.positions[i * 3]!, cy * CHUNK_SIZE + y, cz * CHUNK_SIZE + fluid.positions[i * 3 + 2]!);
       if (height !== undefined) fluid.positions[i * 3 + 1] = height - cy * CHUNK_SIZE;
     }
   }
 
   /** Près d'un bloc qui s'enfonce, les surfaces qui changent suivent son entrée dans l'eau. */
-  private delayRises(tops: Map<number, FluidTop>, previous: ReadonlyMap<number, FluidTop> | undefined, cx: number, cy: number, cz: number, now: number): void {
+  private delayRises(posed: PuddleSheet, tops: Map<number, FluidTop>, previous: ReadonlyMap<number, FluidTop> | undefined, cx: number, cy: number, cz: number, now: number): void {
     for (const [key, top] of tops) {
-      if (top.birth !== now) continue;
+      if (top.birth !== now || (key % 2 === 1) !== posed.hot) continue;
       const corner = Math.floor(key / 2);
-      const rise = this.puddles.rise(cx * CHUNK_SIZE + (corner % 17), cy * CHUNK_SIZE + Math.floor(corner / (17 * 17)), cz * CHUNK_SIZE + (Math.floor(corner / 17) % 17), now);
+      const rise = posed.rise(cx * CHUNK_SIZE + (corner % 17), cy * CHUNK_SIZE + Math.floor(corner / (17 * 17)), cz * CHUNK_SIZE + (Math.floor(corner / 17) % 17), now);
       if (!rise) continue;
       top.birth = rise.birth;
       top.seconds = rise.seconds;
@@ -590,14 +623,15 @@ export class ChunkRenderer {
   }
 
   /** Les faces d'eau d'une chute ou d'une flaque ne sont pas dessinées (triangles nuls) : leur maillage animé les remplace. */
-  private hidePuddles(fluid: NonNullable<MeshData["fluid"]>, cx: number, cy: number, cz: number): void {
-    const hidden = (x: number, y: number, z: number): boolean => this.puddles.hide(cx * CHUNK_SIZE + x, cy * CHUNK_SIZE + y, cz * CHUNK_SIZE + z);
+  private hidePuddles(posed: readonly PuddleSheet[], fluid: NonNullable<MeshData["fluid"]>, cx: number, cy: number, cz: number): void {
+    const hidden = (hot: boolean, x: number, y: number, z: number): boolean => posed.some((p) => p.hot === hot && p.hide(cx * CHUNK_SIZE + x, cy * CHUNK_SIZE + y, cz * CHUNK_SIZE + z));
     fluid.cells.forEach((cell, i) => {
       const [x, y, z] = [cell % CHUNK_SIZE, Math.floor(cell / (CHUNK_SIZE * CHUNK_SIZE)), Math.floor(cell / CHUNK_SIZE) % CHUNK_SIZE];
       // Un angle rentrant, sur une case sèche, suit l'eau qu'il borde : elle est au coin d'où part son éventail, derrière ses parois.
       const [hx, hz] = [0, 2].map((axis) => Math.round((fluid.normals[i * 12 + 1] === 1 ? fluid.positions[i * 12 + axis]! : (fluid.positions[i * 12 + axis]! + fluid.positions[i * 12 + 3 + axis]!) / 2 - 0.3 * fluid.normals[i * 12 + axis]!))) as [number, number];
+      const hot = fluid.traits[i * 4]! < 0;
       const shore = this.world.shownBlock(cx * CHUNK_SIZE + x, cy * CHUNK_SIZE + y, cz * CHUNK_SIZE + z) === AIR;
-      if (shore ? [0, 1, 2, 3].some((k) => [y, y - 1].some((cy) => hidden(hx - (k & 1), cy, hz - (k >> 1)))) : hidden(x, y, z)) fluid.indices.fill(i * 4, i * 6, i * 6 + 6);
+      if (shore ? [0, 1, 2, 3].some((k) => [y, y - 1].some((cy) => hidden(hot, hx - (k & 1), cy, hz - (k >> 1)))) : hidden(hot, x, y, z)) fluid.indices.fill(i * 4, i * 6, i * 6 + 6);
     });
   }
 
