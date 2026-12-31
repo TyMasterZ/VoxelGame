@@ -15,7 +15,7 @@ import { FLUID_RANGE, type Viewer } from "../fluids";
 import { nearest } from "../topology";
 import { CUVE_DEPTH, CUVE_SIDE, findShape, SEARCH_SLICE, type Box, type Found, type Holes, type ShapeCells, type Throat } from "./cuve";
 import { HOLE_FLOW, LEAK_FLOW, pressureSteps, volumeAt, type Drain, type Pipe, type Vessel } from "./pressure";
-import { REACH, sheet, SLOPE } from "./sheet";
+import { sheet, SLOPE, WATER_PROFILE, type SheetProfile } from "./sheet";
 
 /** Débit d'une source, et plus qu'une chute ou un trou d'arrivée ne tire d'une même source ou d'un même pied. */
 export const FILL_RATE = 96;
@@ -68,9 +68,12 @@ const SLICE = 8192;
 /** Coût par pas de l'aperçu des écoulements après un reliage. */
 const PREVIEW_SLICE = 2048;
 
-/** Case où l'eau retombe (1 : filet à la paroi) avec `head` seizièmes au-dessus de la sortie, la forme en place retombant à `current`. */
-export function jetReach(head: number, kind: keyof typeof JET_HEADS, current: number): number {
-  return JET_HEADS[kind].reduce((reach, threshold, i) => (head >= (current >= i + 2 ? threshold - JET_HYSTERESIS : threshold) ? i + 2 : reach), 1);
+/**
+ * Case où l'eau retombe (1 : filet à la paroi) avec `head` seizièmes au-dessus de la sortie, la forme en place retombant à `current`.
+ * `thick` : épaisseur du fluide (voir `SheetProfile`).
+ */
+export function jetReach(head: number, kind: keyof typeof JET_HEADS, current: number, thick = 1): number {
+  return JET_HEADS[kind].reduce((reach, threshold, i) => (head >= (current >= i + 2 ? thick * threshold - JET_HYSTERESIS : thick * threshold) ? i + 2 : reach), 1);
 }
 
 /** Eau qui arrive dans une case : la source ou le pied dont elle vient, et son niveau. */
@@ -295,7 +298,7 @@ const clamp = (level: number): number => Math.max(0, Math.min(FLUID_LEVELS, leve
  * Distance de chaque colonne aux plus proches de `from`, à vol d'oiseau et au pas de la pente : les fronts sont arrondis, sans les triangles d'une
  * distance en pas. Le parcours de colonne en colonne garde les obstacles contournés ; chacune retient sa colonne de départ. 0 si hors d'atteinte.
  */
-export function distances(cuve: Pick<Cuve, "columns">, from: Iterable<number>, period = 0): number[] {
+export function distances(cuve: Pick<Cuve, "columns">, from: Iterable<number>, period = 0, slope = SLOPE): number[] {
   const count = cuve.columns.length;
   const out = new Array<number>(count).fill(Infinity);
   const steps = new Array<number>(count).fill(Infinity);
@@ -316,7 +319,7 @@ export function distances(cuve: Pick<Cuve, "columns">, from: Iterable<number>, p
         queue.push(next);
       }
       const [x, , z] = at[next]!;
-      const far = Math.round(SLOPE * Math.hypot(nearest(x - ox, period), nearest(z - oz, period))) / SLOPE;
+      const far = Math.round(slope * Math.hypot(nearest(x - ox, period), nearest(z - oz, period))) / slope;
       if (far < out[next]!) {
         out[next] = far;
         origin[next] = origin[current]!;
@@ -443,6 +446,10 @@ export class Pools {
     return this.queue.size + this.writes.size + (this.moving || this.unlinked || this.work || this.search || this.preview ? 1 : 0);
   }
 
+  private get profile(): SheetProfile {
+    return this.host.profile ?? WATER_PROFILE;
+  }
+
   /** Vrai tant que des cuves restent à chercher ou à relier : leurs écoulements ne sont pas encore connus. */
   get detecting(): boolean {
     return this.queue.size > 0 || this.unlinked || this.search !== undefined || this.preview !== undefined;
@@ -471,14 +478,15 @@ export class Pools {
         }
         return news;
       };
-      const around = CUVE_SIDE + REACH;
+      const { reach } = this.profile;
+      const around = CUVE_SIDE + reach;
       for (const key of this.search ? [this.search.key, ...this.queue] : this.queue) {
         const [kx, ky, kz] = decode(key);
         // La lecture de la colonne n'est faite que si la case peut marquer une tuile de plus.
         const area = [kx - around, kx + around, kz - around, kz + around] as const;
         if (!this.byCell.has(key) && mark(...area, false) && this.canalUnder(kx, ky, kz)) mark(...area);
       }
-      for (const [x0, x1, , , z0, z1] of this.fresh) mark(x0 - REACH - 1, x1 + REACH + 1, z0 - REACH - 1, z1 + REACH + 1);
+      for (const [x0, x1, , , z0, z1] of this.fresh) mark(x0 - reach - 1, x1 + reach + 1, z0 - reach - 1, z1 + reach + 1);
     }
     return this.waiting.has(keyOf(Math.floor(x / WAIT_TILE), 0, Math.floor(z / WAIT_TILE)));
   }
@@ -681,6 +689,36 @@ export class Pools {
     if (cuve || this.throats.has(key) || (this.host.contains(y - 1) && this.byCell.has(keyOf(x, y - 1, z)))) this.moving = true;
   }
 
+  /** Vrai si la case est dans la boîte, ou à 2 cases au plus. */
+  private inBox(box: Box, x: number, y: number, z: number): boolean {
+    return (
+      y >= box[2] - 2 && y <= box[3] + 2 &&
+      Math.abs(nearest(x - (box[0] + box[1]) / 2, this.period)) <= (box[1] - box[0]) / 2 + 2 &&
+      Math.abs(nearest(z - (box[4] + box[5]) / 2, this.period)) <= (box[5] - box[4]) / 2 + 2
+    );
+  }
+
+  /**
+   * Vrai si un bloc changé en (x, y, z) peut toucher ce que les cuves ont lu (cuves, recherches), un jet, ou la nappe d'un écoulement, qui lit
+   * sa couche et les deux d'en dessous.
+   */
+  reads(x: number, y: number, z: number): boolean {
+    const inside = (box: Box) => this.inBox(box, x, y, z);
+    const { reach } = this.profile;
+    return (
+      this.cuves.some((cuve) => inside(cuve.box)) ||
+      this.misses.some((miss) => inside(miss.box)) ||
+      (!!this.search && inside(this.search.box)) ||
+      this.nearExit(x, y, z) ||
+      [...this.out.values()].some((o) => o.y >= y && o.y <= y + 2 && Math.abs(nearest(x - o.x, this.period)) + Math.abs(nearest(z - o.z, this.period)) <= reach)
+    );
+  }
+
+  /** Les couches lues sans plafond sont oubliées : un bloc a changé à l'écart des cuves. */
+  forgetSky(): void {
+    this.sky.clear();
+  }
+
   /**
    * Bloc changé : les cuves qui l'ont lu sont relues, et les recherches sans résultat oubliées. `terrain` : un bloc de canal ou naturel, pas une
    * source.
@@ -705,10 +743,7 @@ export class Pools {
       while (this.work) this.advance(Infinity);
       this.forfeit(keyOf(at.x, y, at.z));
     }
-    const near = (box: Box) =>
-      y >= box[2] - 2 && y <= box[3] + 2 &&
-      Math.abs(nearest(x - (box[0] + box[1]) / 2, this.period)) <= (box[1] - box[0]) / 2 + 2 &&
-      Math.abs(nearest(z - (box[4] + box[5]) / 2, this.period)) <= (box[5] - box[4]) / 2 + 2;
+    const near = (box: Box) => this.inBox(box, x, y, z);
     this.misses = this.misses.filter((m) => {
       if (!near(m.box)) return true;
       for (const key of m.keys) this.missed.delete(key);
@@ -1396,7 +1431,7 @@ export class Pools {
       for (const c of col.near) if (c >= 0) near = Math.max(near, top[c]!, top[c]! < roof[c]! ? -Infinity : this.surface(cuve).height);
       const base = Math.max(FLUID_LEVELS * col.floor, near);
       if (near === -Infinity || top[i]! < base + FLUID_LEVELS) return;
-      standing.set(i, Math.min(base + SLOPE, Math.max(cuve.limit, FLUID_LEVELS * col.floor)));
+      standing.set(i, Math.min(base + this.profile.slope, Math.max(cuve.limit, FLUID_LEVELS * col.floor)));
     });
     for (const [i, height] of standing) top[i] = height;
     // La chute d'une source posée en hauteur ne mesure pas la surface : sa colonne s'arrête à la hauteur des voisines.
@@ -1808,7 +1843,7 @@ export class Pools {
     // La forme en place : d'après les cases mouillées (les niveaux suivent la cuve), à la langue d'avant comme au chargement.
     let current = forms.length + 1;
     while (current > 1 && !(forms[current - 2]!.every((_, i) => level(cell(i + 1, y)) > 0) && level(cell(current, y - 1)) > 0)) current--;
-    const n = Math.min(jetReach(head, kind, current), room);
+    const n = Math.min(jetReach(head, kind, current, this.profile.thick), room);
     if (n < 2) return none;
     const tongue: [number, number][] = forms[n - 2]!.map((l, i) => [cell(i + 1, y)!, Math.min(l, beyondFilm(film, i + 1))]);
     return { at: cell(n, y - 1)!, tongue };
@@ -1876,7 +1911,7 @@ export class Pools {
   }
 
   /**
-   * Front des sources posées au fond : comme dehors, une case de plus par battement et les mêmes niveaux (`sheet`), puis un film de `SLOPE`
+   * Front des sources posées au fond : comme dehors, une case de plus par battement et les mêmes niveaux (`sheet`), puis un film d'une pente
    * jusqu'aux parois. Renvoie les cases à écrire et le nombre de sources qui s'étalent encore.
    *
    * Il ne court que tant qu'une case de sa couche est sèche, et que les fuites au ras du fond ne l'emportent pas sur l'apport : sous un bloc d'eau,
@@ -1888,6 +1923,7 @@ export class Pools {
     let springs = 0;
     const { sourced } = this.measure(cuve);
     const has = (key: number) => cuve.water.has(key) || cuve.sources.has(key);
+    const { slope, reach } = this.profile;
     cuve.columns.forEach((col, i) => {
       if (sourced[i] === 0 || s.falls.has(i)) return;
       const foot = col.keys[0]!;
@@ -1908,13 +1944,13 @@ export class Pools {
       };
       /** Cases de la couche : leur pas depuis le pied et le niveau visé. */
       const cells = new Map([[foot, { step: 0, level: FLUID_LEVELS }]]);
-      for (const [key, level] of sheet(this.host, x, y, z, FLUID_LEVELS)) if (has(key)) cells.set(key, { step: (FLUID_LEVELS - level) / SLOPE, level });
+      for (const [key, level] of sheet(this.host, x, y, z, FLUID_LEVELS)) if (has(key)) cells.set(key, { step: (FLUID_LEVELS - level) / slope, level });
       // Un `Set` de parcours : les cases du film s'ajoutent derrière celles de la nappe, rangées par pas.
       const queue = [...cells.keys()].sort((a, b) => cells.get(a)!.step - cells.get(b)!.step);
       for (let n = 0; n < queue.length; n++) {
         for (const next of beside(queue[n]!)) {
           if (cells.has(next)) continue;
-          cells.set(next, { step: Math.max(cells.get(queue[n]!)!.step, REACH) + 1, level: SLOPE });
+          cells.set(next, { step: Math.max(cells.get(queue[n]!)!.step, reach) + 1, level: slope });
           queue.push(next);
         }
       }
@@ -1931,7 +1967,7 @@ export class Pools {
         });
         if (reached) next.push([key, goal, step]);
       }
-      if (next.some(([, , step]) => step <= REACH)) next = next.filter(([, , step]) => step <= REACH);
+      if (next.some(([, , step]) => step <= reach)) next = next.filter(([, , step]) => step <= reach);
       for (const [key, goal] of next) writes.set(key, Math.max(goal, writes.get(key) ?? 0));
       if (next.length > 0) springs += sourced[i]!;
     });
@@ -1948,7 +1984,7 @@ export class Pools {
     const n = this.whole(cuve, amount);
     if (n === 0) return true;
     const flat = cuve.sources.size > 0 || cuve.columns.every((col) => (cuve.water.get(col.keys[0]!) ?? FLUID_LEVELS) > 0);
-    const d = flat ? [] : distances(cuve, s.entries, this.period);
+    const d = flat ? [] : distances(cuve, s.entries, this.period, this.profile.slope);
     // Les cases déjà au plus haut ne bougent plus : elles ne sont pas parcourues.
     let fixed = 0;
     const cells: { key: number; base: number; top: number; now: number }[] = [];
@@ -1956,13 +1992,13 @@ export class Pools {
       const top = clamp(s.cap - FLUID_LEVELS * c.y);
       const now = cuve.water.get(c.key)!;
       if (now >= top) fixed += now;
-      else cells.push({ key: c.key, base: FLUID_LEVELS * c.y + SLOPE * (d[c.column] ?? 0), top, now });
+      else cells.push({ key: c.key, base: FLUID_LEVELS * c.y + this.profile.slope * (d[c.column] ?? 0), top, now });
     }
     const at = (c: (typeof cells)[number], height: number) => Math.max(c.now, Math.min(c.top, clamp(height - c.base)));
     const under = (height: number) => cells.reduce((sum, c) => sum + at(c, height), 0);
     const goal = cuve.volume + n - fixed;
     const low = FLUID_LEVELS * Math.min(...cuve.columns.map((col) => col.floor));
-    const high = FLUID_LEVELS * (cuve.rim + 1) + SLOPE * cuve.columns.length;
+    const high = FLUID_LEVELS * (cuve.rim + 1) + this.profile.slope * cuve.columns.length;
     const height = goal >= under(high) ? high : heightFor(under, goal, low, high);
     const rest = height === high ? 0 : goal - under(height);
     // Le reste va aux cases les plus basses de la pente : une par colonne au plus, seules à ranger.
@@ -1981,7 +2017,7 @@ export class Pools {
    */
   private drain(s: State, amount: number): boolean {
     const { cuve } = s;
-    const d = distances(cuve, s.sinks, this.period);
+    const d = distances(cuve, s.sinks, this.period, this.profile.slope);
     // La chute d'en dehors reste debout ; la colonne d'une source descend avec les autres.
     const sourced = this.measure(cuve).sourced;
     const n = -this.whole(cuve, -amount);
@@ -1990,7 +2026,7 @@ export class Pools {
       .filter((c) => !s.falls.has(c.column) && !(s.feeders.has(c.column) && sourced[c.column] === 0) && !(sourced[c.column]! > 0 && this.trickling(cuve, c.key)))
       .map((c) => {
         const now = cuve.water.get(c.key)!;
-        return { key: c.key, base: FLUID_LEVELS * c.y + SLOPE * d[c.column]!, keep: Math.min(now, clamp(s.drainTo - FLUID_LEVELS * c.y)), now };
+        return { key: c.key, base: FLUID_LEVELS * c.y + this.profile.slope * d[c.column]!, keep: Math.min(now, clamp(s.drainTo - FLUID_LEVELS * c.y)), now };
       })
       .filter((c) => c.now > c.keep);
     if (n === 0) return cells.length > 0;
@@ -1999,7 +2035,7 @@ export class Pools {
     const goal = cells.reduce((sum, c) => sum + c.now, 0) - n;
     const low = FLUID_LEVELS * Math.min(...cuve.columns.map((col) => col.floor));
     const done = goal <= under(low);
-    const height = done ? low : heightFor(under, goal, low, FLUID_LEVELS * (cuve.rim + 1) + SLOPE * cuve.columns.length);
+    const height = done ? low : heightFor(under, goal, low, FLUID_LEVELS * (cuve.rim + 1) + this.profile.slope * cuve.columns.length);
     const rest = done ? 0 : goal - under(height);
     const more = new Set(cells.filter((c) => at(c, height + 1) > at(c, height)).sort((a, b) => b.base - a.base).slice(0, Math.max(0, rest)));
     let changed = false;
@@ -2038,7 +2074,7 @@ export class Pools {
         const c = this.host.canon(x + dx, z + dz);
         if (!c) return false;
         const next = keyOf(c.x, y, c.z);
-        return (cuve.sources.has(next) ? FLUID_LEVELS : (cuve.water.get(next) ?? 0)) > level + SLOPE;
+        return (cuve.sources.has(next) ? FLUID_LEVELS : (cuve.water.get(next) ?? 0)) > level + this.profile.slope;
       });
       const above = cuve.columns[column(cuve, x, z)]!.keys.some((k) => k > key && (cuve.water.get(k) ?? 0) > 0);
       if (level < FLUID_LEVELS && (beside || above)) out.add(cuve);

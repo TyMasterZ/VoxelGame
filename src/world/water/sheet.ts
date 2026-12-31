@@ -1,10 +1,11 @@
 /**
- * Nappe d'UNE source sur sol naturel, dans son carré de 15 × 15. Le pas d'une case est le plus court chemin à 4 voisines depuis la source,
+ * Nappe d'UNE source sur sol naturel, dans le carré de sa portée (15 × 15 pour l'eau ; voir `SheetProfile`). Le pas d'une case est le plus court chemin à 4 voisines depuis la source,
  * sans traverser de bloc. Ombre : si le segment droit source-case traverse l'intérieur d'un bloc, le pas vaut au moins la distance de
- * Manhattan + `SHADOW_EXTRA`. Niveau = celui de la source - 2 × pas. Un bloc
+ * Manhattan + `SHADOW_EXTRA`. Niveau = celui de la source - pente × pas (2 pour l'eau). Un bloc
  * qui borde un passage étroit ne fait pas d'ombre : l'eau se rouvre derrière. Une case a toujours un pas de plus au moins que la voisine qui l'alimente : ni îlot, ni trou sec au milieu de l'eau.
  * La nappe ne dépend que du terrain et de la source : l'eau ne peut pas s'entretenir seule.
  */
+import { FLUID_LEVELS } from "../blocks";
 import { HORIZONTAL, keyOf } from "../cellKey";
 import type { Nature } from "./terrain";
 
@@ -12,16 +13,47 @@ export interface SheetCells {
   nature(x: number, y: number, z: number): Nature;
   /** Cellule canonique ; null hors du monde. */
   canon(x: number, z: number): { x: number; z: number } | null;
+  /** Forme du fluide ; absente : celle de l'eau. */
+  profile?: SheetProfile;
 }
 
-/** Portée maximale d'une source, en cases. */
-export const REACH = 7;
+/** Forme d'une nappe, tirée de la seule viscosité de son fluide. */
+export interface SheetProfile {
+  /** Perte de niveau par pas, ici comme au front et au bout d'un canal, et pente de la surface d'une cuve en mouvement. */
+  slope: number;
+  /** Portée d'une source, en cases ; aussi celle d'une sortie de canal dans l'axe. */
+  reach: number;
+  /** Portée d'une sortie de canal de côté ou de coin. */
+  side: number;
+  /** Les seuils de hauteur des jets sont multipliés par ce nombre : un fluide épais jaillit moins loin. */
+  thick: number;
+  /** La nappe avance un pas de jeu sur `every`. */
+  every: number;
+}
+
+const profiles = new Map<number, SheetProfile>();
+
+export function sheetProfile(viscosity: number): SheetProfile {
+  let profile = profiles.get(viscosity);
+  if (!profile) {
+    const thick = Math.cbrt(viscosity);
+    const slope = Math.round(2 * Math.cbrt(thick));
+    const reach = Math.ceil(FLUID_LEVELS / slope) - 1;
+    profiles.set(viscosity, (profile = { slope, reach, side: Math.ceil(reach / 2), thick, every: Math.round(thick ** 2) }));
+  }
+  return profile;
+}
+
+export const WATER_PROFILE = sheetProfile(1);
+
+/** Portée de l'eau, la plus longue des nappes : les tables de géométrie sont à sa taille. */
+const REACH = WATER_PROFILE.reach;
 /** Détour minimal (en pas, au-delà de la distance de Manhattan) d'une case cachée derrière un bloc. À régler en jeu. */
 export const SHADOW_EXTRA = 2;
 /** Largeur maximale d'un passage entre deux blocs alignés : ceux qui le bordent ne font pas d'ombre. */
 export const GAP_MAX = 3;
-/** Perte de niveau par pas, ici comme au front et au bout d'un canal, et pente de la surface d'une cuve en mouvement. */
-export const SLOPE = 2;
+/** Pente de l'eau (voir `SheetProfile.slope`). */
+export const SLOPE = WATER_PROFILE.slope;
 
 /** Sens d'arrivée de l'eau d'un pied de chute (bits, dans l'ordre de `HORIZONTAL`) ; 0 si elle n'en a pas, ou tombe de plus d'un bloc. */
 export type Flow = number;
@@ -71,6 +103,7 @@ for (let dz = -REACH; dz <= REACH; dz++) {
 export function sheet(cells: SheetCells, x: number, y: number, z: number, level: number, flow?: Flow): Map<number, number> {
   const out = new Map<number, number>();
   if (cells.nature(x, y - 1, z) === "vide") return out;
+  const { slope, reach } = cells.profile ?? WATER_PROFILE;
   const walls = new Map<number, boolean>();
   /** Vrai si un bloc (ou le bord du monde) occupe la case. */
   const wall = (dx: number, dz: number): boolean => {
@@ -89,7 +122,7 @@ export function sheet(cells: SheetCells, x: number, y: number, z: number, level:
       for (let n = 1; n <= GAP_MAX + 1; n++) {
         const dx = bx + n * ax;
         const dz = bz + n * az;
-        if (Math.abs(dx) + Math.abs(dz) > REACH) return false;
+        if (Math.abs(dx) + Math.abs(dz) > reach) return false;
         if (wall(dx, dz)) return n > 1;
       }
       return false;
@@ -113,16 +146,16 @@ export function sheet(cells: SheetCells, x: number, y: number, z: number, level:
   const steps: (number | undefined)[] = [];
   steps[indexOf(0, 0)] = 0;
   // Cases par pas, du plus proche au plus lointain : chacune prend le plus petit pas possible, une de plus au moins que celle qui l'alimente.
-  const fronts: [number, number][][] = Array.from({ length: REACH + 1 }, () => []);
+  const fronts: [number, number][][] = Array.from({ length: reach + 1 }, () => []);
   fronts[0]!.push([0, 0]);
-  for (let step = 0; step <= REACH; step++) {
+  for (let step = 0; step <= reach; step++) {
     for (const [fx, fz] of fronts[step]!) {
       if (steps[indexOf(fx, fz)] !== step) continue; // atteinte plus tôt par un autre chemin
       let reached = level;
       if (step > 0) {
         const c = cells.canon(x + fx, z + fz)!;
         const key = keyOf(c.x, y, c.z);
-        reached = Math.min(level - SLOPE * step, ceiling(fx, fz), feeds[indexOf(fx, fz)]! - 1);
+        reached = Math.min(level - slope * step, ceiling(fx, fz), feeds[indexOf(fx, fz)]! - 1);
         if (reached <= 0) continue;
         out.set(key, Math.max(out.get(key) ?? 0, reached));
         if (cells.nature(c.x, y - 1, c.z) !== "sol") continue;
@@ -131,12 +164,12 @@ export function sheet(cells: SheetCells, x: number, y: number, z: number, level:
         const dx = fx + ax;
         const dz = fz + az;
         const direct = Math.abs(dx) + Math.abs(dz);
-        if (direct > REACH || wall(dx, dz)) continue;
+        if (direct > reach || wall(dx, dz)) continue;
         const i = indexOf(dx, dz);
         const shaded = CROSSED.get(i)!.some(([bx, bz]) => shades(bx, bz));
         const next = Math.max(step + 1, shaded ? direct + SHADOW_EXTRA : 0);
         const known = steps[i] ?? Infinity;
-        if (next > REACH || known < next) continue;
+        if (next > reach || known < next) continue;
         feeds[i] = known === next ? Math.max(feeds[i]!, reached) : reached;
         if (known === next) continue;
         steps[i] = next;
