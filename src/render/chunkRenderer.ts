@@ -4,7 +4,7 @@ import { IDENTITY, type ChunkRef, type Placement } from "../world/topology";
 import { DRAIN_KEY, FALLING, FOLLOW_KEY, HANG_KEY, meshChunk, type MeshData } from "../world/mesher";
 import type { AreaChunk } from "../world/meshJob";
 import type { World } from "../world/world";
-import { drain, glideFor, morphed, SHADER_SECONDS, SHEET_MORPH_SECONDS, slid, spread, type Drain, type FluidTop } from "./fluidFront";
+import { drain, fall, glideFor, morphed, SHADER_SECONDS, SHEET_MORPH_SECONDS, slid, spread, type Drain, type FluidTop } from "./fluidFront";
 import type { MeshPool } from "./meshPool";
 
 export interface ChunkRendererOptions {
@@ -32,6 +32,10 @@ interface Entry {
   tops?: Map<number, FluidTop>;
   /** Mouvement de chaque case qui se vide. */
   drains?: Map<number, Drain>;
+  /** Cases dont l'eau glisse depuis le bloc du dessus : départ de chacune. */
+  descents?: Map<number, number>;
+  /** Sources d'eau qui bouillonnent (`blockIndex`). */
+  springs?: Uint16Array;
   /** Placement actuel dans le repère du joueur (tore : change quand le joueur s'approche d'un bord). */
   place: Placement;
 }
@@ -120,6 +124,8 @@ vec4 withCurrent(vec4 color) {
 
 export class ChunkRenderer {
   private entries = new Map<Key, Entry>();
+  /** Les seuls chunks qui ont des sources à faire bouillonner. */
+  private springEntries = new Map<Key, Entry>();
   private material: THREE.MeshLambertMaterial;
   private fluidMaterial: THREE.MeshLambertMaterial;
   private remesh = new Set<Key>();
@@ -195,6 +201,24 @@ export class ChunkRenderer {
 
   get viewDistance(): number {
     return this.options.viewDistance;
+  }
+
+  /** Nombre de chunks affichés qui ont des sources à faire bouillonner. */
+  get springCount(): number {
+    return this.springEntries.size;
+  }
+
+  /** Sources des chunks affichés : case canonique et centre (x, z) dans le repère du joueur. */
+  eachSpring(visit: (x: number, y: number, z: number, wx: number, wz: number) => void): void {
+    for (const e of this.springEntries.values()) {
+      const p = e.place;
+      for (const i of e.springs!) {
+        const x = e.cx * CHUNK_SIZE + (i % CHUNK_SIZE);
+        const z = e.cz * CHUNK_SIZE + (Math.floor(i / CHUNK_SIZE) % CHUNK_SIZE);
+        const y = e.cy * CHUNK_SIZE + Math.floor(i / (CHUNK_SIZE * CHUNK_SIZE));
+        visit(x, y, z, p.m00 * (x + 0.5) + p.m01 * (z + 0.5) + p.tx, p.m10 * (x + 0.5) + p.m11 * (z + 0.5) + p.tz);
+      }
+    }
   }
 
   setViewDistance(chunks: number): void {
@@ -469,6 +493,7 @@ export class ChunkRenderer {
     let fluid: THREE.Mesh | undefined;
     let tops: Map<number, FluidTop> | undefined;
     let drains: Map<number, Drain> | undefined;
+    let descents: Map<number, number> | undefined;
     if (data.fluid) {
       const n = data.fluid.tops.length;
       const aPrev = new Float32Array(n);
@@ -558,6 +583,10 @@ export class ChunkRenderer {
         if (top?.from) follow(i, top);
       }
       drains = drain(data.fluid, old?.drains, shown, now, previous !== undefined || existed, { aPrev, aBirth, aTop, aSlide });
+      if (this.world.hasFalls) {
+        const falling = (x: number, y: number, z: number) => this.world.falling(cx * CHUNK_SIZE + x, cy * CHUNK_SIZE + y, cz * CHUNK_SIZE + z);
+        descents = fall(data.fluid, falling, old?.descents, tops, now, { aPrev, aBirth, aTop, aSlide, aSheet });
+      }
       const fg = new THREE.BufferGeometry();
       fg.setAttribute("position", new THREE.BufferAttribute(data.fluid.positions, 3));
       fg.setAttribute("normal", new THREE.BufferAttribute(data.fluid.normals, 3));
@@ -578,7 +607,7 @@ export class ChunkRenderer {
       this.scene.add(fluid);
     }
     if (data.faceCount === 0) {
-      this.entries.set(key, { cx, cy, cz, mesh: null, ...(fluid ? { fluid } : {}), ...(tops ? { tops } : {}), ...(drains ? { drains } : {}), place });
+      this.store(key, { cx, cy, cz, mesh: null, ...(fluid ? { fluid } : {}), ...(tops ? { tops } : {}), ...(drains ? { drains } : {}), ...(descents ? { descents } : {}), place }, data.springs);
       return;
     }
 
@@ -594,7 +623,14 @@ export class ChunkRenderer {
     mesh.matrixAutoUpdate = false;
     this.place(mesh, cx, cy, cz, place);
     this.scene.add(mesh);
-    this.entries.set(key, { cx, cy, cz, mesh, ...(fluid ? { fluid } : {}), ...(tops ? { tops } : {}), ...(drains ? { drains } : {}), place });
+    this.store(key, { cx, cy, cz, mesh, ...(fluid ? { fluid } : {}), ...(tops ? { tops } : {}), ...(drains ? { drains } : {}), ...(descents ? { descents } : {}), place }, data.springs);
+  }
+
+  private store(key: Key, e: Entry, springs: Uint16Array | undefined): void {
+    this.entries.set(key, e);
+    if (!springs) return;
+    e.springs = springs;
+    this.springEntries.set(key, e);
   }
 
   /** Le même coin de surface dans un chunk voisin affiché, pour un coin posé sur la limite du chunk. */
@@ -623,5 +659,6 @@ export class ChunkRenderer {
       e.fluid.geometry.dispose();
     }
     this.entries.delete(key);
+    this.springEntries.delete(key);
   }
 }

@@ -1,12 +1,13 @@
 import { AIR, FLUID_LEVELS } from "../blocks";
-import { CHUNK_SIZE } from "../chunk";
+import { CHUNK_SIZE, chunkKey } from "../chunk";
 import { decode, HORIZONTAL, keyOf } from "../cellKey";
 import { FLUID_RANGE, nearViewers, type FluidChange, type Viewer } from "../fluids";
 import { nearest } from "../topology";
 import type { World } from "../world";
 import { CANAL_MAX, Canals } from "./canal";
 import { Rims, type Holes } from "./cuve";
-import { CUVE_SPEED, LEAK_LEVEL, CUVES_MAX, Pools, type PoolHost } from "./pool";
+import { beyondFilm, CUVE_SPEED, LEAK_LEVEL, CUVES_MAX, Pools, type Arrival, type PoolHost } from "./pool";
+import { Puddles } from "./puddle";
 import { REACH, sheet, SLOPE, type Flow } from "./sheet";
 import { isFed, isFullDef, natureOf, WATER, type Nature } from "./terrain";
 
@@ -39,10 +40,14 @@ export interface WaterLimits {
 const LIMITS: WaterLimits = { batch: 8192, canal: CANAL_MAX, holes: "reunis", cuves: CUVES_MAX, cuveSpeed: CUVE_SPEED };
 /** Pieds dont l'origine est relue par pas ; s'il en reste, le battement suivant attend un pas de plus. */
 const FEET_PER_STEP = 24;
+/** Cases parcourues par pas, environ, pour savoir quelles cases sont des parois de cuve. */
+const RIM_SLICE = 384;
 /** Pied dont rien n'alimente plus la chute et dont l'origine n'est pas connue (monde rechargé pendant la vidange) : sa nappe n'avance plus. */
 const UNKNOWN: Flow = -1;
 /** Cases libérées, et retraits de canal, gardés en mémoire au plus. */
 export const KEPT_MAX = 4096;
+/** Blocs d'eau posés suivis à la fois : au-delà, un nouveau suit le calcul ordinaire. Chacun diffuse 2 cases par battement en tombant. */
+const PUDDLES_MAX = 256;
 
 interface Source {
   x: number;
@@ -50,13 +55,16 @@ interface Source {
   level: number;
   /** Origine de l'eau d'un pied de chute ; absente pour une source, ou un pied juste sous une source. */
   flow?: Flow;
+  /** Sortie de cuve par une ouverture pas pleine : sa nappe reste sous cette hauteur. */
+  film?: number;
 }
 
-/** Ce qui alimente une chute : quelque chose, plus qu'une fuite, une eau qui ne sort d'aucune cuve. */
+/** Ce qui alimente une chute : quelque chose, plus qu'une fuite, une eau qui ne sort d'aucune cuve ; et les sorties de cuve dont vient son eau. */
 interface Origin {
   fed: boolean;
   strong: boolean;
   genuine: boolean;
+  outflows: Set<number>;
 }
 
 /**
@@ -119,6 +127,9 @@ export class WaterSim {
   private readonly canals: Canals;
   private readonly rims: Rims;
   private readonly pools: Pools;
+  private readonly puddles: Puddles;
+  /** Sources couvertes par un bloc d'eau posé : seul un bloc solide les coupe, elles sont remises au pas suivant. */
+  private readonly covered = new Set<number>();
   private readonly cells: PoolHost;
   private readonly limits: WaterLimits;
   /** Travail fait depuis le début (mesure). */
@@ -134,8 +145,9 @@ export class WaterSim {
       contains: (y) => world.contains(y),
       level: (x, y, z) => this.fedLevel(x, y, z),
       source: (x, y, z) => this.sourceLevel(x, y, z) > 0,
-      falling: (x, y, z) => this.falling(x, y, z),
+      falling: (x, y, z) => this.arrivals(x, y, z),
       inflow: (x, y, z) => this.inflow(x, y, z),
+      fedBy: (from) => this.fedBy(from),
       write: (key, level) => this.writePool(key, level),
       wake: (key) => this.wakeSheet(key),
       gaps: () => this.freed,
@@ -147,18 +159,65 @@ export class WaterSim {
     };
     this.rims = new Rims(this.cells, this.limits.holes);
     this.pools = new Pools(this.cells, this.limits.holes, this.limits.cuves, this.limits.cuveSpeed);
-    this.canals = new Canals(this.cells, (x, y, z) => this.feedsCanal(x, y, z), this.limits.canal);
+    // Savoir si une case est une paroi de cuve coûte une recherche de cuve : au-delà de la part du pas, la région de canal attend le suivant.
+    const ready = (x: number, y: number, z: number) => this.rims.spent < RIM_SLICE || this.rims.answered(x, y, z);
+    this.canals = new Canals({ ...this.cells, ready }, (x, y, z) => this.feedsCanal(x, y, z), this.limits.canal);
+    this.puddles = new Puddles(
+      {
+        canon: this.cells.canon,
+        contains: this.cells.contains,
+        nature: this.cells.nature,
+        level: this.cells.level,
+        cuve: (x, y, z) => {
+          const pool = this.pools.at(x, y, z);
+          if (pool === undefined || (pool === null && this.pools.unsettled(keyOf(x, y, z)))) return undefined;
+          return pool !== null;
+        },
+        reached: (x, y, z) => {
+          const wanted = this.target(x, y, z);
+          return wanted === undefined ? undefined : wanted > 0;
+        },
+        sourced: (x, y, z) => this.arrived(x, y, z, false),
+        write: (key, level) => {
+          this.write(key, ...decode(key), level > 0 ? world.registry.fluidBlock(WATER, level) : AIR);
+          this.quiet(...decode(key));
+        },
+        pour: (key, amount) => this.pools.pour(key, amount),
+        wake: (key) => this.active.add(key),
+      },
+      PUDDLES_MAX,
+    );
+    world.savedAs = (x, y, z, id) => {
+      const own = this.pools.hiddenLevel(keyOf(x, y, z));
+      if (own === undefined || !isFed(world.registry.get(id))) return id;
+      return own > 0 ? world.registry.fluidBlock(WATER, own) : AIR;
+    };
     world.addChangeListener((x, y, z, previous, next) => {
       if (this.writing) return;
       const before = world.registry.get(previous);
       const after = world.registry.get(next);
+      const c = isFullDef(after) ? world.canon(x, z) : null;
+      if (c) {
+        if (natureOf(previous, before) === "vide") {
+          // Un bloc d'eau posé n'alimente rien et ne réveille aucune eau : le terrain et les sources sont inchangés.
+          const key = keyOf(c.x, y, c.z);
+          // La hauteur montrée dans un trou n'est pas de l'eau recouverte.
+          this.puddles.add(key, this.pools.cover(key) ?? (isFed(before) ? before.fluid!.level : 0));
+          this.quiet(c.x, y, c.z);
+          this.forget();
+          this.pools.changed(x, y, z, false);
+          return;
+        }
+        if (natureOf(previous, before) !== "source") this.puddles.add(keyOf(c.x, y, c.z), 0);
+        else if (this.covered.size < KEPT_MAX) this.covered.add(keyOf(c.x, y, c.z));
+      }
       this.changed(x, y, z, natureOf(previous, before), natureOf(next, after), isFullDef(before), !!before.canal, !!after.canal);
     });
   }
 
   /** Cases qui restent à traiter. */
   get activeCount(): number {
-    return this.active.size + this.queue.length - this.position + this.pending.size + this.tops.size + this.unread.size + this.feet.length + this.wakes.size + this.canals.pending + this.pools.pending;
+    return this.active.size + this.queue.length - this.position + this.pending.size + this.tops.size + this.unread.size + this.feet.length + this.wakes.size + this.canals.pending + this.pools.pending + this.puddles.size + this.covered.size;
   }
 
   /** Un pas (0,05 s) : calcule au plus `maxCells` cases du battement ; si elles ne suffisent pas, le battement s'allonge. */
@@ -167,8 +226,10 @@ export class WaterSim {
       this.findChunks(viewers);
       this.findColumns(viewers);
     }
+    this.restore();
     this.scan();
     this.open(viewers);
+    this.rims.spent = 0;
     this.pools.period = this.world.topology?.period ?? 0;
     this.pools.step();
     this.origins.clear();
@@ -190,6 +251,17 @@ export class WaterSim {
       this.beats++;
       this.pools.beat(viewers);
     }
+  }
+
+  /** Remet les sources sur lesquelles un bloc d'eau a été posé. */
+  private restore(): void {
+    for (const key of this.covered) {
+      const [x, y, z] = decode(key);
+      const source = this.world.registry.fluidBlock(WATER, "source");
+      // Pas d'écriture silencieuse : la source remise se traite comme une source posée.
+      if (this.isFull(x, y, z) && this.world.setBlock(x, y, z, source)) this.changes.set(key, source);
+    }
+    this.covered.clear();
   }
 
   /** Modifications faites depuis le dernier appel, à diffuser. */
@@ -228,7 +300,7 @@ export class WaterSim {
   /** Vrai si de l'eau tombe d'au-dessus de la case, depuis une source ou une nappe : un reste au-dessus d'un bord abaissé n'en est pas une. */
   private falling(x: number, y: number, z: number): boolean {
     let top = y;
-    while (this.world.contains(top + 1) && this.isWet(x, top + 1, z)) {
+    while (this.world.contains(top + 1) && this.wetAbove(x, top, z)) {
       top++;
       if (this.sourceLevel(x, top, z) > 0) return true;
     }
@@ -238,15 +310,51 @@ export class WaterSim {
   /** Vrai si l'eau qui occupe la case du dessus descend d'une source : celle d'une cuve, posée en hauteur, tombe aussi à l'intérieur. */
   private poured(x: number, y: number, z: number): boolean {
     let top = y;
-    while (this.world.contains(top + 1) && this.isWet(x, top + 1, z)) if (this.sourceLevel(x, ++top, z) > 0) return true;
+    while (this.world.contains(top + 1) && this.wetAbove(x, top, z)) if (this.sourceLevel(x, ++top, z) > 0) return true;
     return false;
   }
 
-  /** Vrai si l'eau du dehors arrive à la case, et ne sort d'aucune cuve : sinon une cuve se remplirait de sa propre eau. */
-  private inflow(x: number, y: number, z: number): boolean {
+  /**
+   * Ce qui tombe d'au-dessus de la case : la source du haut de la chute, ou ce qui alimente la case d'où elle part. L'eau sortie d'une cuve tombe
+   * avec un niveau nul : elle se voit, mais c'est le bilan de sa cuve qui verse ce qui en est reçu (voir `fedBy`).
+   */
+  private arrivals(x: number, y: number, z: number): Arrival[] | undefined {
+    if (!this.falling(x, y, z)) return [];
+    let top = y;
+    while (this.world.contains(top + 1) && this.wetAbove(x, top, z)) if (this.sourceLevel(x, ++top, z) > 0) return [[keyOf(x, top, z), FLUID_LEVELS]];
+    // Au bout d'un jet, le bilan de la cuve d'où il sort verse déjà son eau.
+    if (this.pools.landing(keyOf(x, top, z))) return [];
+    const near = this.emitters(x, top, z, true);
+    if (!near) return undefined;
+    const out = near.map(([from, level]): Arrival => [from, this.genuine(...decode(from)) ? level : 0]);
+    if (this.outflowAt(x, top, z) > 0) out.push([keyOf(x, top, z), 0]);
+    // Sans rien qui l'alimente, hors entre deux sources : un reste, qui n'apporte rien.
+    return out.length > 0 ? out : [[keyOf(x, top, z), this.betweenSources(x, top, z) ? FLUID_LEVELS : 0]];
+  }
+
+  /** L'eau du dehors qui arrive à la case, et ne sort d'aucune cuve : sinon une cuve se remplirait de sa propre eau. */
+  private inflow(x: number, y: number, z: number): Arrival[] | undefined {
+    return this.emitters(x, y, z, false)?.filter(([from]) => this.genuine(...decode(from)));
+  }
+
+  /** Sorties de cuve dont vient l'eau d'une source, d'un pied ou d'un écoulement, à travers les nappes et les chutes au-dessus. */
+  private fedBy(from: number): Iterable<number> {
+    const [x, y, z] = decode(from);
+    return this.sourceLevel(x, y, z) > 0 ? [] : this.origin(x, y, z).outflows;
+  }
+
+  /** Canaux et nappes qui atteignent la case : leur source ou leur pied, et le niveau qu'ils y donnent. Undefined : canal pas encore calculé. */
+  private emitters(x: number, y: number, z: number, outflows: boolean): Arrival[] | undefined {
     const key = keyOf(x, y, z);
-    if ((this.canals.level(x, y, z) ?? 0) > 0 && this.canals.emittersAt(x, y, z).some((from) => this.genuine(...decode(from)))) return true;
-    return this.sourcesNear(x, y, z, false).some((s) => (this.sheetOf(s, y).get(key) ?? 0) > 0 && this.genuine(s.x, y, s.z));
+    const out: Arrival[] = [];
+    const canal = this.canals.level(x, y, z);
+    if (canal === undefined) return undefined;
+    if (canal > 0) for (const from of this.canals.emittersAt(x, y, z)) out.push([from, canal]);
+    for (const s of this.sourcesNear(x, y, z, outflows)) {
+      const level = this.sheetOf(s, y).get(key) ?? 0;
+      if (level > 0) out.push([keyOf(s.x, y, s.z), level]);
+    }
+    return out;
   }
 
   private genuine(x: number, y: number, z: number): boolean {
@@ -261,7 +369,7 @@ export class WaterSim {
     const foot = keyOf(x, y, z);
     const known = this.origins.get(foot);
     if (known) return known;
-    const out: Origin = { fed: false, strong: false, genuine: false };
+    const out: Origin = { fed: false, strong: false, genuine: false, outflows: new Set() };
     this.origins.set(foot, out);
     let top = y;
     for (;;) {
@@ -269,28 +377,41 @@ export class WaterSim {
       if (outflow > 0) {
         out.fed = true;
         out.strong ||= outflow === FLUID_LEVELS;
+        out.outflows.add(keyOf(x, top, z));
       }
       if (this.sourceLevel(x, top, z) > 0) {
         out.fed = out.strong = out.genuine = true;
         return out;
       }
-      if (!this.world.contains(top + 1) || !this.isWet(x, top + 1, z)) break;
+      if (!this.world.contains(top + 1) || !this.wetAbove(x, top, z)) break;
       // L'eau qui goutte d'une cuve.
       if (this.pools.owns(keyOf(x, top + 1, z))) return out;
       top++;
     }
     if (top === y) return out;
     const key = keyOf(x, top, z);
+    const merge = (from: Origin): void => {
+      for (const outflow of from.outflows) out.outflows.add(outflow);
+    };
     if ((this.canals.level(x, top, z) ?? 0) > 0) {
       out.fed = out.strong = true;
-      out.genuine = this.canals.emittersAt(x, top, z).some((from) => this.genuine(...decode(from)));
+      for (const emitter of this.canals.emittersAt(x, top, z)) {
+        const [ex, ey, ez] = decode(emitter);
+        if (this.sourceLevel(ex, ey, ez) > 0) out.genuine = true;
+        else {
+          const from = this.origin(ex, ey, ez);
+          out.genuine ||= from.genuine;
+          merge(from);
+        }
+      }
     }
     for (const s of this.sourcesNear(x, top, z)) {
       if ((this.sheetOf(s, top).get(key) ?? 0) === 0) continue;
       const hole = this.outflowAt(s.x, top, s.z);
-      const from = this.sourceLevel(s.x, top, s.z) > 0 ? { fed: true, strong: true, genuine: true }
-        : hole > 0 ? { fed: true, strong: hole === FLUID_LEVELS, genuine: false }
-        : this.origin(s.x, top, s.z);
+      const source = this.sourceLevel(s.x, top, s.z) > 0;
+      const above = source ? undefined : this.origin(s.x, top, s.z);
+      if (above) merge(above);
+      const from = source ? { strong: true, genuine: true } : hole > 0 ? { strong: hole === FLUID_LEVELS, genuine: false } : above!;
       out.fed = true;
       out.strong ||= from.strong;
       out.genuine ||= from.genuine;
@@ -315,12 +436,20 @@ export class WaterSim {
     const [x, y, z] = decode(key);
     if (this.nature(x, y, z) !== "vide") return;
     this.write(key, x, y, z, level > 0 ? this.world.registry.fluidBlock(WATER, level) : AIR);
+    // Le bloc montré peut rester le même quand l'eau à enregistrer change.
+    if (this.pools.hiddenLevel(key) !== undefined) this.world.markUnsaved(x, y, z);
     for (const [dx, dz] of HORIZONTAL) {
       const c = this.world.canon(x + dx, z + dz);
       if (c && !this.pools.owns(keyOf(c.x, y, c.z))) this.active.add(keyOf(c.x, y, c.z));
     }
     if (!this.pools.owns(keyOf(x, y - 1, z))) this.below(x, y, z, this.active);
-    if (this.isWet(x, y + 1, z)) this.active.add(key); // une chute passe par là
+    if (this.wetAbove(x, y, z)) this.active.add(key); // une chute passe par là
+
+    // Une case de cuve qui n'est plus un pied ne doit pas garder sa nappe : de l'eau resterait en l'air.
+    for (const cy of [y, y - 1]) {
+      const listed = this.tiles.get(this.tileOf(x, cy, z))?.some((s) => s.x === x && s.z === z);
+      if (listed && this.spreading(x, cy, z) === 0) this.emitterChanged(x, cy, z);
+    }
   }
 
   /** Un écoulement commence ou cesse en (x, y, z) : sa nappe est à calculer. */
@@ -360,7 +489,7 @@ export class WaterSim {
     this.sheets.clear();
     this.forget();
     this.rims.clear();
-    this.pools.changed(x, y, z);
+    this.pools.changed(x, y, z, previous === "sol" || next === "sol" || wasCanal !== isCanal);
     if (previous !== "vide" || next !== "vide") {
       this.canals.changed(x, y, z);
       const c = this.world.canon(x, z);
@@ -483,6 +612,12 @@ export class WaterSim {
     return fluid?.fluid === WATER && fluid.level > 0;
   }
 
+  /** Vrai si l'eau du dessus tombe dans la case : la langue d'un jet et un bloc d'eau posé passent sans rien laisser tomber. */
+  private wetAbove(x: number, y: number, z: number): boolean {
+    const above = keyOf(x, y + 1, z);
+    return this.isWet(x, y + 1, z) && !this.pools.hanging(above) && !this.puddles.holds(above);
+  }
+
   /** Niveau d'eau alimentée de la case, ou 0. */
   private fedLevel(x: number, y: number, z: number): number {
     const def = this.world.registry.get(this.world.getBlock(x, y, z));
@@ -499,7 +634,7 @@ export class WaterSim {
    * bloc d'eau qui se retire.
    */
   private isFoot(x: number, y: number, z: number): boolean {
-    if (this.nature(x, y - 1, z) !== "sol" || !this.isWet(x, y + 1, z)) return false;
+    if (this.nature(x, y - 1, z) !== "sol" || !this.wetAbove(x, y, z)) return false;
     const def = this.world.registry.get(this.world.getBlock(x, y, z));
     return isFullDef(def) || (isFed(def) && def.fluid!.level === LEAK_LEVEL && this.weakFoot(x, y, z));
   }
@@ -577,7 +712,7 @@ export class WaterSim {
   /** Sens des nappes qui atteignent le haut de la chute ; `before` si plus rien ne l'alimente. */
   private readFlow(x: number, y: number, z: number, before: Flow | undefined): Flow | undefined {
     let top = y;
-    while (this.nature(x, top, z) !== "source" && this.isWet(x, top + 1, z)) top++;
+    while (this.nature(x, top, z) !== "source" && this.wetAbove(x, top, z)) top++;
     if (this.nature(x, top, z) === "source") return undefined;
     // Sortie d'une cuve : au pied, la nappe est entière.
     if (this.outflowAt(x, top, z) > 0) return 0;
@@ -649,10 +784,10 @@ export class WaterSim {
         if (c) tiles.add(this.tileOf(c.x, y, c.z));
       }
     }
-    const out: Source[] = (outflows ? this.pools.holes(y) : [])
-      .filter((s) => Math.abs(nearest(x - s.x, period)) + Math.abs(nearest(z - s.z, period)) <= REACH);
+    const near = (s: Source) => Math.abs(nearest(x - s.x, period)) + Math.abs(nearest(z - s.z, period)) <= REACH;
+    const out: Source[] = outflows ? this.pools.holes(y, near) : [];
     for (const tile of tiles) {
-      for (const s of this.tileSources(tile)) if (Math.abs(nearest(x - s.x, period)) + Math.abs(nearest(z - s.z, period)) <= REACH) out.push(s);
+      for (const s of this.tileSources(tile)) if (near(s)) out.push(s);
     }
     return out;
   }
@@ -662,12 +797,14 @@ export class WaterSim {
     const key = keyOf(x, y, z);
     let best = this.targets.get(key);
     if (best !== undefined) return best;
-    const falls = this.isWet(x, y + 1, z);
+    const falls = this.wetAbove(x, y, z);
     // Ce qui ne tombe que d'une fuite reste un filet.
     best = !falls ? 0 : this.weakFoot(x, y, z) ? LEAK_LEVEL : FLUID_LEVELS;
     if (!falls) {
       for (const s of this.sourcesNear(x, y, z)) {
-        const level = this.sheetOf(s, y).get(key) ?? 0;
+        let level = this.sheetOf(s, y).get(key) ?? 0;
+        // La portée reste entière : seule la hauteur est plafonnée, case après case (2/16 de nappe par case).
+        if (s.film !== undefined && s.film < FLUID_LEVELS && level > 0) level = Math.min(level, beyondFilm(s.film, (FLUID_LEVELS - level) / SLOPE));
         best = Math.max(best, s.flow === UNKNOWN ? Math.min(level, this.fedLevel(x, y, z)) : level);
       }
       const canal = this.canals.level(x, y, z);
@@ -693,7 +830,7 @@ export class WaterSim {
 
   /** Niveau qu'un écoulement de cuve donne à sa case de départ, ou 0. */
   private outflowAt(x: number, y: number, z: number): number {
-    return this.pools.holes(y).reduce((best, o) => (o.x === x && o.z === z ? Math.max(best, o.level) : best), 0);
+    return this.pools.outflow(keyOf(x, y, z));
   }
 
   /** Niveau que la case doit atteindre : `target`, plus ce qu'un réservoir garde. Undefined : attendre. */
@@ -715,7 +852,7 @@ export class WaterSim {
     let most = 0;
     for (const [dx, dz] of HORIZONTAL) {
       const c = this.world.canon(x + dx, z + dz);
-      const fluid = c && this.world.registry.get(this.world.getBlock(c.x, y, c.z)).fluid;
+      const fluid = c && !this.puddles.holds(keyOf(c.x, y, c.z)) ? this.world.registry.get(this.world.getBlock(c.x, y, c.z)).fluid : undefined;
       if (fluid?.fluid === WATER) most = Math.max(most, fluid.level);
     }
     return most;
@@ -729,12 +866,47 @@ export class WaterSim {
     });
   }
 
+  /**
+   * Vrai si l'eau d'une source est arrivée à la case : chute, sortie de cuve, ou voisine mouillée assez haut. Un bloc d'eau posé n'en est pas une.
+   * `sources` : une source voisine suffit (la case n'est alors calculée que parce que cette source s'est réveillée). Undefined : attendre.
+   */
+  private arrived(x: number, y: number, z: number, sources: boolean): boolean | undefined {
+    const wanted = this.target(x, y, z);
+    if (!wanted) return wanted === undefined ? undefined : false;
+    if (this.wetAbove(x, y, z) || this.outflowAt(x, y, z) === wanted || (sources && wanted === FLUID_LEVELS && this.betweenSources(x, y, z))) return true;
+    const canal = this.canals.level(x, y, z) === wanted;
+    const least = canal ? (this.isCanal(x, y - 1, z) ? Math.min(wanted, SLOPE) : wanted) : wanted + 1;
+    return HORIZONTAL.some(([dx, dz]) => {
+      const c = this.world.canon(x + dx, z + dz);
+      if (!c) return false;
+      const fluid = this.sourceWater(c.x, y, c.z);
+      return !!fluid && (fluid.source ? sources : fluid.level >= least);
+    });
+  }
+
+  /** Eau de la case qui peut en alimenter une voisine : celle d'un bloc d'eau posé ne compte pas, mais ce qu'il recouvre encore, si. */
+  private sourceWater(x: number, y: number, z: number): { level: number; source?: boolean } | undefined {
+    const key = keyOf(x, y, z);
+    // La case d'un trou ne montre que la hauteur de sa cuve : elle alimente ses voisines comme pleine.
+    if (this.pools.gauged(key)) return { level: this.outflowAt(x, y, z) || FLUID_LEVELS };
+    if (this.puddles.holds(key)) {
+      const level = this.puddles.covering(key);
+      return level > 0 ? { level } : undefined;
+    }
+    const fluid = this.world.registry.get(this.world.getBlock(x, y, z)).fluid;
+    return fluid?.fluid === WATER ? fluid : undefined;
+  }
+
   private compute(key: number): void {
     this.work.cells++;
     const [x, y, z] = decode(key);
     const def = this.world.registry.get(this.world.getBlock(x, y, z));
     // Seuls l'air et l'eau alimentée changent : une source ne montre pas l'eau qui la traverse, elle absorbe la chute.
     if (!this.world.contains(y) || this.nature(x, y, z) !== "vide" || this.pools.dripping(key)) return;
+    // Une flaque ne rend sa case qu'à l'eau d'une source qui y arrive.
+    const held = this.puddles.holds(key);
+    const covered = held && this.target(x, y, z) ? this.puddles.covering(key) : 0;
+    if (held && !covered && !this.arrived(x, y, z, true)) return;
     // Les écoulements d'une cuve encore cherchée doivent être connus avant de recalculer l'eau autour.
     // Sous une source de sa cuve, la chute n'attend pas le reste de la recherche.
     if (this.pools.waits(x, z) && !(this.pools.owns(key) && this.poured(x, y, z))) {
@@ -743,8 +915,22 @@ export class WaterSim {
     }
     // Une case de cuve n'est menée ici que par une chute qui la traverse.
     const top = this.pools.topOf(key);
-    if (top && !(this.isWet(x, y + 1, z) && (this.falling(...top) || this.poured(x, y, z)) && !this.pools.hung(key))) return;
-    const shown = isFed(def) ? def.fluid!.level : 0;
+    // L'eau sortie d'une cuve n'y est pas écrite : elle serait comptée en plus de ce que le bilan verse.
+    if (top) {
+      if (!this.wetAbove(x, y, z) || this.pools.hung(key)) return;
+      const from = this.arrivals(...top);
+      if (!from) {
+        this.active.add(key);
+        return;
+      }
+      if (!from.some(([, level]) => level > 0) && !this.poured(x, y, z)) return;
+    }
+    // La case d'une flaque reprise retrouve l'eau qu'elle recouvrait, sinon repart à sec : l'eau y avance comme sans flaque.
+    if (held) {
+      this.puddles.release(key);
+      if (covered) this.write(key, x, y, z, this.world.registry.fluidBlock(WATER, covered));
+    }
+    const shown = held ? covered : isFed(def) ? def.fluid!.level : 0;
     const wanted = this.goal(x, y, z, shown);
     if (wanted === undefined) {
       this.active.add(key);
@@ -766,7 +952,7 @@ export class WaterSim {
     this.ramps.delete(key);
     const canal = wanted > shown && this.canals.level(x, y, z) === wanted;
     // La chute arrive d'en haut, sans attendre une voisine.
-    let fed = this.isWet(x, y + 1, z) && (wanted === FLUID_LEVELS || (wanted === LEAK_LEVEL && this.weakFoot(x, y, z)));
+    let fed = this.wetAbove(x, y, z) && (wanted === FLUID_LEVELS || (wanted === LEAK_LEVEL && this.weakFoot(x, y, z)));
     fed ||= refilled || this.outflowAt(x, y, z) === wanted || (wanted === FLUID_LEVELS && this.betweenSources(x, y, z));
     // Sur le canal lui-même, l'eau avance en front penché : 2/16 de plus par battement, jusqu'au niveau visé.
     const next = canal && !fed && this.isCanal(x, y - 1, z) ? Math.min(wanted, shown + SLOPE) : wanted;
@@ -776,10 +962,12 @@ export class WaterSim {
     for (const [dx, dz] of HORIZONTAL) {
       const c = this.world.canon(x + dx, z + dz);
       if (!c) continue;
-      const fluid = this.world.registry.get(this.world.getBlock(c.x, y, c.z)).fluid;
-      if (fluid?.fluid !== WATER) continue;
+      const fluid = this.sourceWater(c.x, y, c.z);
+      // Vers le bas, une flaque ne retient rien et ne bouge pas avec ses voisines.
+      if (!fluid || (wanted < shown && this.puddles.holds(keyOf(c.x, y, c.z)))) continue;
       // Sur un canal, une région plate avance de voisine en voisine à hauteur égale.
-      if (wanted > shown) fed ||= canal ? fluid.level >= next : fluid.level > wanted;
+      // Au plus bas (1/16), l'eau avance à hauteur égale : sous un film, elle ne peut plus descendre.
+      if (wanted > shown) fed ||= canal ? fluid.level >= next : fluid.level > wanted || (wanted === 1 && fluid.level === 1);
       // Une voisine plus haute qui doit elle-même descendre passe d'abord.
       else if (!ebb && due === undefined && !fluid.source && fluid.level > shown && !this.pools.owns(keyOf(c.x, y, c.z))) {
         const goal = this.goal(c.x, y, c.z, fluid.level);
@@ -809,7 +997,7 @@ export class WaterSim {
     let edge: number[] = [];
     for (const [key, level] of this.pending) {
       const [x, y, z] = decode(key);
-      if (level === 0 && this.fedLevel(x, y, z) > 0 && !this.isWet(x, y + 1, z) && !this.onCanal(x, y, z)) edge.push(key);
+      if (level === 0 && this.fedLevel(x, y, z) > 0 && !this.wetAbove(x, y, z) && !this.onCanal(x, y, z)) edge.push(key);
     }
     const seen = new Set(edge);
     for (let k = 1; edge.length > 0 && k * SLOPE < FLUID_LEVELS; k++) {
@@ -822,7 +1010,7 @@ export class WaterSim {
           const key = keyOf(c.x, y, c.z);
           if (seen.has(key)) continue;
           const shown = this.fedLevel(c.x, y, c.z);
-          if (shown === 0 || this.pools.owns(key) || this.isWet(c.x, y + 1, c.z) || this.onCanal(c.x, y, c.z)) continue;
+          if (shown === 0 || this.pools.owns(key) || this.puddles.holds(key) || this.wetAbove(c.x, y, c.z) || this.onCanal(c.x, y, c.z)) continue;
           // Seulement l'eau qu'aucune source ne tient.
           const goal = this.goal(c.x, y, c.z, shown);
           if (goal === undefined || goal >= shown) continue;
@@ -875,6 +1063,7 @@ export class WaterSim {
       if (this.isFoot(x, y, z) !== was) this.emitterChanged(x, y, z);
     }
     this.pending.clear();
+    this.puddles.beat();
     for (const key of this.wakes.get(this.beats + 1) ?? []) this.active.add(key);
     this.wakes.delete(this.beats + 1);
     if (this.ramps.size > KEPT_MAX) this.ramps.clear();
@@ -911,6 +1100,11 @@ export class WaterSim {
     } finally {
       this.writing = false;
     }
+  }
+
+  /** La première modification d'un chunk vient d'une flaque : elle n'est pas à balayer, ce qui réveillerait les eaux voisines. */
+  private quiet(x: number, y: number, z: number): void {
+    if (this.world.editsIn(x, y, z) === 1) this.scanned.add(chunkKey(Math.floor(x / CHUNK_SIZE), Math.floor(y / CHUNK_SIZE), Math.floor(z / CHUNK_SIZE)));
   }
 
   /** Chunks modifiés entrés dans la zone d'un joueur, à balayer. */

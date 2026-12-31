@@ -6,6 +6,8 @@ import { AIR, createDefaultRegistry } from "../src/world/blocks";
 import { CHUNK_SIZE } from "../src/world/chunk";
 import { meshChunk, WATER_TOP } from "../src/world/mesher";
 import { Torus } from "../src/world/torus";
+import { FluidEngine } from "../src/world/fluidEngine";
+import { BEAT_STEPS } from "../src/world/water/waterSim";
 import { World } from "../src/world/world";
 
 vi.mock("../src/world/mesher", async (importOriginal) => {
@@ -215,6 +217,43 @@ describe("surface des fluides", () => {
     });
     expect(bottoms).not.toHaveLength(0);
     for (const from of bottoms) expect(from).toBe(5);
+  });
+
+  test("un bloc d'eau posé tombe d'un seul volume, sans vide ni morceau resté en haut", () => {
+    const t = setup();
+    const engine = new FluidEngine(t.world);
+    t.settle(8, 8);
+    t.world.setBlock(2, 6, 2, t.world.registry.fluidBlock("base:water", 16));
+    t.settle(8, 8);
+    /** Sommets de l'eau : [hauteur au début du mouvement, hauteur à la fin, instant de départ]. */
+    const vertices = () =>
+      t.scene.children.flatMap((o) => {
+        if (!(o instanceof THREE.Mesh) || !o.geometry.getAttribute("aPrev")) return [];
+        const g = o.geometry;
+        const [at, prev, top, birth] = ["position", "aPrev", "aTop", "aBirth"].map((name) => g.getAttribute(name).array) as [Float32Array, Float32Array, Float32Array, Float32Array];
+        return Array.from(prev, (from, i) => [top[i]! > 0 ? from : at[i * 3 + 1]!, at[i * 3 + 1]!, birth[i]!] as const);
+      });
+    let y = 6;
+    for (let beat = 0; beat < 4; beat++) {
+      for (let i = 0; i < BEAT_STEPS; i++) engine.step();
+      y--;
+      expect(t.world.getBlock(2, y, 2)).toBe(t.world.registry.fluidBlock("base:water", 16));
+      t.settle(8, 8);
+      const seen = vertices();
+      expect(seen.length).toBeGreaterThan(0);
+      // Au départ, le volume est là où la case quittée l'affichait ; à l'arrivée, dans la nouvelle case. Tout glisse ensemble : aucun vide.
+      expect(Math.min(...seen.map(([from]) => from))).toBe(y + 1);
+      expect(Math.min(...seen.map(([, to]) => to))).toBe(y);
+      for (const [from, to] of seen) expect(from - to).toBeCloseTo(1);
+      expect(new Set(seen.map(([, , birth]) => birth)).size).toBe(1);
+      expect(Math.max(...seen.map(([, to]) => to)) - y).toBeLessThanOrEqual(1);
+      // Un maillage refait sans changement ne repart pas de zéro.
+      t.world.setBlock(3, y + 2, 2, t.stone);
+      t.settle(8, 8);
+      expect(vertices()).toEqual(seen);
+      t.world.setBlock(3, y + 2, 2, AIR);
+      t.settle(8, 8);
+    }
   });
 
   test("chaque sommet porte l'allure de son fluide", () => {

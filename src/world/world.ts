@@ -28,6 +28,8 @@ const isNear = (cx: number, cy: number, cz: number): boolean => cx >= -KEY_XZ &&
 export const GHOST_MS = 500;
 /** Durée pendant laquelle une case d'eau en nappe reste dessinée pendant que sa surface descend (ms) : un battement. */
 export const DRAIN_MS = 250;
+/** Délai entre les deux blocs d'une chute d'un bloc d'eau : ils arrivent ensemble (même pas de calcul, ou même message). */
+const FALL_MS = 100;
 /** Au plus de cases animées en train de se vider ; au-delà elles disparaissent sans glisser. */
 export const DRAIN_MAX = 4096;
 const ghostKey = (x: number, y: number, z: number) => ((x + 1048576) * 2097152 + (z + 1048576)) * 1024 + (y + 512);
@@ -52,12 +54,14 @@ export class World {
   /** Persistance visuelle : cellules d'air d'un rideau d'eau gardées dessinées en filet (niveau 1), sans effet sur le monde ni la simulation. */
   private ghosts = new Map<number, { x: number; y: number; z: number; id: number; until: number }>();
   /** Cases d'eau en nappe qui viennent de se vider, dessinées à hauteur 0 le temps que leur surface y glisse. */
-  private draining = new Map<number, { x: number; y: number; z: number; id: number; until: number }>();
+  private draining = new Map<number, { x: number; y: number; z: number; id: number; until: number; full: boolean }>();
   /** Les mêmes, par chunk (clés de `draining`). */
   private drainingByChunk = new Map<string, Set<number>>();
   private nextDrainPurge = -Infinity;
   /** Heure de la dernière montée d'une cellule d'eau : une baisse qui la suit aussitôt est une ondulation, qu'on ne dessine pas. */
   private rises = new Map<number, number>();
+  /** Cases où un bloc d'eau vient de descendre d'un bloc, dessinées en glissant depuis la case quittée : clé → fin. */
+  private falls = new Map<number, number>();
   /** Horloge des fantômes (ms) ; remplaçable dans les tests. */
   ghostClock: () => number = () => Date.now();
   private changeListeners: ((x: number, y: number, z: number, previous: number, next: number) => void)[] = [];
@@ -202,6 +206,7 @@ export class World {
     if (this.ghosts.size > 0 && id !== AIR && !this.registry.get(id).fluid) this.ghosts.delete(ghostKey(x, y, z));
     if (this.draining.size > 0 && id !== AIR) this.undrain(x, y, z);
     this.haunt(x, y, z, previous, id);
+    if (previous === AIR && this.draining.size > 0) this.fall(x, y, z, id);
 
     const key = chunkKey(cx, cy, cz);
     let log = this.edits.get(key);
@@ -227,7 +232,7 @@ export class World {
     if (!f) return;
     // Eau en nappe : la case vidée glisse jusqu'à 0. Elle ne masque jamais une baisse.
     if (this.registry.fluidDef(f.fluid)?.sheet) {
-      if (next === AIR && !f.source) this.drain(x, y, z, f.fluid);
+      if (next === AIR && !f.source) this.drain(x, y, z, f.fluid, f.level === FLUID_LEVELS);
       return;
     }
     if (f.source) return;
@@ -254,7 +259,39 @@ export class World {
     this.ghosts.set(key, { x, y, z, id: this.registry.fluidBlock(f.fluid, Math.max(f.level, oldLevel)), until: now + GHOST_MS });
   }
 
-  private drain(x: number, y: number, z: number, fluid: string): void {
+  /**
+   * Une eau pleine apparaît sous une case pleine qui vient de se vider, ou sous une colonne pleine que coiffe une telle case : c'est la même qui
+   * est descendue. La case quittée ne se vide pas à l'écran, et toute la colonne glisse depuis un bloc plus haut. Déduit des blocs reçus : hôte et
+   * clients pareils.
+   */
+  private fall(x: number, y: number, z: number, id: number): void {
+    const f = this.registry.get(id).fluid;
+    if (!f || f.source || f.level !== FLUID_LEVELS || !this.registry.fluidDef(f.fluid)?.sheet) return;
+    let top = y + 1;
+    while (this.contains(top) && this.isFullWater(this.getBlock(x, top, z), f.fluid)) top++;
+    const left = this.draining.get(ghostKey(x, top, z));
+    const now = this.ghostClock();
+    if (!left?.full || left.until - now < DRAIN_MS - FALL_MS) return;
+    this.undrain(x, top, z);
+    if (this.falls.size > DRAIN_MAX) this.falls.clear();
+    for (let cy = y; cy < top; cy++) this.falls.set(ghostKey(x, cy, z), now + DRAIN_MS);
+  }
+
+  private isFullWater(id: number, fluid: string): boolean {
+    const f = this.registry.get(id).fluid;
+    return !!f && f.fluid === fluid && !f.source && f.level === FLUID_LEVELS;
+  }
+
+  /** Vrai si l'eau de la case vient d'y descendre. */
+  falling(x: number, y: number, z: number): boolean {
+    return (this.falls.get(ghostKey(x, y, z)) ?? -Infinity) > this.ghostClock();
+  }
+
+  get hasFalls(): boolean {
+    return this.falls.size > 0;
+  }
+
+  private drain(x: number, y: number, z: number, fluid: string, full: boolean): void {
     const now = this.ghostClock();
     // Purge ici aussi : `takeDirty` n'est plus appelé quand rien n'est affiché (onglet en arrière-plan).
     if (now >= this.nextDrainPurge) {
@@ -263,7 +300,7 @@ export class World {
     }
     if (this.draining.size >= DRAIN_MAX) return;
     const key = ghostKey(x, y, z);
-    this.draining.set(key, { x, y, z, id: this.registry.drainedBlock(fluid), until: now + DRAIN_MS });
+    this.draining.set(key, { x, y, z, id: this.registry.drainedBlock(fluid), until: now + DRAIN_MS, full });
     const chunk = chunkKey(floorDiv(x, CHUNK_SIZE), floorDiv(y, CHUNK_SIZE), floorDiv(z, CHUNK_SIZE));
     let cells = this.drainingByChunk.get(chunk);
     if (!cells) this.drainingByChunk.set(chunk, (cells = new Set()));
@@ -281,6 +318,7 @@ export class World {
 
   private pruneGhosts(): void {
     const now = this.ghostClock();
+    for (const [k, until] of this.falls) if (until <= now) this.falls.delete(k);
     for (const [k, g] of this.ghosts) {
       if (g.until > now) continue;
       this.ghosts.delete(k);
@@ -388,10 +426,34 @@ export class World {
     return [...this.edits.keys()];
   }
 
+  /** Nombre de cellules modifiées dans le chunk de la case. */
+  editsIn(x: number, y: number, z: number): number {
+    return this.edits.get(chunkKey(floorDiv(x, CHUNK_SIZE), floorDiv(y, CHUNK_SIZE), floorDiv(z, CHUNK_SIZE)))?.size ?? 0;
+  }
+
   /** Cellules modifiées d'un chunk : [index dans le chunk, id de bloc]. */
   chunkEdits(key: string): [number, number][] {
     const log = this.edits.get(key);
     return log ? [...log] : [];
+  }
+
+  /** Bloc à enregistrer à la place du bloc montré : l'eau dessinée dans une cuve n'est pas la sienne. */
+  savedAs?: (x: number, y: number, z: number, id: number) => number;
+
+  /** Comme `chunkEdits`, pour la sauvegarde. */
+  savedEdits(key: string): [number, number][] {
+    const [cx, cy, cz] = key.split(",").map(Number) as [number, number, number];
+    return this.chunkEdits(key).map(([index, id]) => {
+      const x = cx * CHUNK_SIZE + (index % CHUNK_SIZE);
+      const y = cy * CHUNK_SIZE + Math.floor(index / (CHUNK_SIZE * CHUNK_SIZE));
+      const z = cz * CHUNK_SIZE + (Math.floor(index / CHUNK_SIZE) % CHUNK_SIZE);
+      return [index, this.savedAs?.(x, y, z, id) ?? id];
+    });
+  }
+
+  /** Le chunk de la case est à enregistrer de nouveau. */
+  markUnsaved(x: number, y: number, z: number): void {
+    this.editedSinceSave.add(chunkKey(floorDiv(x, CHUNK_SIZE), floorDiv(y, CHUNK_SIZE), floorDiv(z, CHUNK_SIZE)));
   }
 
   /** Clés des chunks modifiés depuis le dernier appel (sauvegarde incrémentale). */
@@ -491,7 +553,7 @@ export class World {
     const previous = this.edits.get(chunkKey(cx, cy, cz))?.get(index);
     this.restoreChunkEdits(cx, cy, cz, [[index, id]]);
     const before = previous === undefined ? undefined : this.registry.get(previous).fluid;
-    if (before && !before.source && id === AIR && this.registry.fluidDef(before.fluid)?.sheet) this.drain(cellX, y, cellZ, before.fluid);
+    if (before && !before.source && id === AIR && this.registry.fluidDef(before.fluid)?.sheet) this.drain(cellX, y, cellZ, before.fluid, before.level === FLUID_LEVELS);
     else if (id !== AIR) this.undrain(cellX, y, cellZ);
     // La surface d'un fluide se lit jusqu'aux chunks en diagonale.
     if (before || this.registry.get(id).fluid) this.markDirtyAround(cellX, y, cellZ, 2);

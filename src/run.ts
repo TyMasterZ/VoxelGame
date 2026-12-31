@@ -12,6 +12,7 @@ import type { Session } from "./net/session";
 import type { Atlas } from "./render/atlas";
 import { Avatars } from "./render/avatars";
 import { ChunkRenderer } from "./render/chunkRenderer";
+import { SpringBumps } from "./render/springBumps";
 import { MeshPool } from "./render/meshPool";
 import { createMeshWorker } from "./render/meshWorkerFactory";
 import { BUILTIN_COMMANDS, type CommandSpec, handleBuiltinCommand } from "./commands";
@@ -91,6 +92,7 @@ export function runGame({ world, game, session, seed, active, notices = [], room
   // Budget de chargement : 12 ms par image (assez pour un déplacement plus rapide que la course, vol compris) ; le plafond de 32 chunks
   // ne sert que de garde-fou, c'est le temps qui limite (environ 1 ms par chunk).
   const chunks = new ChunkRenderer(view.scene, world, { viewDistance, meshBudget: 32, meshBudgetMs: 12, atlas: atlas?.texture, ...(startMeshWorkers(world) ?? {}) });
+  const springs = new SpringBumps(view.scene, world, chunks);
   const avatars = new Avatars(view.scene);
   // Les fluides sont simulés par l'hôte (et en solo) ; un client reçoit les changements.
   // Dev seulement : « ?trous=separes » compare les deux règles pour un trou de plus d'une case de large entre cuves.
@@ -324,6 +326,7 @@ export function runGame({ world, game, session, seed, active, notices = [], room
 
     const t0 = performance.now();
     chunks.update(ex, ey, ez);
+    springs.update(ex, ey, ez);
     const t1 = performance.now();
     hud.setInfo(infoText(), copyCode);
     hud.update();
@@ -347,6 +350,7 @@ export function runGame({ world, game, session, seed, active, notices = [], room
   window.addEventListener("pagehide", () => {
     void saver?.flush();
     chunks.stopWorkers();
+    springs.dispose();
     session.dispose();
     active.dispose();
     cleanup?.();

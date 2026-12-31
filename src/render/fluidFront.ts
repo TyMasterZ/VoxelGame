@@ -122,6 +122,44 @@ export function spread(fluid: Fluid, tops: Map<number, FluidTop>, fresh: Readonl
   }
 }
 
+/**
+ * Cases d'eau descendues d'un bloc (`falling`, coordonnées locales) : tous leurs sommets glissent ensemble depuis un bloc plus haut, sans que le
+ * volume change de forme. `known` garde le départ d'une case déjà en route. Renvoie le départ de chacune et écrit les attributs de ses sommets.
+ */
+export function fall(
+  fluid: Fluid,
+  falling: (x: number, y: number, z: number) => boolean,
+  known: ReadonlyMap<number, number> | undefined,
+  tops: Map<number, FluidTop>,
+  now: number,
+  out: { aPrev: Float32Array; aBirth: Float32Array; aTop: Float32Array; aSlide: Float32Array; aSheet: Float32Array },
+): Map<number, number> {
+  const cells = new Map<number, number>();
+  const { positions, normals } = fluid;
+  for (let i = 0; i < fluid.tops.length; i += 4) {
+    const along = (axis: number): number[] => [0, 1, 2, 3].map((v) => positions[(i + v) * 3 + axis]!);
+    const [nx, ny, nz] = [normals[i * 3]!, normals[i * 3 + 1]!, normals[i * 3 + 2]!];
+    const x = Math.min(...along(0)) - (nx > 0 ? 1 : 0);
+    const z = Math.min(...along(2)) - (nz > 0 ? 1 : 0);
+    const y = ny > 0 ? Math.ceil(Math.max(...along(1))) - 1 : Math.floor(Math.min(...along(1)));
+    if (!falling(x, y, z)) continue;
+    const cell = (y * 17 + z) * 17 + x;
+    const birth = cells.get(cell) ?? known?.get(cell) ?? now;
+    cells.set(cell, birth);
+    for (let v = i; v < i + 4; v++) {
+      const height = positions[v * 3 + 1]!;
+      out.aPrev[v] = height + 1;
+      out.aBirth[v] = birth;
+      out.aTop[v] = 1;
+      out.aSheet[v] = SHEET_MORPH_SECONDS;
+      out.aSlide.fill(0, v * 4, v * 4 + 4);
+      const k = fluid.tops[v]!;
+      if (ny > 0 && k >= 0) tops.set(k * 2 + (fluid.traits[v]! < 0 ? 1 : 0), { prev: height + 1, cur: height, birth, pace: Math.abs(fluid.traits[v]!), sheet: true });
+    }
+  }
+  return cells;
+}
+
 /** États des quatre coins d'une case qui se vide, dans l'ordre (x, z), (x + 1, z), (x, z + 1), (x + 1, z + 1). */
 export type Drain = readonly FluidTop[];
 

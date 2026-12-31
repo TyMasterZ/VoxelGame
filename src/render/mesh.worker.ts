@@ -22,6 +22,7 @@ ctx.onmessage = (e) => {
     const data = job(m.req);
     // Les tableaux sont transférés (pas copiés) : chacun a son propre tampon.
     for (const a of [data.positions, data.normals, data.colors, data.uvs, data.indices]) transfer.push(a.buffer);
+    if (data.springs) transfer.push(data.springs.buffer);
     if (data.fluid) for (const a of [data.fluid.positions, data.fluid.normals, data.fluid.colors, data.fluid.indices, data.fluid.tops, data.fluid.flows, data.fluid.traits, data.fluid.sheets, data.fluid.full]) transfer.push(a.buffer);
     reply = { seq, data };
   } catch (err) {
