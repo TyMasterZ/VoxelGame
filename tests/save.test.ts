@@ -45,6 +45,12 @@ describe("sauvegarde solo", () => {
     expect([...b.world.allEdits()].length).toBe([...a.world.allEdits()].length);
   });
 
+  test("toute graine que le jeu peut tirer se relit, jusqu'aux bornes de 32 bits", () => {
+    const { world, game } = make();
+    for (const seed of [0, 1, 2 ** 30, 1487397405, 2 ** 31 - 1, -(2 ** 31)]) expect(parseSave(createSave(world, game, seed, []))?.seed, `${seed}`).toBe(seed);
+    for (const seed of [2 ** 31, 1.5, Number.NaN, "5"]) expect(parseSave({ ...createSave(world, game, 1, []), seed }), `${seed}`).toBeNull();
+  });
+
   test("un bloc inconnu (mod absent) est ignoré et compté (ancienne sauvegarde v1)", () => {
     const a = make();
     const save = { ...createSave(a.world, a.game, 99, []), version: 1 as const, edits: [[1, 30, 1, "mod:absent"], [2, 30, 2, "base:stone"]] as [number, number, number, string][] };
