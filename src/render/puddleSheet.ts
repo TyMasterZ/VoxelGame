@@ -8,11 +8,12 @@
  * dessinée jusqu'à ce que leurs chunks soient remaillés.
  */
 import * as THREE from "three";
-import { AIR, FLUID_LEVELS } from "../world/blocks";
+import { AIR, FLUID_LEVELS, type BlockDef } from "../world/blocks";
 import { keyOf } from "../world/cellKey";
 import { CHUNK_SIZE, chunkKey } from "../world/chunk";
 import { WATER_TOP } from "../world/mesher";
 import { nearest, type Placement } from "../world/topology";
+import { sheetProfile } from "../world/water/sheet";
 import { PART_FALL_MAX } from "../world/water/puddle";
 import type { World } from "../world/world";
 import { SHEET_MORPH_SECONDS } from "./fluidFront";
@@ -276,13 +277,31 @@ export class PuddleSheet {
   private oriented = false;
   private readonly rgba = [0, 0, 0, 0];
 
-  constructor(private readonly scene: THREE.Scene, private readonly world: World, private readonly material: THREE.Material) {
+  /** Allure du fluide : toutes les durées du module sont comptées à son rythme (1 pour l'eau, moins pour un fluide épais). */
+  private readonly pace: number;
+  readonly hot: boolean;
+
+  /** `now` est partout, dans ce module, l'heure du fluide ; seuls `applied`, `update` et `rise` reçoivent ou rendent l'heure réelle. */
+  constructor(private readonly scene: THREE.Scene, private readonly world: World, private readonly material: THREE.Material, private readonly fluid: string) {
+    const def = world.registry.fluidDef(fluid)!;
+    this.pace = 1 / sheetProfile(def.viscosity).every;
+    this.hot = def.hot;
     world.addChangeListener((x, y, z, previous, next) => this.changed(x, y, z, previous, next));
   }
 
   /** Chutes, flaques et écoulements en cours. */
   get size(): number {
     return this.puddles.size + this.columns.size + this.leaving.size + this.falls.size;
+  }
+
+  private clock(): number {
+    return (performance.now() / 1000) * this.pace;
+  }
+
+  /** Le fluide de ce bloc si c'est celui dessiné ici ; un autre compte comme un obstacle. */
+  private own(id: number): BlockDef["fluid"] {
+    const f = this.world.registry.get(id).fluid;
+    return f?.fluid === this.fluid ? f : undefined;
   }
 
   /** Clé de la case (x, z), ramenée dans le monde ; -1 hors d'un monde borné. */
@@ -293,7 +312,7 @@ export class PuddleSheet {
 
   /** Niveau d'eau posée d'une case : 0 sans eau, -1 pour une source. */
   private level(x: number, y: number, z: number): number {
-    const f = this.world.registry.get(this.world.getBlock(x, y, z)).fluid;
+    const f = this.own(this.world.getBlock(x, y, z));
     return !f ? 0 : f.source ? -1 : f.level;
   }
 
@@ -303,12 +322,11 @@ export class PuddleSheet {
   }
 
   private changed(x: number, y: number, z: number, previous: number, next: number): void {
-    const registry = this.world.registry;
-    const after = registry.get(next).fluid;
+    const after = this.own(next);
     if (!after && this.candidates.size === 0 && this.size === 0) return;
-    const now = performance.now() / 1000;
+    const now = this.clock();
     const key = keyOf(x, y, z);
-    const water = after && !after.source && registry.fluidDef(after.fluid)?.sheet === true ? after : undefined;
+    const water = after && !after.source ? after : undefined;
     const full = water?.level === FLUID_LEVELS;
     const born = this.candidates.get(key);
     if (born) this.candidates.delete(key);
@@ -406,28 +424,29 @@ export class PuddleSheet {
   }
 
   /** Horaire de la montée d'une surface près d'une colonne engloutie : elle commence au contact et dure jusqu'à la fin. */
-  rise(x: number, y: number, z: number, now: number): { birth: number; seconds: number } | undefined {
+  rise(x: number, y: number, z: number, at: number): { birth: number; seconds: number } | undefined {
+    const now = at * this.pace;
     for (const c of this.columns.values()) {
       const s = c.sink;
       if (!s || now >= s.until || Math.abs(this.delta(x, c.x)) > CHUNK_SIZE || Math.abs(this.delta(z, c.z)) > CHUNK_SIZE || Math.abs(y - Math.floor(s.s1)) > 1) continue;
       const birth = Math.max(now, s.contact);
-      return { birth, seconds: Math.max(0.1, s.until - birth) };
+      return { birth: birth / this.pace, seconds: Math.max(0.1, s.until - birth) };
     }
     return undefined;
   }
 
   /** Suit les parts qui coulent d'un bord : elles naissent hors des cases de leur flaque et descendent d'un bloc par battement. */
   private flows(x: number, y: number, z: number, previous: number, next: number): void {
-    const after = this.world.registry.get(next).fluid;
+    const after = this.own(next);
     const level = !after || after.source ? 0 : after.level;
     const key = keyOf(x, y, z);
     const here = this.parts.get(key);
     if (here && level !== here.level) {
-      if (level === 0 && (next === AIR || after)) here.gone ??= performance.now() / 1000;
+      if (level === 0 && (next === AIR || after)) here.gone ??= this.clock();
       else this.forgetPart(here);
     } else if (here?.gone !== undefined) this.forgetPart(here); // Une autre eau, du même niveau.
     if (level !== 1 && level !== 2) return;
-    if ((this.world.registry.get(previous).fluid?.level ?? 0) > 0) return;
+    if ((this.own(previous)?.level ?? 0) > 0) return;
     const above = this.parts.get(this.key(x, y + 1, z));
     if (above?.level === level) {
       this.parts.delete(keyOf(above.x, above.y, above.z));
@@ -460,7 +479,7 @@ export class PuddleSheet {
     if (this.falls.size >= PUDDLE.max) return undefined;
     const passable = (dx: number, dz: number): boolean => {
       const id = this.world.getBlock(p.x + dx, p.y, p.z + dz);
-      const f = this.world.registry.get(id).fluid;
+      const f = this.own(id);
       return id === AIR || (!!f && !f.source);
     };
     const open = (dx: number, dz: number): boolean => Math.abs(dx) <= 1 && Math.abs(dz) <= 1 && !!(p.open & (1 << bit(dx, dz)));
@@ -509,7 +528,7 @@ export class PuddleSheet {
   private floorUnder(x: number, y: number, z: number): { y: number; dry: boolean } {
     for (let at = y; at > y - PART_FALL_MAX; at--) {
       const id = this.world.getBlock(x, at - 1, z);
-      const f = this.world.registry.get(id).fluid;
+      const f = this.own(id);
       if (f) return { y: at - 1 + Math.min(f.source ? FLUID_LEVELS : f.level, WATER_TOP * FLUID_LEVELS) / FLUID_LEVELS, dry: false };
       if (id !== AIR) return { y: at, dry: true };
       if (!this.world.contains(at - 1)) return { y: at, dry: false };
@@ -548,7 +567,7 @@ export class PuddleSheet {
   /** L'objet reste dessiné jusqu'au remaillage des chunks de `cells`. */
   private leave(item: Column | Puddle, cells: readonly (readonly [number, number, number])[]): void {
     item.pending = new Set(cells.map((c) => chunkAt(...c)));
-    item.since = performance.now() / 1000;
+    item.since = this.clock();
     this.released.push(...cells.map((c): [number, number, number] => [...c]));
     this.leaving.add(item);
   }
@@ -578,7 +597,7 @@ export class PuddleSheet {
    * ou un centre disparu trop tôt, rendent la flaque aux blocs.
    */
   private follow(p: Puddle, x: number, y: number, z: number, previous: number, next: number, now: number): void {
-    const after = this.world.registry.get(next).fluid;
+    const after = this.own(next);
     const dx = this.delta(x, p.x);
     const dz = this.delta(z, p.z);
     const center = dx === 0 && dz === 0;
@@ -597,7 +616,7 @@ export class PuddleSheet {
     }
     // Un bloc neuf sur une case de côté : il est montré par son bloc (voir `hide`), puis par sa propre flaque.
     if (level === FLUID_LEVELS && !center) return;
-    const before = this.world.registry.get(previous).fluid?.level ?? 0;
+    const before = this.own(previous)?.level ?? 0;
     if (level <= before) return;
     // La flaque ne mouille ses côtés qu'avec le centre à 8, ses coins au battement suivant.
     const spreading = dx === 0 || dz === 0 ? this.level(p.x, y, p.z) === FLUID_LEVELS / 2 : now - p.born < 2 * SHEET_MORPH_SECONDS;
@@ -606,7 +625,7 @@ export class PuddleSheet {
 
   private supported(x: number, y: number, z: number): boolean {
     const below = this.world.getBlock(x, y - 1, z);
-    return below !== AIR && !this.world.registry.get(below).fluid;
+    return below !== AIR && !this.own(below);
   }
 
   /** Vrai si une eau qui n'est ni d'une flaque ni d'un autre bloc posé touche la case. */
@@ -620,7 +639,7 @@ export class PuddleSheet {
   private add(x: number, y: number, z: number, fluid: string, now: number): void {
     const passable = (dx: number, dz: number): boolean => {
       const id = this.world.getBlock(x + dx, y, z + dz);
-      const f = this.world.registry.get(id).fluid;
+      const f = this.own(id);
       return id === AIR || (!!f && !f.source);
     };
     const free = (dx: number, dz: number): boolean => passable(dx, dz) && this.supported(x + dx, y, z + dz);
@@ -671,7 +690,8 @@ export class PuddleSheet {
   }
 
   /** Un chunk va être affiché : ce qui y commence est désormais dessiné ici, ce qui le quittait ne l'est plus. */
-  applied(cx: number, cy: number, cz: number, now: number): void {
+  applied(cx: number, cy: number, cz: number, at: number): void {
+    const now = at * this.pace;
     const key = chunkKey(cx, cy, cz);
     for (const c of [...this.columns.values()]) this.settle(c, now);
     for (const f of this.falls.values()) {
@@ -721,7 +741,8 @@ export class PuddleSheet {
   }
 
   /** À appeler à chaque image, après les maillages. Renvoie les cases à remailler. */
-  update(now: number, placeOf: (x: number, y: number, z: number) => Placement | undefined): [number, number, number][] {
+  update(at: number, placeOf: (x: number, y: number, z: number) => Placement | undefined): [number, number, number][] {
+    const now = at * this.pace;
     for (const c of [...this.columns.values()]) {
       this.settle(c, now);
       if (!placeOf(c.x, c.y, c.z)) this.forgetColumn(c);
@@ -756,7 +777,7 @@ export class PuddleSheet {
     for (const [name, array, size] of [["position", this.positions, 3], ["normal", this.normals, 3], ["color", this.colors, 4]] as const)
       geometry.setAttribute(name, new THREE.BufferAttribute(array, size).setUsage(THREE.DynamicDrawUsage));
     // Allure de l'eau pour ses rides ; les autres attributs de la matière, absents, valent zéro : aucun glissement.
-    geometry.setAttribute("aTrait", new THREE.BufferAttribute(new Float32Array(this.positions.length / 3).fill(1), 1));
+    geometry.setAttribute("aTrait", new THREE.BufferAttribute(new Float32Array(this.positions.length / 3).fill(this.hot ? -this.pace : this.pace), 1));
     geometry.setIndex(new THREE.BufferAttribute(this.indices, 1).setUsage(THREE.DynamicDrawUsage));
     return geometry;
   }
@@ -1059,11 +1080,17 @@ export class PuddleSheet {
       const head = Math.max(lowest, f.y + h - drop);
       const upper = Math.max(under, head + (lowest - head) * smooth(fading));
       // Dès le départ il couvre la flanc de la flaque, jusqu'au dessus de l'appui.
-      const bottom = Math.min(upper, Math.max(under, Math.min(front + lag, f.y)));
+      // Quand la nappe du pied s'ouvre, il descend jusqu'au sol à travers elle.
+      const bottom = Math.min(upper, Math.max(fading > 0 ? floor.y : under, Math.min(front + lag, f.y)));
       for (const [out, y, lean] of [[0, upper, 0], [0.7 * film, upper - 0.3 * film, 0.45], [film, upper - film, 0.45], [film, bottom, 0.45]] as const) {
         const up = Math.sqrt(1 - lean * lean);
         this.vertex(x + nx * out, Math.max(bottom, y), z + nz * out, nx * lean, up, nz * lean, 1);
       }
+      // Le dessous de son front, jusqu'à la paroi du bloc ; une fois au pied, la nappe le ferme.
+      const since = floor.dry ? f.landed.get(floor.y) : undefined;
+      const spread = since === undefined ? 0 : 1.5 * smooth(clamp((now - since) / SPILL.spread));
+      const closed = bottom <= under + 1e-4 && (since === undefined || spread > 2 * film);
+      for (const out of [film, closed ? film : 0]) this.vertex(x + nx * out, bottom, z + nz * out, 0, -1, 0, 0.8);
       return { x, z, nx, nz, upper, bottom };
     };
     const end = (column: ReturnType<typeof strip>, tx: number, tz: number): void => {
@@ -1072,7 +1099,7 @@ export class PuddleSheet {
     };
     /** Relie les colonnes écrites depuis `first`. */
     const join = (first: number): void => {
-      for (let a = first; a + 4 < this.vertices; a += 4) for (let row = 0; row < 3; row++) this.quad(a + row, a + row + 4, a + row + 5, a + row + 1);
+      for (let a = first; a + 6 < this.vertices; a += 6) for (const row of [0, 1, 2, 4]) this.quad(a + row, a + row + 6, a + row + 7, a + row + 1);
     };
     for (const e of f.edges) {
       const points = f.profiles.get(e);
@@ -1094,7 +1121,7 @@ export class PuddleSheet {
         if (t - previous < 1e-4) continue;
         previous = t;
         column = strip(e.ax + rx * t, e.az + rz * t, e.nx, e.nz, heightAt(t), f.floors.get(e.cell)!);
-        if (this.vertices === first + 4) end(column, -rx, -rz);
+        if (this.vertices === first + 6) end(column, -rx, -rz);
       }
       join(first);
       end(column!, rx, rz);
@@ -1115,9 +1142,9 @@ export class PuddleSheet {
       }
       join(first);
     }
-    // Les bouts libres sont bouchés au-dessus de l'appui, sinon on verrait sous la flaque.
+    // Les bouts libres sont bouchés jusqu'en bas : sinon on verrait sous la flaque, et entre le rideau et la paroi du bloc.
     for (const c of ends.values()) {
-      const base = Math.max(f.y, c.bottom);
+      const base = c.bottom;
       if (c.upper < base + 0.005) continue;
       const length = Math.hypot(c.tx, c.tz) || 1;
       const put = (out: number, y: number): number => this.vertex(c.x + c.nx * out, Math.max(base, y), c.z + c.nz * out, (0.45 * c.tx) / length, 0.89, (0.45 * c.tz) / length, 1);
@@ -1225,7 +1252,7 @@ export class PuddleSheet {
         const dz = Math.floor((j + nz + 0.5) * STEP) - 1;
         if (owner(near, dx, dz) || this.supported(p.x + dx, p.y, p.z + dz)) return;
         const id = this.world.getBlock(p.x + dx, p.y, p.z + dz);
-        const fluid = this.world.registry.get(id).fluid;
+        const fluid = this.own(id);
         if (id === AIR || (fluid && !fluid.source)) this.rim.push({ puddle: p, x0, z0, h0, x1, z1, h1, nx, nz, low0: 0, low1: 0 });
       },
     );

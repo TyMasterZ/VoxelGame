@@ -87,8 +87,28 @@ Déclare des fluides qui coulent et s'étalent (volume conservé). Chaque fluide
 ```
 
 - `color` (obligatoire) : couleur #rrggbb ; `alpha` (]0 ; 1], défaut 0,6) : opacité ;
-- `viscosity` (entier 1 à 20, défaut 1) : épaisseur du fluide ; l'eau vaut 1, la lave 8. Au-delà de 1, le fluide avance plus lentement, garde une pente plus forte, va moins loin (portée de 10 divisée par la racine cubique de la viscosité : 5 cases pour la lave) et ne forme pas de cours d'eau ;
-- `hot` (défaut false) : un fluide brûlant renvoie le joueur au point d'apparition et réagit avec les fluides non brûlants. Une case brûlante touchée par une face cesse de couler et se solidifie en 1 à 3 secondes : obsidienne pour une source ou une case pleine, pierre sinon ; l'eau perd un niveau par case solidifiée.
+- `viscosity` (entier 1 à 20, défaut 1) : épaisseur du fluide ; l'eau vaut 1, la lave 8. Au-delà de 1, le fluide avance plus lentement, garde une pente plus forte, va moins loin (portée de 10 divisée par la racine cubique de la viscosité : 5 cases à 8) et ne forme pas de cours d'eau ;
+- `hot` (défaut false) : un fluide brûlant renvoie le joueur au point d'apparition et réagit avec les fluides non brûlants. Une case brûlante touchée par une face se solidifie en 1 à 3 secondes : obsidienne pour une source ou une case pleine, pierre sinon ; le fluide froid perd un niveau par case solidifiée. L'eau et la lave du jeu suivent d'autres règles, ci-dessous.
+
+**Eau et lave du jeu** (`base:water`, `base:lava`) : elles suivent un autre calcul, « en nappe », que les mods ne peuvent pas demander. Une source s'étale en losange et perd des niveaux à chaque case ; tout ce qui n'est plus relié à une source se retire, sauf dans une cuve en blocs `base:canal`, qui garde son volume.
+
+| | Eau | Lave |
+|---|---|---|
+| Vitesse | 1 case par 0,25 s | 1 case par seconde |
+| Portée sur le plat | 7 cases | 5 cases |
+| Niveaux perdus par case | 2 (14, 12, 10…) | 3 (13, 10, 7, 4, 1) |
+| Bloc posé sans source | flaque de 3 × 3 cases, puis plus rien | la même, quatre fois plus lente |
+
+Quand elles se touchent, par une face :
+
+- eau au-dessus ou à côté d'une source de lave, ou d'un bloc de lave entier posé contre elle : `base:obsidian` ;
+- eau au-dessus ou à côté de lave qui coule : `base:cobblestone` (pierre taillée) ;
+- eau sous de la lave, sans autre contact : l'eau, même une source, devient `base:stone` ;
+- bloc de l'une posé dans la case de l'autre (source ou bloc entier) : `base:obsidian`.
+
+Dans les deux premiers cas, l'eau n'est pas consommée. Il faut un changement (fluide qui arrive ou qu'on pose) : de l'eau et de la lave déjà voisines dans une carte ne réagissent pas.
+
+Ce qui suit décrit les fluides des mods, sauf quand `base:water` est nommé.
 
 La simulation tourne chez l'hôte (et en solo), autour des joueurs seulement. `/fluide <eau|lave|nom> [quantité]` donne des blocs pleins à l'hôte ou au joueur solo. Un fluide ne contient jamais deux fluides dans la même cellule.
 

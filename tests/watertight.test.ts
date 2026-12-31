@@ -1,0 +1,178 @@
+import { afterEach, describe, expect, test, vi } from "vitest";
+import { AIR } from "../src/world/blocks";
+import { morphed, slid, type FluidMotion } from "../src/render/fluidFront";
+import { CHUNK_SIZE } from "../src/world/chunk";
+import { GROUND as G, stage } from "./helpers/watertight";
+
+type Stage = ReturnType<typeof stage>;
+interface Scene {
+  build(t: Stage, source: number): void;
+  go(t: Stage, source: number, block: number): void;
+  /** Durée de l'écoulement, puis du retrait (ms d'eau). */
+  ms: number;
+  stop?(t: Stage): void;
+  /** Part des images où un petit bord libre passager est toléré, et sa longueur (cases). */
+  share?: number;
+  most?: number;
+}
+
+const O = 16;
+const scenes: Record<string, Scene> = {
+  "sol plat": { build() {}, go: (t, source) => void t.world.setBlock(O, G, O, source), ms: 2500, stop: (t) => void t.world.setBlock(O, G, O, AIR) },
+  "encoche d'un bassin": {
+    build(t, source) {
+      t.box(O - 6, G, O - 3, O + 6, G, O + 3, t.stone);
+      t.box(O - 1, G, O - 1, O + 1, G, O + 1, source);
+    },
+    go: (t) => void t.world.setBlock(O - 2, G, O, AIR),
+    ms: 1500,
+  },
+  "canal d'une case": {
+    build(t) {
+      t.box(O - 5, G, O - 1, O + 5, G, O + 1, t.stone);
+      t.box(O - 4, G, O, O + 4, G, O, AIR);
+    },
+    go: (t, source) => void t.world.setBlock(O - 3, G, O, source),
+    ms: 2000,
+    stop: (t) => void t.world.setBlock(O - 3, G, O, AIR),
+  },
+  escalier: {
+    build(t) {
+      for (let i = 0; i < 4; i++) t.box(O - 4, G, O - 6, O + 4, G + 3 - i, O - 3 + i, t.stone);
+    },
+    go: (t, source) => void t.world.setBlock(O, G + 4, O - 4, source),
+    ms: 4000,
+    stop: (t) => void t.world.setBlock(O, G + 4, O - 4, AIR),
+    share: 0.1,
+    most: 0.75,
+  },
+  "escalier large": {
+    build(t) {
+      for (let i = 0; i < 4; i++) t.box(O - 6, G, O - 6, O + 6, G + 3 - i, O - 3 + i, t.stone);
+    },
+    go: (t, source) => t.box(O - 1, G + 4, O - 4, O + 1, G + 4, O - 4, source),
+    ms: 4000,
+    stop: (t) => t.box(O - 1, G + 4, O - 4, O + 1, G + 4, O - 4, AIR),
+  },
+  "escalier en angle": {
+    build(t) {
+      for (let i = 0; i < 4; i++) t.box(O - 6, G, O - 6, O - 2 + i, G + 3 - i, O - 2 + i, t.stone);
+    },
+    go: (t, source) => void t.world.setBlock(O - 3, G + 4, O - 3, source),
+    ms: 4000,
+    stop: (t) => void t.world.setBlock(O - 3, G + 4, O - 3, AIR),
+    share: 0.1,
+    most: 0.75,
+  },
+  "escalier court": {
+    build(t) {
+      for (let i = 0; i < 2; i++) t.box(O - 4, G, O - 6, O + 4, G + 1 - i, O - 2 + i, t.stone);
+    },
+    go: (t, source) => void t.world.setBlock(O, G + 2, O - 3, source),
+    ms: 4000,
+    stop: (t) => void t.world.setBlock(O, G + 2, O - 3, AIR),
+    share: 0.1,
+    most: 0.75,
+  },
+  "angle d'une falaise": {
+    build(t) {
+      t.box(O - 6, G, O - 6, O, G + 2, O, t.stone);
+    },
+    go: (t, source) => void t.world.setBlock(O - 2, G + 3, O - 1, source),
+    ms: 3500,
+    stop: (t) => void t.world.setBlock(O - 2, G + 3, O - 1, AIR),
+  },
+  "bloc versé au bord d'une marche": {
+    build(t) {
+      t.box(O - 4, G, O - 4, O, G, O + 4, t.stone);
+    },
+    go: (t, _source, block) => void t.world.setBlock(O, G + 1, O, block),
+    ms: 3500,
+  },
+};
+
+describe("eau et lave sans vide", () => {
+  afterEach(() => void vi.restoreAllMocks());
+
+  test.each([
+    ...Object.keys(scenes).map((name) => ["base:water", name] as const),
+    ["base:lava", "encoche d'un bassin"] as const,
+    ["base:lava", "canal d'une case"] as const,
+    ["base:lava", "escalier"] as const,
+    ["base:lava", "escalier court"] as const,
+  ])("%s, %s : fermé pendant l'écoulement, au retrait et au repos", (fluid, name) => {
+    const scene = scenes[name]!;
+    const t = stage();
+    const pace = fluid === "base:lava" ? 4 : 1;
+    const wait = (ms: number, watched: boolean) => {
+      const open: string[] = [];
+      let shots = 0;
+      for (let at = 0; at < ms * pace; at += 25) {
+        t.frame(25);
+        if (!watched || at % (100 * pace) !== 0) continue;
+        shots++;
+        const gaps = t.gaps(false, 0.03);
+        const length = gaps.reduce((sum, g) => sum + g.length, 0);
+        expect(length, `${at} ms : ${gaps[0]?.kind} en ${gaps[0] && [gaps[0].x, gaps[0].y, gaps[0].z].map((v) => v.toFixed(2)).join(", ")}`).toBeLessThanOrEqual(scene.most ?? 0.35);
+        if (length > 0.35) open.push(`${at} ms`);
+        // Le même maillage, une fois son mouvement fini.
+        if (at % (400 * pace) === 0) expect(t.gaps(true, 0.03), `au repos, ${at} ms`).toEqual([]);
+      }
+      expect(open.length / Math.max(1, shots), open.join(", ")).toBeLessThanOrEqual(scene.share ?? 0.05);
+    };
+    const source = t.registry.fluidBlock(fluid, "source");
+    scene.build(t, source);
+    wait(1500, false);
+    scene.go(t, source, t.registry.fluidBlock(fluid, 16));
+    wait(scene.ms, true);
+    if (!scene.stop) return;
+    wait(1500, false);
+    scene.stop(t);
+    wait(scene.ms, true);
+  }, 60_000);
+
+  test("au coin d'une marche, un pan d'angle relie les deux pentes au lieu d'un creux", () => {
+    const t = stage();
+    scenes["escalier"]!.build(t, 0);
+    t.world.setBlock(O, G + 4, O - 4, t.registry.fluidBlock("base:water", "source"));
+    for (let at = 0; at < 7000; at += 25) t.frame(25);
+    // Le coin de la dernière marche est en (O + 5, O + 1) : vu d'en haut, l'eau y descend sans paroi verticale jusqu'à la nappe.
+    const near = (v: number, at: number) => Math.abs(v - at) < 0.02;
+    const walls = t.shown(true).filter((tri) => [0, 3, 6].every((i) => near(tri[i]!, O + 5)) && [0, 3, 6].every((i) => tri[i + 2]! > O + 0.98 && tri[i + 2]! < O + 2.02 && tri[i + 1]! > G + 0.98));
+    expect(walls).toEqual([]);
+    const slopes = t.shown(true).filter((tri) => [0, 3, 6].some((i) => near(tri[i]!, O + 5) && near(tri[i + 1]!, G + 2) && near(tri[i + 2]!, O + 1)) && [0, 3, 6].every((i) => tri[i]! > O + 4.98 && tri[i + 2]! > O + 0.98));
+    expect(slopes).toHaveLength(2);
+    expect(t.gaps(true, 0.03)).toEqual([]);
+  });
+
+  test("à la limite de deux chunks, le bord mémorisé est là où l'écran le montre", () => {
+    const t = stage();
+    const water = t.registry.fluidBlock("base:water", "source");
+    const motionOf = (cx: number, cz: number) => (t.renderer as unknown as { motionOf(cx: number, cy: number, cz: number): FluidMotion | undefined }).motionOf(cx, 0, cz);
+    let [checked, off] = [0, 0];
+    const watch = (ms: number) => {
+      for (let at = 0; at < ms; at += 25) {
+        t.frame(25);
+        const now = t.now() / 1000;
+        const corners = new Set<string>();
+        const place = (x: number, y: number, z: number) => [x, y, z].map((v) => Math.round(v * 50)).join();
+        const near = (x: number, y: number, z: number) => [-1, 0, 1].some((a) => [-1, 0, 1].some((b) => [-1, 0, 1].some((c) => corners.has([Math.round(x * 50) + a, Math.round(y * 50) + b, Math.round(z * 50) + c].join()))));
+        for (const tri of t.shown()) for (let i = 0; i < 9; i += 3) corners.add(place(tri[i]!, tri[i + 1]!, tri[i + 2]!));
+        for (const [cx, cz] of [[0, 0], [1, 0], [0, 1], [1, 1]] as const)
+          for (const e of motionOf(cx, cz)?.edges ?? []) {
+            if (!e.a || now - e.a.birth > 0.2) continue;
+            const [dx, dz] = slid(e.a, now);
+            checked++;
+            if (!near(e.ax + dx + cx * CHUNK_SIZE, morphed(e.a, now), e.az + dz + cz * CHUNK_SIZE)) off++;
+          }
+      }
+    };
+    watch(1500);
+    t.world.setBlock(O - 2, G, O - 1, water);
+    watch(2500);
+    t.world.setBlock(O - 2, G, O - 1, AIR);
+    watch(2500);
+    expect(checked).toBeGreaterThan(500);
+    expect(off / checked, `${off} sur ${checked}`).toBeLessThan(0.01);
+  });
+});

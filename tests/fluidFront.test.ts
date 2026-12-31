@@ -51,18 +51,16 @@ function setup() {
           const moving = top[i]! > 0;
           const [x, y, z] = [at[i * 3]! + ox, at[i * 3 + 1]!, at[i * 3 + 2]! + oz];
           return {
-            ax: x + (moving ? slide[i * 4]! : 0),
+            ax: x + (moving ? slide[i * 2]! : 0),
             ay: moving ? prev[i]! : y,
-            az: z + (moving ? slide[i * 4 + 1]! : 0),
-            bx: x + (moving ? slide[i * 4 + 2]! : 0),
+            az: z + (moving ? slide[i * 2 + 1]! : 0),
+            bx: x,
             by: y,
-            bz: z + (moving ? slide[i * 4 + 3]! : 0),
+            bz: z,
           };
         }),
       }));
     });
-  /** Dessus des cases, à l'arrivée entre `x0` et `x0 + 1`. */
-  const topAt = (x0: number) => faces().filter((f) => f.normal[1] === 1 && Math.floor(Math.min(...f.vertices.map((v) => v.ax))) === x0);
   const wait = (value: number) => (ms += value);
   /** Durée du glissement de chaque sommet en mouvement des dessus. */
   const glides = (): number[] =>
@@ -72,10 +70,35 @@ function setup() {
       const [sheet, moving, normal] = [g.getAttribute("aSheet").array, g.getAttribute("aTop").array, g.getAttribute("normal").array];
       return Array.from(sheet).filter((_, i) => moving[i]! > 0 && normal[i * 3 + 1] === 1);
     });
-  return { world, frame, water, faces, topAt, wait, glides };
+  return { world, frame, water, faces, wait, glides };
 }
 
 const top = (t: ReturnType<typeof setup>) => t.faces().filter((f) => f.normal[1] === 1).flatMap((f) => f.vertices);
+/** Surface vue du dessus : au départ du mouvement, ou à son arrivée. */
+const area = (t: ReturnType<typeof setup>, when: "départ" | "arrivée") =>
+  t.faces().filter((f) => f.normal[1] === 1).reduce((sum, { vertices }) => {
+    const p = vertices.map((v) => (when === "départ" ? [v.ax, v.az] : [v.bx, v.bz]) as [number, number]);
+    return sum + p.reduce((s, [x, z], i) => s + x * p[(i + 1) % 4]![1] - p[(i + 1) % 4]![0] * z, 0) / -2;
+  }, 0);
+/** Un même point d'arrivée n'a qu'un départ : aucune face ne s'écarte de sa voisine pendant le mouvement. */
+function expectJoined(t: ReturnType<typeof setup>) {
+  const starts = new Map<string, Set<string>>();
+  const near = (...values: number[]) => values.map((v) => v.toFixed(2)).join();
+  for (const v of top(t)) {
+    const end = near(v.bx, v.by, v.bz);
+    starts.set(end, (starts.get(end) ?? new Set()).add(near(v.ax, v.ay, v.az)));
+  }
+  for (const [end, from] of starts) expect([...from], end).toHaveLength(1);
+}
+/** Nappe d'une source de portée `reach` posée en (cx, cz), vidée jusqu'à la distance `hole`. */
+function diamond(t: ReturnType<typeof setup>, cx: number, cz: number, reach: number, hole = -1) {
+  for (let dx = -reach; dx <= reach; dx++)
+    for (let dz = Math.abs(dx) - reach; dz <= reach - Math.abs(dx); dz++) {
+      const far = Math.abs(dx) + Math.abs(dz);
+      t.water(cx + dx, cz + dz, far <= hole ? 0 : Math.max(2, FLUID_LEVELS - 4 - 2 * far));
+    }
+  t.frame();
+}
 const span = (values: number[]) => [Math.min(...values), Math.max(...values)];
 
 afterEach(() => {
@@ -83,32 +106,46 @@ afterEach(() => {
 });
 
 describe("front continu d'une nappe", () => {
-  test("une case nouvellement mouillée part du bord déjà mouillé, sans surface en plus au départ", () => {
+  test.each([[8, 8], [CHUNK_SIZE, 8], [CHUNK_SIZE, CHUNK_SIZE]])("source en (%i, %i) : la nappe avance du bord affiché, sans saut ni fente", (x, z) => {
     const t = setup();
-    t.water(2, 2, FLUID_LEVELS / 2);
-    t.frame();
-    t.wait(1000);
-    t.water(3, 2, FLUID_LEVELS / 4);
-    t.frame();
-    // La nouvelle case : au départ, tous ses sommets sont sur le bord commun (x = 3) ; à l'arrivée, elle va jusqu'à x = 4.
-    const added = t.faces().filter((f) => f.vertices.some((v) => v.bx === 4));
-    expect(added.length).toBeGreaterThan(1); // dessus et parois
-    for (const f of added) for (const v of f.vertices) expect(v.ax).toBe(3);
-    // Au départ, le bord commun a exactement les hauteurs déjà affichées.
-    const edge = added.filter((f) => f.normal[1] === 1).flatMap((f) => f.vertices);
-    for (const v of edge) expect(v.ay).toBeCloseTo(1 + 2 / FLUID_LEVELS);
+    diamond(t, x, z, 1);
+    for (let reach = 2; reach <= 6; reach++) {
+      t.wait(1000);
+      const shown = area(t, "arrivée");
+      diamond(t, x, z, reach);
+      expectJoined(t);
+      expect(Math.abs(area(t, "départ") / shown - 1), `portée ${reach}`).toBeLessThan(0.12);
+      expect(area(t, "arrivée")).toBeGreaterThan(shown);
+    }
   });
 
-  test("dans un angle rentrant, la case part du coin opposé et se coupe le long de cette diagonale : rien n'apparaît d'un bloc", () => {
+  test.each([[8, 8], [CHUNK_SIZE, 8]])("source retirée en (%i, %i) : le trou s'ouvre d'un point et s'agrandit, sans saut ni fente", (x, z) => {
     const t = setup();
-    for (const [x, z] of [[2, 2], [3, 2], [2, 3]] as const) t.water(x, z, 8);
-    t.frame();
+    diamond(t, x, z, 5);
+    for (let hole = 0; hole <= 4; hole++) {
+      t.wait(1000);
+      const shown = area(t, "arrivée");
+      diamond(t, x, z, 5, hole);
+      expectJoined(t);
+      expect(Math.abs(area(t, "départ") - shown) / shown, `trou ${hole}`).toBeLessThan(0.12);
+      expect(area(t, "arrivée")).toBeLessThan(shown);
+    }
+  });
+
+  test("la dernière bande s'amincit sur place jusqu'à disparaître", () => {
+    const t = setup();
+    diamond(t, 8, 8, 5, 4);
     t.wait(1000);
-    t.water(3, 3, 4);
+    const shown = area(t, "arrivée");
+    diamond(t, 8, 8, 5, 5);
+    expect(area(t, "départ") / shown).toBeCloseTo(1, 1);
+    expect(Math.abs(area(t, "arrivée"))).toBeLessThan(0.05 * shown);
+    // Un nouveau calcul en cours de route ne la déplie pas.
+    const before = top(t);
+    t.wait(125);
+    t.water(1, 1, 4);
     t.frame();
-    const [face] = t.faces().filter((f) => f.normal[1] === 1 && f.vertices.some((v) => v.bx === 4 && v.bz === 4));
-    const corner = face!.vertices.find((v) => v.bx === 4 && v.bz === 4)!;
-    expect([corner.ax, corner.az]).toEqual([3, 3]);
+    expect(top(t)).toEqual(expect.arrayContaining(before));
   });
 
   test("un nouveau calcul en cours de mouvement repart de ce qui est affiché", () => {
@@ -121,66 +158,21 @@ describe("front continu d'une nappe", () => {
     t.wait(125); // à mi-chemin : le front est à x = 3,5
     t.water(4, 2, 4);
     t.frame();
-    // Les coins du bout partent de là où le bord se voit, et non de la case d'après.
-    const starts = span(top(t).filter((v) => v.bx === 5).map((v) => v.ax));
-    expect(starts[0]).toBeCloseTo(3.5);
-    expect(starts[1]).toBeCloseTo(3.5);
+    // Aucun point ne part d'au-delà de là où le bord se voit.
+    expect(Math.max(...top(t).map((v) => v.ax))).toBeCloseTo(3.5, 1);
+    expect(Math.max(...top(t).map((v) => v.bx))).toBeCloseTo(5);
   });
 
-  test("le front passe la limite de deux chunks sans fente", () => {
-    const t = setup();
-    const x = CHUNK_SIZE - 1;
-    t.water(x - 1, 8, 8);
-    t.frame();
-    t.wait(1000);
-    t.water(x, 8, 8);
-    t.water(x + 1, 8, 4);
-    t.frame();
-    // Sur la limite, les deux chunks dessinent le même départ et la même arrivée.
-    const at = top(t).filter((v) => v.bx === CHUNK_SIZE);
-    const starts = new Set(at.map((v) => `${v.bz},${v.ax},${v.ay},${v.az}`));
-    expect(starts.size).toBe(2);
-    expect(at.length).toBeGreaterThanOrEqual(4);
-  });
-
-  test("au retrait, le bord arrière glisse vers l'eau qui reste et s'y confond", () => {
+  test("au retrait d'une rigole, le bord arrière glisse vers l'eau qui reste", () => {
     const t = setup();
     for (let x = 2; x <= 5; x++) t.water(x, 2, 8);
     t.frame();
     t.wait(1000);
     t.water(2, 2, 0);
     t.frame();
-    const gone = () => t.faces().filter((f) => f.normal[1] === 1 && f.vertices.every((v) => v.ax <= 3))[0]!.vertices;
-    expect(span(gone().map((v) => v.ax))).toEqual([2, 3]); // au départ, la case entière
-    expect(span(gone().map((v) => v.bx))).toEqual([3, 3]); // à l'arrivée, repliée sur le bord de l'eau
-    for (const v of gone()) expect(v.by).toBeGreaterThan(1);
-    const before = gone();
-    // La case suivante se vide avant que la première ne soit retirée : la première ne se déplie pas.
-    t.wait(240);
-    t.water(3, 2, 0);
-    t.frame();
-    const first = t.faces().filter((f) => f.normal[1] === 1 && f.vertices.every((v) => v.ax <= 3))[0]!.vertices;
-    expect(first).toEqual(before);
-  });
-
-  test("au retrait, les cases qui se vident ensemble restent jointes, même à la limite de deux chunks", () => {
-    const t = setup();
-    const x = CHUNK_SIZE - 1;
-    for (const [dx, z] of [[0, 2], [0, 3], [1, 2], [1, 3], [2, 2]]) t.water(x + dx!, z!, 8);
-    t.frame();
-    t.wait(1000);
-    for (const [dx, z] of [[0, 2], [0, 3], [1, 3]]) t.water(x + dx!, z!, 0);
-    t.frame();
-    // Un même point de départ n'a qu'une arrivée : aucune face ne s'écarte de sa voisine.
-    const ends = new Map<string, Set<string>>();
-    // Les seules cases qui se vident : toutes sauf les deux restées mouillées.
-    const drying = t.faces().filter((f) => f.normal[1] === 1 && !(Math.min(...f.vertices.map((v) => v.az)) === 2 && Math.min(...f.vertices.map((v) => v.ax)) >= x + 1));
-    expect(drying).toHaveLength(3);
-    for (const v of drying.flatMap((f) => f.vertices)) {
-      const start = `${v.ax},${v.ay.toFixed(3)},${v.az}`;
-      ends.set(start, (ends.get(start) ?? new Set()).add(`${v.bx},${v.by.toFixed(3)},${v.bz}`));
-    }
-    for (const [start, to] of ends) expect([...to], start).toHaveLength(1);
+    expect(Math.abs(Math.min(...top(t).map((v) => v.ax)) - 2)).toBeLessThan(0.15);
+    expect(Math.abs(Math.min(...top(t).map((v) => v.bx)) - 3)).toBeLessThan(0.15);
+    expectJoined(t);
   });
 
   test("au-dessus de l'eau, la case qui se vide descend sur place", () => {
@@ -195,7 +187,7 @@ describe("front continu d'une nappe", () => {
     for (const v of top(t).filter((v) => v.ay > 2)) expect([v.bx, v.bz]).toEqual([v.ax, v.az]);
   });
 
-  test("sans eau à côté, la case descend sur place", () => {
+  test("sans eau à côté, la case se referme sur son centre et descend au sol", () => {
     const t = setup();
     t.water(2, 2, 8);
     t.frame();
@@ -203,8 +195,8 @@ describe("front continu d'une nappe", () => {
     t.water(2, 2, 0);
     t.frame();
     for (const v of top(t)) {
-      expect(v.bx).toBe(v.ax);
-      expect(v.by).toBe(1);
+      expect([v.bx, v.bz]).toEqual([2.5, 2.5]);
+      expect(v.by).toBeCloseTo(1);
     }
   });
 
@@ -233,7 +225,31 @@ describe("front continu d'une nappe", () => {
     expect(glideFor(10, 10.5)).toBe(0.5);
     expect(glideFor(10, 10.75)).toBe(0.75);
     expect(glideFor(10, 12)).toBe(0.25);
+    // Fluide épais : en temps du fluide, une seconde est un battement de la lave.
+    expect(glideFor(10, 11, 0.25)).toBe(0.25);
+    expect(glideFor(10, 12, 0.25)).toBe(0.5);
     expect(morphed({ prev: 0, cur: 1, birth: 10, pace: 1, sheet: true, seconds: 0.5 }, 10.25)).toBeCloseTo(0.5);
+  });
+
+  test("eau et lave voisines : le bord de l'une ne part jamais du bord de l'autre", () => {
+    const run = (withWater: boolean) => {
+      const t = setup();
+      const lava = (x: number, level: number) => t.world.setBlock(x, 1, 8, t.world.registry.fluidBlock("base:lava", level));
+      if (withWater) for (const [x, level] of [[6, 14], [5, 12], [4, 10]] as const) t.water(x, 8, level);
+      lava(8, 13);
+      t.frame();
+      t.wait(1000);
+      lava(7, 10);
+      t.frame();
+      // Bord de la case de lave du côté de l'eau : là où il va, et d'où il part.
+      return top(t).filter((v) => v.bx > 7 && v.bx < 8).map((v) => [v.bx, v.bz, v.ax, v.az].map((n) => Math.round(n * 1000) / 1000)).sort();
+    };
+    const alone = run(false);
+    expect(alone.length).toBeGreaterThan(0);
+    expect(alone.every(([, , ax]) => ax! > 7.4)).toBe(true);
+    const beside = run(true);
+    expect(beside.length).toBeGreaterThan(0);
+    for (const v of beside) expect(v[2]).toBeGreaterThan(7.4);
   });
 
   test("le glissement suit la même allure que la hauteur", () => {

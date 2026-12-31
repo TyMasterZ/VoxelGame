@@ -44,6 +44,20 @@ const textures = {
     const patch = noise(x >> 2, y >> 2, 3) > 0.55 ? 0.88 : 1;
     return shade(0x7d7d80, patch * (0.9 + noise(x, y, 4) * 0.2));
   },
+  // Galets : chaque pixel appartient au plus proche de 9 centres (la tuile se répète) ; joint sombre entre deux, lumière en haut à gauche.
+  cobblestone: (x, y) => {
+    const near = [];
+    for (let i = -1; i <= 3; i++)
+      for (let j = -1; j <= 3; j++) {
+        const [a, b] = [(i + 3) % 3, (j + 3) % 3];
+        const cx = i * 5.33 + 2.7 + (noise(a, b, 40) - 0.5) * 3;
+        const cy = j * 5.33 + 2.7 + (noise(a, b, 41) - 0.5) * 3;
+        near.push({ d: Math.hypot(x + 0.5 - cx, y + 0.5 - cy), lit: (cx - x + cy - y) / 5, tone: 0.9 + noise(a, b, 42) * 0.25 });
+      }
+    near.sort((p, q) => p.d - q.d);
+    if (near[1].d - near[0].d < 0.9) return shade(0x4a4a4d, 0.92 + noise(x, y, 43) * 0.16);
+    return shade(0x7f7f83, near[0].tone * (1 + near[0].lit * 0.16) * (0.96 + noise(x, y, 44) * 0.08));
+  },
   sand: speckle(0xdcc98a, 5, 0.07),
   wood_side: (x, y) => shade(0x6e5230, (x % 4 === 0 ? 0.78 : 1) * (0.92 + noise(x, y, 6) * 0.16)),
   wood_top: (x, y) => {

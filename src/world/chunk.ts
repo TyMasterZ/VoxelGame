@@ -59,6 +59,11 @@ export class Chunk {
     this.indices[i] = p;
   }
 
+  /** Faux si aucun de ces blocs n'est dans le chunk ; vrai s'ils y sont, ou y ont été. */
+  mayHold(ids: ReadonlySet<number>): boolean {
+    return this.palette.some((id) => ids.has(id));
+  }
+
   /** Taille de la palette (tests, diagnostic). */
   get paletteSize(): number {
     return this.palette.length;

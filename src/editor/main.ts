@@ -334,7 +334,7 @@ function toggleHelp(): void {
 
 // --- Palette : tous les blocs posables ---
 const LABELS: Record<string, string> = {
-  "base:air": "Gomme", "base:grass": "Herbe", "base:dirt": "Terre", "base:stone": "Pierre", "base:sand": "Sable", "base:wood": "Bois", "base:snow": "Neige", "base:obsidian": "Obsidienne", "base:canal": "Canal",
+  "base:air": "Gomme", "base:grass": "Herbe", "base:dirt": "Terre", "base:stone": "Pierre", "base:sand": "Sable", "base:wood": "Bois", "base:snow": "Neige", "base:obsidian": "Obsidienne", "base:cobblestone": "Pierre taillée", "base:canal": "Canal",
   "base:water_source": "Source", "base:water_16": "Eau (1 bloc)", "base:lava_source": "Lave infinie", "base:lava_16": "Lave (1 bloc)",
 };
 const palette: number[] = [AIR];

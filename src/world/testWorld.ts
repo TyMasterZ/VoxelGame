@@ -8,25 +8,13 @@ export const TEST_BASIN_RADIUS = 4;
 /** Profondeur d'eau du bassin, du niveau du sol vers le bas. */
 export const TEST_BASIN_DEPTH = 4;
 
-/**
- * Scénario « 2 blocs d'eau sur 18 cases », au sud du bassin (z > centre), creusé d'un bloc dans le sol : un canal de 2 cases contenant
- * 2 blocs d'eau (non sources), un bloc d'herbe qui les sépare d'une fosse vide de 3 × 5 = 15 cases. Casser le bloc d'herbe ouvre 18 cases :
- * les 2 blocs d'eau doivent les couvrir toutes (1/9 de bloc chacune). Renvoie "eau", "herbe", "vide" ou null hors du scénario.
- */
-export function testScenarioCell(dx: number, dz: number): "eau" | "herbe" | "vide" | null {
-  if (dz === 9 && (dx === -3 || dx === -2)) return "eau";
-  if (dz === 9 && dx === -1) return "herbe";
-  if (dx >= 0 && dx <= 2 && dz >= 7 && dz <= 11) return "vide";
-  return null;
-}
-
 /** Hauteur maximale des reliefs de test (plateau, escalier). */
 export const TEST_MAX_Y = 30;
 
-/** Colonne de relief du monde de test : dernier bloc plein (`top`, en herbe) et fluide éventuel posé au-dessus (cases `from` à `to`). */
+/** Colonne de relief du monde de test : dernier bloc plein (`top`, en herbe) et sources d'eau éventuelles posées au-dessus (cases `from` à `to`). */
 export interface TestColumn {
   top: number;
-  fluid?: { from: number; to: number; kind: "source" | "finie" };
+  fluid?: { from: number; to: number };
 }
 
 /**
@@ -43,12 +31,12 @@ export interface TestColumn {
  */
 export function testFeatureColumn(dx: number, dz: number): TestColumn | null {
   if (dx >= 22 && dx <= 30 && dz >= 3 && dz <= 11) {
-    if (dx >= 25 && dx <= 27 && dz >= 6 && dz <= 8) return { top: 26, fluid: { from: 27, to: 28, kind: "source" } };
+    if (dx >= 25 && dx <= 27 && dz >= 6 && dz <= 8) return { top: 26, fluid: { from: 27, to: 28 } };
     if (dx <= 23 && dz === 7) return { top: 27 };
     return { top: 28 };
   }
   if (dx >= 18 && dx <= 21 && dz >= 5 && dz <= 9) return { top: TEST_GROUND - 1 };
-  if (dx === 33 && dz === 8) return { top: TEST_GROUND - 1, fluid: { from: TEST_GROUND, to: TEST_GROUND, kind: "source" } };
+  if (dx === 33 && dz === 8) return { top: TEST_GROUND - 1, fluid: { from: TEST_GROUND, to: TEST_GROUND } };
   if (dx >= 44 && dx <= 46 && dz >= 6 && dz <= 10) return { top: TEST_GROUND - 4 };
   if (dz === 8 && dx >= 35 && dx <= 43) return { top: TEST_GROUND - 1 - Math.floor((dx - 35) / 3) };
   if (dx >= -15 && dx <= -9 && dz >= 2 && dz <= 8) return { top: TEST_GROUND + (dx + 15) };
@@ -61,7 +49,7 @@ export function testFeatureColumn(dx: number, dz: number): TestColumn | null {
 
 /**
  * Monde de test : dalle parfaitement plate (pierre, terre, herbe au niveau `TEST_GROUND`) avec, au centre, un bassin de
- * 9 × 9 blocs rempli de sources d'eau infinies, à fleur de sol, et le scénario `testScenarioCell`. Pas de relief, pas de mer, pas de minerai : de quoi
+ * 9 × 9 blocs rempli de sources d'eau infinies, à fleur de sol, et les ouvrages de `testFeatureColumn`. Pas de colline, pas de mer, pas de minerai : de quoi
  * creuser et observer l'écoulement dans des conditions toujours identiques. Déterministe, donc rien à sauvegarder.
  */
 export function createTestGenerator(registry: BlockRegistry, centerX: number, centerZ: number): (chunk: Chunk) => void {
@@ -69,7 +57,6 @@ export function createTestGenerator(registry: BlockRegistry, centerX: number, ce
   const grass = registry.require("base:grass");
   const dirt = registry.require("base:dirt");
   const stone = registry.require("base:stone");
-  const finiteWater = registry.fluidBlock("base:water", 16);
   const floorY = TEST_GROUND - TEST_BASIN_DEPTH; // dernier bloc plein sous l'eau
 
   return (chunk) => {
@@ -87,21 +74,14 @@ export function createTestGenerator(registry: BlockRegistry, centerX: number, ce
         for (let y = yStart; y <= yEnd; y++) {
           if (feature) {
             if (feature.fluid && y >= feature.fluid.from && y <= feature.fluid.to) {
-              chunk.set(lx, y - baseY, lz, feature.fluid.kind === "source" ? water : finiteWater);
+              chunk.set(lx, y - baseY, lz, water);
             } else if (y <= top) {
               chunk.set(lx, y - baseY, lz, y === top ? grass : y >= top - 3 ? dirt : stone);
             }
             continue;
           }
           if (y > TEST_GROUND) continue;
-          let id: number;
-          if (inBasin) id = y > floorY ? water : stone;
-          else id = y === TEST_GROUND ? grass : y >= TEST_GROUND - 3 ? dirt : stone;
-          if (y === TEST_GROUND && !inBasin) {
-            const cell = testScenarioCell(wx - centerX, wz - centerZ);
-            if (cell === "eau") id = finiteWater;
-            else if (cell === "vide") id = 0;
-          }
+          const id = inBasin ? (y > floorY ? water : stone) : y === TEST_GROUND ? grass : y >= TEST_GROUND - 3 ? dirt : stone;
           chunk.set(lx, y - baseY, lz, id);
         }
       }
