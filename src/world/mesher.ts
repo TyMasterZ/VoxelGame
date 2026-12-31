@@ -1,6 +1,8 @@
 import { AIR, FLUID_LEVELS, type BlockRegistry } from "./blocks";
 import { atlasCols, atlasRows, tileUv } from "./atlasLayout";
-import { CHUNK_SIZE, type Chunk } from "./chunk";
+import { blockIndex, CHUNK_SIZE, type Chunk } from "./chunk";
+import { isSpring, type SpringCell } from "./springs";
+import { WATER } from "./water/terrain";
 import type { World } from "./world";
 
 /** Fluide présent dans une cellule : nom, niveau (1..FLUID_LEVELS) et source naturelle. */
@@ -19,6 +21,8 @@ export interface MeshData {
   faceCount: number;
   /** Surfaces des fluides (couleurs RGBA, maillage translucide à part) ; absent si le chunk n'en contient pas. */
   fluid?: { positions: Float32Array; normals: Float32Array; colors: Float32Array; indices: Uint32Array; faceCount: number; /** Par sommet : clé du coin de surface (stable d'un maillage à l'autre, pour animer les hauteurs) ou -1 si le sommet n'est pas en surface. */ tops: Float32Array; /** Par sommet : courant (x, z ; longueur 0 à 1) et écume (0 à 1), ou `FALLING` sur la paroi d'une chute. */ flows: Float32Array; /** Par sommet : allure de l'animation (1 = l'eau, 1/c² pour un fluide visqueux), négative pour un fluide brûlant. */ traits: Float32Array; /** Par sommet : 1 pour un fluide en nappe (la hauteur glisse sur un battement), 0 sinon. */ sheets: Float32Array; /** Par sommet : 1 pour un coin du haut d'une surface qui remplit sa case (dessinée au plafond, ou à `WATER_TOP`). */ full: Float32Array };
+  /** Cases (`blockIndex`) des sources d'eau qui bouillonnent ; absent s'il n'y en a pas. */
+  springs?: Uint16Array;
 }
 
 interface Face {
@@ -171,6 +175,7 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
   const fSheets = new Floats(128);
   const fFull = new Floats(128);
   let fluidFaces = 0;
+  const springs: number[] = [];
 
   /** Couleurs et UV par face d'un bloc : calculés à la première rencontre du bloc dans ce chunk. */
   const looks: Look[] = []; // indexé par id, comme le registre
@@ -384,10 +389,57 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
     const here = fluidAt(x, y, z);
     return here?.fluid === fluid && !here.source && here.level === FLUID_LEVELS && !posed(x, y, z) && !vacant(x, y + 1, z) && !fluidAt(x, y + 1, z);
   };
+  /**
+   * Vrai pour un trou noyé : une case pleine posée, sous un solide, à côté d'une eau qui monte plus haut qu'elle. Elle est pleine jusqu'au bloc du
+   * dessus, sans les 2/16 d'air d'une surface libre.
+   */
+  const drowned = (x: number, y: number, z: number, fluid: string): boolean => {
+    const here = fluidAt(x, y, z);
+    if (here?.fluid !== fluid || here.source || here.level !== FLUID_LEVELS || vacant(x, y + 1, z) || fluidAt(x, y + 1, z)) return false;
+    return [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([dx, dz]) => fluidAt(x + dx!, y, z + dz!)?.fluid === fluid && fluidAt(x + dx!, y + 1, z + dz!)?.fluid === fluid);
+  };
+  /**
+   * Vrai si ce coin est au pied de la langue d'un jet : d'un côté une eau peu profonde sans rien au-dessus, de l'autre une eau de la couche du
+   * dessus au-dessus du vide. La colonne qui la reçoit monte jusqu'à elle.
+   */
+  const lands = (x: number, y: number, z: number, fluid: string): boolean =>
+    registry.fluidDef(fluid)?.sheet === true &&
+    [0, 1, 2, 3].some((k) => {
+      const cx = x - (k & 1);
+      const cz = z - (k >> 1);
+      const here = fluidAt(cx, y, cz);
+      if (here?.fluid !== fluid || here.source || here.level === FLUID_LEVELS || fluidAt(cx, y + 1, cz)?.fluid === fluid) return false;
+      return [k ^ 1, k ^ 2].some((j) => {
+        const ox = x - (j & 1);
+        const oz = z - (j >> 1);
+        return vacant(ox, y, oz) && fluidAt(ox, y + 1, oz)?.fluid === fluid;
+      });
+    });
+  /**
+   * Vrai au milieu d'une langue de jet : deux cases suspendues s'y touchent, dont une que rien de posé n'alimente. Leur surface continue, au lieu
+   * de retomber au ras comme au bord d'une chute.
+   */
+  const arches = (x: number, y: number, z: number, fluid: string): boolean => {
+    if (registry.fluidDef(fluid)?.sheet !== true) return false;
+    let wet = 0;
+    let far = false;
+    for (let k = 0; k < 4; k++) {
+      const cx = x - (k & 1);
+      const cz = z - (k >> 1);
+      const here = fluidAt(cx, y, cz);
+      if (here?.fluid === fluid) {
+        if (here.source || here.level === FLUID_LEVELS || fluidAt(cx, y + 1, cz)?.fluid === fluid || !vacant(cx, y - 1, cz)) return false;
+        wet++;
+        far ||= !poured(cx, y, cz, fluid);
+      } else if (vacant(cx, y, cz) && posed(cx, y, cz)) return false;
+    }
+    return wet >= 2 && far;
+  };
   const cornerHeightOf = (x: number, y: number, z: number, fluid: string): number => {
     // Elle touche le bloc à ses quatre coins : sa surface ne s'arrête pas à la hauteur de ses voisines.
-    if ([0, 1, 2, 3].some((k) => gushes(x - (k & 1), y, z - (k >> 1), fluid))) return 1;
-    const lip = crossesLip(x, y, z, fluid);
+    if ([0, 1, 2, 3].some((k) => gushes(x - (k & 1), y, z - (k >> 1), fluid) || drowned(x - (k & 1), y, z - (k >> 1), fluid))) return 1;
+    if (lands(x, y, z, fluid)) return 1;
+    const lip = crossesLip(x, y, z, fluid) || arches(x, y, z, fluid);
     if (!lip && (spills(x, y, z, fluid) || brink(x, y, z, fluid))) return 0;
     // Les deux couches se rejoignent au plafond de la case du bas : ni marche ni fente. Au bord d'une chute, l'eau étalée dessous, sous une
     // paroi, n'y change rien : la pente reste au-dessus de la chute, sur le côté comme au bout.
@@ -433,7 +485,7 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
     for (let k = 0; k < 4; k++) {
       const cx = x - (k & 1);
       const cz = z - (k >> 1);
-      if (gushes(cx, y, cz, fluid)) return height;
+      if (gushes(cx, y, cz, fluid) || drowned(cx, y, cz, fluid)) return height;
       if (fluidAt(cx, y + 1, cz)?.fluid === fluid && (vacant(cx, y, cz) || fluidAt(cx, y, cz)?.fluid === fluid)) return height;
     }
     return WATER_TOP;
@@ -531,6 +583,13 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
     return flow;
   };
 
+  /** Contenu d'une case pour le repérage des sources qui bouillonnent. */
+  const springCell = (x: number, y: number, z: number): SpringCell => {
+    if (vacant(x, y, z)) return "vide";
+    const f = fluidAt(x, y, z);
+    return f?.fluid !== WATER ? "bloc" : f.source ? "source" : "eau";
+  };
+
   for (let y = 0; y < CHUNK_SIZE; y++) {
     for (let z = 0; z < CHUNK_SIZE; z++) {
       const row = padIndex(0, y, z);
@@ -540,6 +599,7 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
         if (id === AIR) continue;
         const fl = registry.get(id).fluid;
         if (fl) {
+          if (fl.source && fl.fluid === WATER && isSpring(x, y, z, springCell)) springs.push(blockIndex(x, y, z));
           const fdef = registry.fluidDef(fl.fluid)!;
           const aboveSame = fluidAt(x, y + 1, z)?.fluid === fl.fluid;
           const belowSame = fluidAt(x, y - 1, z)?.fluid === fl.fluid;
@@ -674,6 +734,7 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
     uvs: uvs.done(),
     indices: indices.done(),
     faceCount,
+    ...(springs.length > 0 ? { springs: Uint16Array.from(springs) } : {}),
     ...(fluidFaces > 0
       ? { fluid: { positions: fPositions.done(), normals: fNormals.done(), colors: fColors.done(), indices: fIndices.done(), faceCount: fluidFaces, tops: fTops.done(), flows: fFlows.done(), traits: fTraits.done(), sheets: fSheets.done(), full: fFull.done() } }
       : {}),

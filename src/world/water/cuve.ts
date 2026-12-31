@@ -2,6 +2,10 @@
  * Forme d'une cuve : volume fermé par du canal, d'au plus `CUVE_SIDE` × `CUVE_SIDE` cases d'intérieur et `CUVE_DEPTH` couches. Tout se relit
  * dans les blocs. Une ouverture est un étranglement d'une case d'épaisseur dans une paroi (ou un trou d'une case dans le fond, ou dans le
  * plancher d'une cuve posée dessus) : la recherche ne la traverse pas. Un bloc naturel posé au milieu n'en est pas une.
+ *
+ * Le haut d'une cuve est son bloc de paroi le plus haut : au-dessus des couches fermées, une couche en fait partie si au moins la moitié de son
+ * bord propre (hors parois d'une voisine plus haute) porte du canal, et les blocs qui y manquent sont des ouvertures. Une couche d'air sous un
+ * plafond qui couvre au moins la moitié de l'intérieur en fait partie aussi.
  */
 import { decode, HORIZONTAL, keyOf } from "../cellKey";
 import type { CanalCells } from "./canal";
@@ -30,7 +34,7 @@ export interface Throat {
 
 export interface Shape {
   cells: Set<number>;
-  /** Première couche au-dessus du bord. */
+  /** Première couche au-dessus du haut de la cuve. */
   rim: number;
   throats: Throat[];
 }
@@ -64,7 +68,15 @@ export class Rims {
   /** Blocs de canal déjà lus : chacun est le voisin de huit cases. */
   private readonly walls = new Map<number, boolean>();
 
+  /** Cases parcourues par les recherches depuis que l'appelant l'a remis à zéro (début d'un pas). */
+  spent = 0;
+
   constructor(private readonly host: ShapeCells, private readonly holes: Holes) {}
+
+  /** Vrai si la réponse est déjà connue : la redonner ne coûte rien. */
+  answered(x: number, y: number, z: number): boolean {
+    return this.asked.has(keyOf(x, y, z));
+  }
 
   /** À appeler quand un bloc change. */
   clear(): void {
@@ -108,6 +120,7 @@ export class Rims {
       let step = search.next();
       while (!step.done) step = search.next();
       const { shape, seen } = step.value;
+      this.spent += seen.size;
       for (const cell of shape ? shape.cells : seen) {
         this.known.set(cell, !!shape);
         const [cx, , cz] = decode(cell);
@@ -117,6 +130,41 @@ export class Rims {
     this.known.set(key, out);
     return out;
   }
+}
+
+/**
+ * Intérieur d'une couche, ce qu'elle enferme compris, et son bord : les cases du dehors qui le touchent, chacune avec la case de l'intérieur qui
+ * la précède et le sens de l'une à l'autre. Positions relatives.
+ */
+function outline(cells: readonly [number, number][]): {
+  inner: [number, number][];
+  border: { p: [number, number]; from: [number, number]; dir: number }[];
+} {
+  const id = (rx: number, rz: number): string => `${rx},${rz}`;
+  const own = new Set(cells.map(([rx, rz]) => id(rx, rz)));
+  const xs = cells.map(([rx]) => rx);
+  const zs = cells.map(([, rz]) => rz);
+  const [x0, x1, z0, z1] = [Math.min(...xs) - 1, Math.max(...xs) + 1, Math.min(...zs) - 1, Math.max(...zs) + 1];
+  const outside = new Set([id(x0, z0)]);
+  const queue: [number, number][] = [[x0, z0]];
+  for (let i = 0; i < queue.length; i++) {
+    for (const [dx, dz] of HORIZONTAL) {
+      const [rx, rz] = [queue[i]![0] + dx, queue[i]![1] + dz];
+      if (rx < x0 || rx > x1 || rz < z0 || rz > z1 || own.has(id(rx, rz)) || outside.has(id(rx, rz))) continue;
+      outside.add(id(rx, rz));
+      queue.push([rx, rz]);
+    }
+  }
+  const inner: [number, number][] = [];
+  for (let rz = z0 + 1; rz < z1; rz++) for (let rx = x0 + 1; rx < x1; rx++) if (!outside.has(id(rx, rz))) inner.push([rx, rz]);
+  const border = new Map<string, { p: [number, number]; from: [number, number]; dir: number }>();
+  for (const [fx, fz] of inner) {
+    HORIZONTAL.forEach(([dx, dz], dir) => {
+      const key = id(fx + dx, fz + dz);
+      if (outside.has(key) && !border.has(key)) border.set(key, { p: [fx + dx, fz + dz], from: [fx, fz], dir });
+    });
+  }
+  return { inner, border: [...border.values()] };
 }
 
 /**
@@ -171,7 +219,7 @@ export function* findShape(host: ShapeCells, x: number, y: number, z: number, ho
     return { width, group: alongX ? `${dir},${cx - first},${cz}` : `${dir},${cx},${cz - first}` };
   };
   /** Vrai si la couche de la case est close : un trou large y donne sur une autre cuve. */
-  const closed = (from: number): boolean => {
+  const closed = (from: number, visited?: number[]): boolean => {
     if (from < 0) return false;
     const at = new Map<number, [number, number]>([[from, [0, 0]]]);
     const list = [from];
@@ -184,6 +232,7 @@ export function* findShape(host: ShapeCells, x: number, y: number, z: number, ho
         const [ax, az] = HORIZONTAL[dir]!;
         at.set(next, [rx + ax, rz + az]);
         list.push(next);
+        visited?.push(next);
         [x0, x1, z0, z1] = [Math.min(x0, rx + ax), Math.max(x1, rx + ax), Math.min(z0, rz + az), Math.max(z1, rz + az)];
         if (x1 - x0 >= CUVE_SIDE || z1 - z0 >= CUVE_SIDE) return false;
       }
@@ -208,6 +257,15 @@ export function* findShape(host: ShapeCells, x: number, y: number, z: number, ho
   const throats: Throat[] = [];
   /** Cases rencontrées → position relative à la graine, qui mesure l'étendue même à cheval sur le bord d'un tore. */
   const at = new Map<number, [number, number]>([[keyOf(x, start, z), [0, 0]]]);
+  const widen = (key: number): void => {
+    const [cx, cy, cz] = decode(key);
+    box[0] = Math.min(box[0], cx);
+    box[1] = Math.max(box[1], cx);
+    box[2] = Math.min(box[2], cy);
+    box[3] = Math.max(box[3], cy);
+    box[4] = Math.min(box[4], cz);
+    box[5] = Math.max(box[5], cz);
+  };
   const extent: [number, number, number, number] = [0, 0, 0, 0];
   let current = [keyOf(x, start, z)];
   let next: number[] = [];
@@ -227,12 +285,7 @@ export function* findShape(host: ShapeCells, x: number, y: number, z: number, ho
         break;
       }
       seen.add(key);
-      box[0] = Math.min(box[0], cx);
-      box[1] = Math.max(box[1], cx);
-      box[2] = Math.min(box[2], cy);
-      box[3] = Math.max(box[3], cy);
-      box[4] = Math.min(box[4], cz);
-      box[5] = Math.max(box[5], cz);
+      widen(key);
       found.push(key);
       extent[0] = Math.min(extent[0], rx);
       extent[1] = Math.max(extent[1], rx);
@@ -308,6 +361,63 @@ export function* findShape(host: ShapeCells, x: number, y: number, z: number, ho
     layer++;
   }
   if (cells.size === 0) return fail();
+  // Au-dessus des couches fermées, sans plus rien parcourir : seuls l'intérieur de la dernière et son bord sont lus.
+  const top = new Map<string, [number, number]>();
+  for (const key of cells) if (decode(key)[1] === layer - 1) top.set(String(at.get(key)), at.get(key)!);
+  const { inner, border } = outline([...top.values()]);
+  /** Case (rx, rz) de la couche `cy` : sa clé, ou -1 sur du canal. */
+  const cell = (rx: number, rz: number, cy: number): number => open(x + rx, cy, z + rz);
+  const covers = (cy: number): boolean => 2 * inner.filter(([rx, rz]) => cell(rx, rz, cy) < 0).length >= inner.length;
+  /** Case hors de la cuve → vrai si elle est dans une voisine fermée à cette hauteur. */
+  const beyond = new Map<number, boolean>();
+  const neighbour = (qx: number, qz: number, cy: number): boolean => {
+    const key = cell(qx, qz, cy);
+    if (key < 0) return false;
+    let found = beyond.get(key);
+    if (found === undefined) {
+      const [cx, , cz] = decode(key);
+      let floor = cy - 1;
+      while (floor > cy - CUVE_DEPTH && host.contains(floor) && !host.canal(cx, floor, cz)) floor--;
+      const visited = [key];
+      found = host.contains(floor) && host.canal(cx, floor, cz) && closed(key, visited);
+      for (const other of visited) {
+        beyond.set(other, found);
+        // Un changement dans la voisine, ouverte ou fermée, peut changer à qui sont les parois communes.
+        widen(other);
+      }
+    }
+    return found;
+  };
+  /** Vrai si au moins la moitié du bord propre de la couche porte du canal. */
+  const walled = (cy: number): boolean => {
+    const present = border.filter(({ p: [rx, rz] }) => cell(rx, rz, cy) < 0);
+    if (2 * present.length < border.length) return false;
+    const theirs = present.filter(({ p: [rx, rz], dir }) => neighbour(rx + HORIZONTAL[dir]![0], rz + HORIZONTAL[dir]![1], cy)).length;
+    return border.length > theirs && 2 * (present.length - theirs) >= border.length - theirs;
+  };
+  while (layer < lowest + CUVE_DEPTH && host.contains(layer) && !covers(layer)) {
+    // Sans assez de bord, la couche ne compte que sous un plafond.
+    const full = walled(layer);
+    if (!full && !(host.contains(layer + 1) && covers(layer + 1))) break;
+    for (const [rx, rz] of inner) {
+      const key = cell(rx, rz, layer);
+      if (key < 0) continue;
+      cells.add(key);
+      seen.add(key);
+      widen(key);
+    }
+    for (const { p: [rx, rz], from: [fx, fz], dir } of border) {
+      const key = cell(rx, rz, layer);
+      const from = cell(fx, fz, layer);
+      if (key < 0 || from < 0) continue;
+      // Un seul tenant par côté ; en « separes », un par colonne.
+      const group = holes === "separes" ? `${dir},${x + rx},${z + rz}` : `o${dir},${dir % 2 === 0 ? rz : rx}`;
+      throats.push({ key, from, dir, group });
+    }
+    layer++;
+    if (!full) break;
+    yield box;
+  }
   // Un étranglement entre deux parties d'une même cuve (reliées par une autre couche) n'est pas une ouverture : des blocs posés dedans.
   const openings = throats.filter((t) => {
     if (t.dir < 0 || !cells.has(beside(t.key, t.dir))) return true;

@@ -91,3 +91,27 @@ describe("chute sous un bloc", () => {
     for (const at of ["5,5", "6,5", "5,6", "6,6"]) expect(Math.max(...heights.get(at)!), at).toBe(3);
   });
 });
+
+describe("trou d'une paroi", () => {
+  // Cuve en x 4..5, paroi en x = 6 percée en z = 5, sol sous la paroi.
+  const walls = ["6,1,4", "6,1,6", "6,2,4", "6,2,6", "6,2,5"];
+  const tank = (...levels: number[]): Record<string, number> => {
+    const cells: Record<string, number> = {};
+    levels.forEach((level, y) => {
+      for (let x = 4; x < 6; x++) for (let z = 4; z < 7; z++) cells[`${x},${y + 1},${z}`] = level;
+    });
+    return cells;
+  };
+
+  test("noyé, il est plein jusqu'au bloc du dessus", () => {
+    const heights = surface({ ...tank(16, 8), "6,1,5": 16, "7,1,5": 14 }, walls);
+    for (const at of ["6,5", "6,6", "7,5", "7,6"]) expect([...heights.get(at)!], at).toContain(2);
+  });
+
+  test("la surface dans sa hauteur, il est au niveau de la case voisine, sans marche", () => {
+    const heights = surface({ ...tank(7), "6,1,5": 7 }, walls);
+    // Côté cuve : à sa hauteur. La face extérieure redescend vers le dehors, sans jamais la dépasser.
+    for (const at of ["5,5", "6,5", "6,6"]) expect([...heights.get(at)!], at).toEqual([1 + 7 / 16]);
+    for (const at of ["7,5", "7,6"]) expect(Math.max(...heights.get(at)!), at).toBeLessThanOrEqual(1 + 7 / 16);
+  });
+});

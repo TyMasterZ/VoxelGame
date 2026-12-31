@@ -107,7 +107,7 @@ export function toChunkRecord(world: World, key: string): ChunkRecord {
   const n: string[] = [];
   const idx = new Map<number, number>();
   const c: number[] = [];
-  for (const [index, id] of world.chunkEdits(key)) {
+  for (const [index, id] of world.savedEdits(key)) {
     let k = idx.get(id);
     if (k === undefined) {
       k = n.length;

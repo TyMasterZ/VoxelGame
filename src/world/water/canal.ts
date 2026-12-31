@@ -25,12 +25,19 @@ const TILES_MAX = 4096;
 export const CANAL_STEP = 4096;
 /** Régions neuves calculées en même temps au plus. */
 const BUILDS_MAX = 8;
+/**
+ * Pas pendant lesquels les régions proches d'une tuile attendent au plus `CanalCells.ready` : un bloc changé efface les réponses déjà obtenues,
+ * leurs listes ne finiraient sinon jamais.
+ */
+const POSTPONE_MAX = 16;
 
 export interface CanalCells extends SheetCells {
   /** Vrai si le bloc de la case a la propriété `canal`. */
   canal(x: number, y: number, z: number): boolean;
   /** Vrai si la case est posée sur le dessus d'une paroi de cuve. */
   rim(x: number, y: number, z: number): boolean;
+  /** Faux tant que `rim` coûterait trop pour ce pas. */
+  ready?(x: number, y: number, z: number): boolean;
 }
 
 /** Vrai si la case (source ou pied) alimente le canal ; undefined tant qu'on ne sait pas si elle est dans un réservoir. */
@@ -309,6 +316,9 @@ export class Canals {
   private readonly byCell = new Map<number, CanalZone>();
   /** Cases de canal par tuile. */
   private readonly floors = new Map<number, number[]>();
+  /** Tuiles dont les régions proches sont remises à plus tard : dernier pas où elles l'ont été, et nombre de pas. */
+  private readonly postponed = new Map<number, { step: number; count: number }>();
+  private steps = 0;
   /** Régions qui peuvent alimenter les cases d'une tuile. */
   private readonly near = new Map<number, CanalZone[]>();
   private builds: Build[] = [];
@@ -365,6 +375,7 @@ export class Canals {
   /** Un pas : avance les calculs en cours. `wake` reçoit les cases dont le niveau change. */
   step(beat: number, wake: (key: number) => void): void {
     this.beat = beat;
+    this.steps++;
     this.wake = wake;
     this.budget.left = CANAL_STEP;
     this.builds = this.builds.filter((b) => {
@@ -458,7 +469,8 @@ export class Canals {
     return keyOf(Math.floor(x / TILE), y, Math.floor(z / TILE));
   }
 
-  private floorsOf(tile: number): number[] {
+  /** Undefined : à reprendre au pas suivant (voir `CanalCells.ready`). */
+  private floorsOf(tile: number, forced: boolean): number[] | undefined {
     let list = this.floors.get(tile);
     if (list) return list;
     if (this.floors.size > TILES_MAX) this.floors.clear();
@@ -467,7 +479,9 @@ export class Canals {
     for (let z = tz * TILE; z < (tz + 1) * TILE; z++) {
       for (let x = tx * TILE; x < (tx + 1) * TILE; x++) {
         const c = this.cells.canon(x, z);
-        if (c && c.x === x && c.z === z && isFloor(this.cells, x, y, z)) list.push(keyOf(x, y, z));
+        if (!c || c.x !== x || c.z !== z) continue;
+        if (!forced && this.cells.ready?.(x, y, z) === false) return undefined;
+        if (isFloor(this.cells, x, y, z)) list.push(keyOf(x, y, z));
       }
     }
     this.floors.set(tile, list);
@@ -503,13 +517,20 @@ export class Canals {
       }
     }
     const found = new Set<CanalZone>();
+    const late = this.postponed.get(tile) ?? { step: -1, count: 0 };
     for (const t of tiles) {
-      for (const key of this.floorsOf(t)) {
+      const floors = this.floorsOf(t, late.count >= POSTPONE_MAX);
+      if (!floors) {
+        if (late.step !== this.steps) this.postponed.set(tile, { step: this.steps, count: late.count + 1 });
+        return undefined;
+      }
+      for (const key of floors) {
         const zone = this.zoneOf(key);
         if (!zone) return undefined;
         found.add(zone);
       }
     }
+    this.postponed.delete(tile);
     zones = [...found];
     this.near.set(tile, zones);
     return zones;

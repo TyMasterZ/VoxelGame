@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { createDefaultRegistry } from "../src/world/blocks";
 import { CHUNK_SIZE } from "../src/world/chunk";
+import { decode } from "../src/world/cellKey";
 import { FluidEngine } from "../src/world/fluidEngine";
 import { FLUID_RANGE, type Viewer } from "../src/world/fluids";
 import { FILL_RATE } from "../src/world/water/pool";
@@ -9,7 +10,7 @@ import { World } from "../src/world/world";
 
 /** Côté intérieur d'une cuve, hauteur de ses parois, et écart entre deux cuves. */
 const SIDE = 5;
-const DEPTH = 4;
+const DEPTH = 12;
 const PITCH = SIDE + 3;
 
 /** `n` × `n` cuves séparées, une source dans un coin de chacune, sur un sol de pierre ; renvoie leur volume (seizièmes) après des battements. */
@@ -51,24 +52,56 @@ function tanks(n: number) {
   };
 }
 
+/**
+ * Seizièmes écrits dans les trous entre deux cuves pour montrer l'eau de l'autre côté : un affichage, qui n'est le volume d'aucune cuve.
+ */
+function shown(engine: FluidEngine, keep: (x: number, y: number, z: number) => boolean = () => true): number {
+  const { pools } = engine.water as unknown as { pools: { gauges: Set<number>; drips: Map<number, number>; byCell: Map<number, { water: Map<number, number> }> } };
+  let sum = 0;
+  for (const key of pools.gauges) {
+    const own = pools.byCell.get(key)?.water.get(key);
+    if (own !== undefined && keep(...decode(key))) sum += Math.max(0, pools.drips.get(key)! - own);
+  }
+  return sum;
+}
+
 describe("cuves loin des joueurs", () => {
   const near: Viewer = [2, 1, 2];
   const far: Viewer = [1000, 1, 1000];
-  /** Volume ajouté pendant 8 battements, près puis loin, après une découverte près des joueurs. */
-  const added = (n: number, viewer: Viewer) => {
+  /** Volume ajouté pendant `beats` battements, près puis loin, après une découverte près des joueurs ; et le nombre de ceux qui ont ajouté. */
+  const added = (n: number, viewer: Viewer, beats = 16) => {
     const run = tanks(n);
-    const start = run(12, near);
-    return run(8, viewer) - start;
+    let last = run(12, near);
+    const start = last;
+    let changed = 0;
+    for (let i = 0; i < beats; i++) {
+      const now = run(1, viewer);
+      if (now !== last) changed++;
+      last = now;
+    }
+    return { volume: last - start, changed };
   };
 
-  test("un petit réseau est rempli en avance", () => {
-    expect(added(1, far)).toBeGreaterThan(2 * added(1, near));
+  test("un réseau lointain : un bilan sur quatre, même volume en moyenne", () => {
+    const [watched, unseen] = [added(1, near), added(1, far)];
+    expect(watched.changed).toBe(16);
+    expect(unseen.changed).toBeLessThanOrEqual(5);
+    expect(Math.abs(unseen.volume - watched.volume)).toBeLessThanOrEqual(4 * FILL_RATE);
   });
 
-  test("un grand réseau n'enchaîne pas ses bilans : même cadence que près des joueurs", () => {
-    const watched = added(10, near);
-    expect(watched).toBeGreaterThan(0);
-    expect(added(10, far)).toBe(watched);
+  test("un réseau lointain finit au même volume", () => {
+    const final = (viewer: Viewer) => {
+      const run = tanks(1);
+      run(12, near);
+      return run(250, viewer);
+    };
+    expect(final(far)).toBe(final(near));
+  });
+
+  test("cent réseaux lointains : de même, sans bilans enchaînés", () => {
+    const [watched, unseen] = [added(10, near, 8), added(10, far, 8)];
+    expect(Math.abs(unseen.volume - watched.volume)).toBeLessThanOrEqual(100 * 4 * FILL_RATE);
+    expect(unseen.volume).toBeLessThanOrEqual(100 * 12 * FILL_RATE);
   }, 30_000);
 });
 
@@ -94,7 +127,7 @@ function pair(east = false) {
   const step = (viewer: Viewer) => engine.step(2048, [viewer]);
   /** Volume (seizièmes) des cases à l'est de `from`, ouvertures comprises. */
   const volume = (from = 0) => {
-    let sum = 0;
+    let sum = 0 - shown(engine, (x) => x >= from);
     for (let y = 1; y <= DEPTH; y++) {
       for (let z = 0; z < SIDE; z++) {
         for (let x = from; x < end; x++) sum += registry.get(world.getBlock(x, y, z)).fluid?.level ?? 0;

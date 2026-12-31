@@ -239,12 +239,18 @@ describe("nappe sur sol naturel", () => {
     expect(t.level(1, 12)).toBe(14); // son pied, au sol
   });
 
-  test("un bloc d'eau posé sans source se retire", () => {
+  test("un bloc d'eau posé sans source s'étale puis se retire entièrement (voir waterPuddle)", () => {
     const t = make();
     t.set(0, 0, t.registry.fluidBlock("base:water", FLUID_LEVELS));
-    t.settle();
+    expect(t.level(0, 0)).toBe(FLUID_LEVELS);
+    for (let i = 0; i < 20; i++) t.beat();
+    expect(t.engine.water.activeCount).toBe(0);
     expect(t.world.getBlock(0, 0, 0)).toBe(AIR);
-    expect(t.engine.drainChanges()).toEqual([{ x: 0, y: 0, z: 0, id: AIR }]);
+    expect(t.snapshot().size).toBe(0);
+    // Toutes les cases écrites sont diffusées vides.
+    const changes = t.engine.drainChanges();
+    expect(changes).toHaveLength(9);
+    expect(changes.every((c) => c.id === AIR)).toBe(true);
   });
 
   test("eau et lave se bloquent sans réagir", () => {
