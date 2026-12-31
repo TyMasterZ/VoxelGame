@@ -209,7 +209,7 @@ export class BlockRegistry {
 }
 
 /** Textures PNG 16×16 du jeu de base (src/assets/textures/<nom>.png), dans l'ordre des tuiles. */
-export const BASE_TEXTURES = ["grass_top", "grass_side", "dirt", "stone", "sand", "wood_top", "wood_side"] as const;
+export const BASE_TEXTURES = ["grass_top", "grass_side", "dirt", "stone", "sand", "wood_top", "wood_side", "cobblestone"] as const;
 
 export function createDefaultRegistry(): BlockRegistry {
   const r = new BlockRegistry();
@@ -227,6 +227,7 @@ export function createDefaultRegistry(): BlockRegistry {
   plain("base:snow", 0xf2f6fa);
   plain("base:bedrock", 0x2b2b2e, true);
   plain("base:obsidian", 0x1b1030);
+  solid("base:cobblestone", 0x77777a, 0x77777a, 0x77777a, tx("cobblestone"));
   r.register({ name: "base:canal", solid: true, transparent: false, top: 0xb4623c, side: 0x9a5233, bottom: 0x9a5233, canal: true });
   r.register({ name: "base:barrier", solid: true, transparent: true, top: 0, side: 0, bottom: 0, unbreakable: true, barrier: true });
   r.registerFluid({ name: "base:water", color: 0x3a6fd8, alpha: 0.6, viscosity: 1, hot: false, sheet: true });

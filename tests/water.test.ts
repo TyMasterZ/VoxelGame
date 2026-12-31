@@ -253,20 +253,6 @@ describe("nappe sur sol naturel", () => {
     expect(changes.every((c) => c.id === AIR)).toBe(true);
   });
 
-  test("eau et lave se bloquent sans réagir", () => {
-    const t = make();
-    t.set(0, 0, t.source);
-    t.set(4, 0, t.registry.fluidBlock("base:lava", "source"));
-    for (let i = 0; i < 600; i++) t.engine.step();
-    const names: string[] = [];
-    for (let z = -R; z <= R; z++) for (let x = -R; x <= R; x++) names.push(t.registry.get(t.world.getBlock(x, 0, z)).name);
-    expect(names).not.toContain("base:obsidian");
-    expect(names).not.toContain("base:stone");
-    expect(t.registry.get(t.world.getBlock(4, 0, 0)).name).toBe("base:lava_source");
-    expect(names.some((n) => /^base:lava_\d+$/.test(n))).toBe(true); // la lave coule toujours
-    expect(t.level(1, 0)).toBe(14);
-  });
-
   test("tore : la nappe passe le bord", () => {
     const torus = new Torus(2); // 32 × 32
     const t = make(torus);

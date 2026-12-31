@@ -1328,7 +1328,7 @@ export class FluidSim {
     return f && this.world.registry.fluidDef(f.fluid)!.hot ? { fluid: f.fluid, v: f.level / FLUID_LEVELS, source: f.source === true } : null;
   }
 
-  /** Première voisine (par une face) qui porte un fluide froid, ou null. Une nappe d'eau n'en est pas un : elle et la lave se bloquent. */
+  /** Première voisine (par une face) qui porte un fluide froid, ou null. Une nappe d'eau n'en est pas un : voir `water/contact.ts`. */
   private coldAround(x: number, y: number, z: number, fluid: string): { x: number; y: number; z: number; cell: Cell } | null {
     for (const [dx, dy, dz] of AROUND) {
       const cell = this.read(x + dx, y + dy, z + dz);

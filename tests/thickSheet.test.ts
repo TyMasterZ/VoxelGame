@@ -28,7 +28,7 @@ const basins = (height: number, ...starts: number[]): Shape => (x, y, z) => {
 
 function make(shape: Shape = ground, from?: { world: World }) {
   const registry = createDefaultRegistry();
-  registry.registerFluid({ name: GEL, color: 0x884400, alpha: 1, viscosity: 8, hot: true, sheet: true });
+  registry.registerFluid({ name: GEL, color: 0x884400, alpha: 1, viscosity: 8, hot: false, sheet: true });
   const stone = registry.require("base:stone");
   const canal = registry.require("base:canal");
   const source = registry.fluidBlock(GEL, "source");
