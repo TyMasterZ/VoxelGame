@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import { ChunkRenderer, type ChunkRendererOptions } from "../src/render/chunkRenderer";
 import { morphed, SHEET_MORPH_SECONDS } from "../src/render/fluidFront";
+import { DROP } from "../src/render/puddleSheet";
 import { AIR, createDefaultRegistry } from "../src/world/blocks";
 import { CHUNK_SIZE } from "../src/world/chunk";
 import { meshChunk, WATER_TOP } from "../src/world/mesher";
@@ -220,40 +221,55 @@ describe("surface des fluides", () => {
   });
 
   test("un bloc d'eau posé tombe d'un seul volume, sans vide ni morceau resté en haut", () => {
+    let ms = performance.now();
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => ms);
     const t = setup();
     const engine = new FluidEngine(t.world);
     t.settle(8, 8);
     t.world.setBlock(2, 6, 2, t.world.registry.fluidBlock("base:water", 16));
     t.settle(8, 8);
-    /** Sommets de l'eau : [hauteur au début du mouvement, hauteur à la fin, instant de départ]. */
-    const vertices = () =>
-      t.scene.children.flatMap((o) => {
-        if (!(o instanceof THREE.Mesh) || !o.geometry.getAttribute("aPrev")) return [];
-        const g = o.geometry;
-        const [at, prev, top, birth] = ["position", "aPrev", "aTop", "aBirth"].map((name) => g.getAttribute(name).array) as [Float32Array, Float32Array, Float32Array, Float32Array];
-        return Array.from(prev, (from, i) => [top[i]! > 0 ? from : at[i * 3 + 1]!, at[i * 3 + 1]!, birth[i]!] as const);
+    const meshes = () => t.scene.children.filter((o): o is THREE.Mesh => o instanceof THREE.Mesh);
+    /** Faces d'eau des chunks encore dessinées (les autres sont des triangles nuls). */
+    const blocks = () =>
+      meshes().reduce((n, o) => {
+        if (!o.geometry.getAttribute("aPrev")) return n;
+        const index = o.geometry.index!.array;
+        for (let q = 0; q < index.length; q += 6) if (index[q] !== index[q + 1]) n++;
+        return n;
+      }, 0);
+    /** Hauteurs des sommets du bloc qui tombe, dessiné à part. */
+    const drop = () =>
+      meshes().flatMap((o) => {
+        if (o.geometry.getAttribute("aPrev") || !o.geometry.getAttribute("aTrait") || !o.visible) return [];
+        const at = o.geometry.getAttribute("position").array;
+        const index = o.geometry.index!.array;
+        return Array.from({ length: o.geometry.drawRange.count }, (_, i) => at[index[i]! * 3 + 1]! + o.position.y);
       });
     let y = 6;
     for (let beat = 0; beat < 4; beat++) {
+      // Un battement et la marge : le bloc précédent est arrivé.
+      ms += 330;
       for (let i = 0; i < BEAT_STEPS; i++) engine.step();
       y--;
       expect(t.world.getBlock(2, y, 2)).toBe(t.world.registry.fluidBlock("base:water", 16));
       t.settle(8, 8);
-      const seen = vertices();
-      expect(seen.length).toBeGreaterThan(0);
-      // Au départ, le volume est là où la case quittée l'affichait ; à l'arrivée, dans la nouvelle case. Tout glisse ensemble : aucun vide.
-      expect(Math.min(...seen.map(([from]) => from))).toBe(y + 1);
-      expect(Math.min(...seen.map(([, to]) => to))).toBe(y);
-      for (const [from, to] of seen) expect(from - to).toBeCloseTo(1);
-      expect(new Set(seen.map(([, , birth]) => birth)).size).toBe(1);
-      expect(Math.max(...seen.map(([, to]) => to)) - y).toBeLessThanOrEqual(1);
+      // Au départ, le volume est là où la case quittée l'affichait, d'un seul tenant, et aucune face d'eau des blocs.
+      expect(blocks()).toBe(0);
+      expect(Math.min(...drop())).toBeCloseTo(y + 1);
+      expect(Math.max(...drop()) - (y + 1)).toBeLessThanOrEqual(WATER_TOP + DROP.rise + 1e-6);
+      const seen = drop();
       // Un maillage refait sans changement ne repart pas de zéro.
       t.world.setBlock(3, y + 2, 2, t.stone);
       t.settle(8, 8);
-      expect(vertices()).toEqual(seen);
+      expect(drop()).toEqual(seen);
       t.world.setBlock(3, y + 2, 2, AIR);
+      // Arrivé au bout du battement, il est dans sa case.
+      ms += 249;
       t.settle(8, 8);
+      expect(Math.min(...drop())).toBeGreaterThan(y - 0.01);
+      expect(Math.min(...drop())).toBeLessThan(y + 0.35);
     }
+    clock.mockRestore();
   });
 
   test("chaque sommet porte l'allure de son fluide", () => {

@@ -166,6 +166,7 @@ export class WaterSim {
       {
         canon: this.cells.canon,
         contains: this.cells.contains,
+        loaded: (x, y, z) => world.hasChunk(Math.floor(x / CHUNK_SIZE), Math.floor(y / CHUNK_SIZE), Math.floor(z / CHUNK_SIZE)),
         nature: this.cells.nature,
         level: this.cells.level,
         cuve: (x, y, z) => {
@@ -188,6 +189,7 @@ export class WaterSim {
       PUDDLES_MAX,
     );
     world.savedAs = (x, y, z, id) => {
+      if (this.puddles.airborne(keyOf(x, y, z))) return AIR;
       const own = this.pools.hiddenLevel(keyOf(x, y, z));
       if (own === undefined || !isFed(world.registry.get(id))) return id;
       return own > 0 ? world.registry.fluidBlock(WATER, own) : AIR;
