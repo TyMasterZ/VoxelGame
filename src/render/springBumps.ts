@@ -69,9 +69,19 @@ export class SpringBumps {
 
   private read: SpringRead = (x, y, z) => {
     const fluid = this.world.registry.get(this.world.getBlock(x, y, z)).fluid;
-    if (fluid?.fluid !== WATER || !fluid.source) return null;
+    if (fluid?.fluid !== WATER || !fluid.source || this.natural(x, y, z)) return null;
     return springSurface(y, (cy) => this.level(x, cy, z), WATER_TOP);
   };
+
+  /** Source d'une mer, d'un lac ou d'une rivière, ou posée contre une telle eau : elle ne bouillonne pas. */
+  private natural(x: number, y: number, z: number): boolean {
+    if (!this.world.wild) return false;
+    for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
+      const fluid = this.world.registry.get(this.world.getBlock(x + dx, y + dy, z + dz)).fluid;
+      if (fluid?.fluid === WATER && fluid.source && this.world.untouched(x + dx, y + dy, z + dz)) return true;
+    }
+    return false;
+  }
 
   private level(x: number, y: number, z: number): number {
     const id = this.world.getBlock(x, y, z);

@@ -1,8 +1,8 @@
 /**
  * Bloc d'eau posé, en mouvement continu : sa chute (dessus étiré en goutte), son engloutissement s'il arrive dans de l'eau, puis sa flaque, qui
- * s'arrondit, se tend en carré, et s'ouvre depuis le centre ; les parts sans appui coulent du bord en un seul
- * rideau et forment une seule nappe au pied. Un seul maillage pour tous, réécrit à chaque image tant qu'il y en a, avec la matière de l'eau. Tout est déduit des blocs reçus (hôte et
- * clients pareils) ; le calcul de l'eau n'y change rien.
+ * s'arrondit, se tend en carré, et s'ouvre depuis le centre. Seule la flaque entière, de 3 × 3 cases sur un sol plat, est dessinée ici ; celle qui
+ * suit un mur, un couloir ou un escalier l'est par ses blocs, comme l'eau d'une source. Un seul maillage pour tous, réécrit à chaque image tant
+ * qu'il y en a, avec la matière de l'eau. Tout est déduit des blocs reçus (hôte et clients pareils) ; le calcul de l'eau n'y change rien.
  *
  * Règle : une face d'eau n'est masquée que si son eau est celle d'une chute ou d'une flaque dessinée ici ; rendue aux blocs, celle-ci reste
  * dessinée jusqu'à ce que leurs chunks soient remaillés.
@@ -14,7 +14,6 @@ import { CHUNK_SIZE, chunkKey } from "../world/chunk";
 import { WATER_TOP } from "../world/mesher";
 import { nearest, type Placement } from "../world/topology";
 import { sheetProfile } from "../world/water/sheet";
-import { PART_FALL_MAX } from "../world/water/puddle";
 import type { World } from "../world/world";
 import { SHEET_MORPH_SECONDS } from "./fluidFront";
 
@@ -63,23 +62,6 @@ export const DROP = {
   grace: 0.15,
 };
 
-/** Ce qui coule des bords d'une flaque : un rideau, puis une nappe au pied. Il descend à la vitesse d'un bloc par battement. */
-export const SPILL = {
-  /** Écart du rideau à la paroi (case). */
-  film: 0.125,
-  /** Retard des extrémités de son bas sur le centre (case). */
-  round: 0.3,
-  /** Temps pour s'écarter de la paroi, puis d'étalement au pied (secondes). */
-  bulge: 0.15,
-  spread: 0.4,
-  /** La nappe du pied s'ouvre depuis la paroi puis disparaît (secondes). */
-  open: 0.6,
-  /** Largeur de la bande qui reste quand elle s'éteint (case). */
-  ring: 0.35,
-};
-/** Subdivisions d'un tronçon de bord et d'un angle du rideau. */
-const WIDE = 8;
-const TURN = 4;
 /** Pas et carrés de la grille d'une flaque, subdivisions du dessus et des flancs d'une goutte, attente maximale (secondes). */
 const STEP = 0.25;
 const SPAN = 12;
@@ -88,6 +70,7 @@ const RISE = 4;
 const WAIT = 4;
 /** Sommets prévus au départ ; les tableaux doublent au besoin, rien n'est jamais laissé de côté. */
 const VERTICES = 4096;
+
 interface Leaving {
   pending?: Set<string>;
   since?: number;
@@ -132,80 +115,6 @@ interface Sink {
   until: number;
   /** Chunks dont la surface est déjà repartie du fond de la case. */
   reset: Set<string>;
-}
-
-/** Case d'une flaque qui est tombée : (x, y, z) sa case actuelle, `cells` celles qu'elle a occupées. */
-interface Part {
-  x: number;
-  y: number;
-  z: number;
-  level: number;
-  /** Sa case dans les 3 × 3 de la flaque (bit (dz + 1) × 3 + dx + 1). */
-  at: number;
-  cells: [number, number, number][];
-  gone?: number;
-  fall: Fall;
-}
-
-/** Tronçon d'une case du bord : de (ax, az) à (bx, bz), vers (nx, nz) ; `cell` : la case sans appui qu'il longe. */
-interface Edge {
-  ax: number;
-  az: number;
-  bx: number;
-  bz: number;
-  nx: number;
-  nz: number;
-  cell: number;
-}
-
-/** Angle saillant du bord, en (x, z), entre deux tronçons. */
-interface Turn {
-  x: number;
-  z: number;
-  from: Edge;
-  to: Edge;
-}
-
-/** Bord coupé d'une flaque au-dessus d'un vide, tourné vers (nx, nz) : il est fermé par un rideau, sinon par une paroi. */
-interface Rim {
-  puddle: Puddle;
-  x0: number;
-  z0: number;
-  h0: number;
-  x1: number;
-  z1: number;
-  h1: number;
-  nx: number;
-  nz: number;
-  /** Épaisseur que le rideau couvre à chaque bout. */
-  low0: number;
-  low1: number;
-}
-
-/** Tout ce qui coule d'une flaque : (x, y, z) la case de son centre. */
-interface Fall {
-  x: number;
-  y: number;
-  z: number;
-  fluid: string;
-  puddle: Puddle;
-  edges: Edge[];
-  turns: Turn[];
-  /** Par case sans appui : hauteur atteinte, et vrai si c'est un sol (une nappe s'y étale). */
-  floors: Map<number, { y: number; dry: boolean }>;
-  parts: Set<Part>;
-  /** Instant où il est montré. */
-  start?: number;
-  /** Épaisseur de la flaque à son bord, et par tronçon le dernier profil qu'elle y a eu : (part du tronçon, épaisseur). */
-  top: number;
-  profiles: Map<Edge, [number, number][]>;
-  /** Instants où la flaque le quitte, et où ses dernières cases disparaissent. */
-  detached?: number;
-  ended?: number;
-  /** Instant où chaque nappe a touché sa hauteur. */
-  landed: Map<number, number>;
-  /** Par nappe, ses cases et, à chaque nœud de la grille, les distances qui ne changent pas : contour, pied du rideau, contour extérieur. */
-  nodes: Map<number, { cells: number; fixed: Float64Array }>;
 }
 
 interface Puddle extends Leaving {
@@ -253,13 +162,7 @@ export class PuddleSheet {
   private readonly columns = new Map<number, Column>();
   private readonly columnCells = new Map<number, Column>();
   private readonly leaving = new Set<Column | Puddle>();
-  /** Écoulements des bords, par flaque ; leurs parts par case actuelle, et par case occupée. */
-  private readonly falls = new Map<number, Fall>();
-  private readonly parts = new Map<number, Part>();
-  private readonly partCells = new Map<number, Part>();
   private readonly released: [number, number, number][] = [];
-  /** Bords coupés des flaques de l'image en cours. */
-  private readonly rim: Rim[] = [];
   private ids = 0;
   private mesh: THREE.Mesh | null = null;
   private positions!: Float32Array;
@@ -273,8 +176,6 @@ export class PuddleSheet {
   private origin!: THREE.Vector3;
   /** Hauteur locale sous laquelle rien n'est dessiné (colonne engloutie). */
   private floor = -Infinity;
-  /** Vrai : chaque triangle est tourné du côté de sa normale, sinon la matière, double face, l'éclairerait à l'envers. */
-  private oriented = false;
   private readonly rgba = [0, 0, 0, 0];
 
   /** Allure du fluide : toutes les durées du module sont comptées à son rythme (1 pour l'eau, moins pour un fluide épais). */
@@ -291,7 +192,7 @@ export class PuddleSheet {
 
   /** Chutes, flaques et écoulements en cours. */
   get size(): number {
-    return this.puddles.size + this.columns.size + this.leaving.size + this.falls.size;
+    return this.puddles.size + this.columns.size + this.leaving.size;
   }
 
   private clock(): number {
@@ -338,7 +239,6 @@ export class PuddleSheet {
       if ((next !== AIR && !after) || after?.source) this.drop(column);
       else column.gone ??= now;
     }
-    this.flows(x, y, z, previous, next);
     if (full && previous === AIR && this.world.falling(x, y, z)) this.fell(x, y, z, water.fluid, now);
     if (full && (previous === AIR || own) && this.supported(x, y, z) && !this.flanked(x, y, z)) {
       for (const [k, c] of this.candidates) if (now - c.at > WAIT) this.candidates.delete(k);
@@ -435,123 +335,6 @@ export class PuddleSheet {
     return undefined;
   }
 
-  /** Suit les parts qui coulent d'un bord : elles naissent hors des cases de leur flaque et descendent d'un bloc par battement. */
-  private flows(x: number, y: number, z: number, previous: number, next: number): void {
-    const after = this.own(next);
-    const level = !after || after.source ? 0 : after.level;
-    const key = keyOf(x, y, z);
-    const here = this.parts.get(key);
-    if (here && level !== here.level) {
-      if (level === 0 && (next === AIR || after)) here.gone ??= this.clock();
-      else this.forgetPart(here);
-    } else if (here?.gone !== undefined) this.forgetPart(here); // Une autre eau, du même niveau.
-    if (level !== 1 && level !== 2) return;
-    if ((this.own(previous)?.level ?? 0) > 0) return;
-    const above = this.parts.get(this.key(x, y + 1, z));
-    if (above?.level === level) {
-      this.parts.delete(keyOf(above.x, above.y, above.z));
-      above.y = y;
-      above.gone = undefined;
-      above.cells.push([x, y, z]);
-      this.parts.set(key, above);
-      this.partCells.set(key, above);
-      return;
-    }
-    if (this.supported(x, y, z)) return;
-    for (const p of this.puddles.values()) {
-      const dx = this.delta(x, p.x);
-      const dz = this.delta(z, p.z);
-      if (p.y !== y || Math.abs(dx) > 1 || Math.abs(dz) > 1 || this.cells.get(key) === p) continue;
-      const fall = this.falls.get(p.id) ?? this.pourOff(p, after!.fluid);
-      // Une case que le rideau ne longe pas reste montrée par son bloc.
-      if (!fall?.floors.has(bit(dx, dz))) continue;
-      const part: Part = { x, y, z, level, at: bit(dx, dz), cells: [[x, y, z]], fall };
-      fall.parts.add(part);
-      fall.ended = undefined;
-      this.parts.set(key, part);
-      this.partCells.set(key, part);
-      return;
-    }
-  }
-
-  /** Le bord d'une flaque : entre ses cases ouvertes et les cases voisines sans appui où son eau passe. */
-  private pourOff(p: Puddle, fluid: string): Fall | undefined {
-    if (this.falls.size >= PUDDLE.max) return undefined;
-    const passable = (dx: number, dz: number): boolean => {
-      const id = this.world.getBlock(p.x + dx, p.y, p.z + dz);
-      const f = this.own(id);
-      return id === AIR || (!!f && !f.source);
-    };
-    const open = (dx: number, dz: number): boolean => Math.abs(dx) <= 1 && Math.abs(dz) <= 1 && !!(p.open & (1 << bit(dx, dz)));
-    const void_ = (dx: number, dz: number): boolean =>
-      Math.abs(dx) <= 1 && Math.abs(dz) <= 1 && !open(dx, dz) && passable(dx, dz) && !this.supported(p.x + dx, p.y, p.z + dz) && (dx === 0 || dz === 0 || passable(dx, 0) || passable(0, dz));
-    const edges: Edge[] = [];
-    for (let dz = -1; dz <= 1; dz++)
-      for (let dx = -1; dx <= 1; dx++) {
-        if (!open(dx, dz)) continue;
-        for (const [nx, nz] of SIDES) {
-          if (!void_(dx + nx, dz + nz)) continue;
-          // Les deux bouts du côté (nx, nz) de la case, en tournant autour d'elle.
-          const mx = p.x + dx + 0.5 + nx / 2;
-          const mz = p.z + dz + 0.5 + nz / 2;
-          edges.push({ ax: mx + nz / 2, az: mz - nx / 2, bx: mx - nz / 2, bz: mz + nx / 2, nx, nz, cell: bit(dx + nx, dz + nz) });
-        }
-      }
-    const turns: Turn[] = [];
-    for (const from of edges)
-      for (const to of edges) {
-        if (from.bx !== to.ax || from.bz !== to.az || (from.nx === to.nx && from.nz === to.nz)) continue;
-        // Saillant : le tronçon suivant regarde vers l'avant du précédent.
-        if (to.nx * (from.bx - from.ax) + to.nz * (from.bz - from.az) > 0) turns.push({ x: from.bx, z: from.bz, from, to });
-        else {
-          // Rentrant : les deux sont raccourcis pour ne pas se traverser.
-          from.bx += from.nz * SPILL.film;
-          from.bz -= from.nx * SPILL.film;
-          to.ax -= to.nz * SPILL.film;
-          to.az += to.nx * SPILL.film;
-        }
-      }
-    const floors = new Map<number, { y: number; dry: boolean }>();
-    for (const e of edges) floors.set(e.cell, this.floorUnder(p.x + (e.cell % 3) - 1, p.y, p.z + Math.floor(e.cell / 3) - 1));
-    // Le coin au-delà de deux bords : le rideau le contourne.
-    for (const t of turns) {
-      const dx = (t.from.cell % 3) - 1 + t.to.nx;
-      const dz = Math.floor(t.from.cell / 3) - 1 + t.to.nz;
-      if (void_(dx, dz)) floors.set(bit(dx, dz), this.floorUnder(p.x + dx, p.y, p.z + dz));
-    }
-    if (edges.length === 0) return undefined;
-    const fall: Fall = { x: p.x, y: p.y, z: p.z, fluid, puddle: p, edges, turns, floors, parts: new Set(), top: PUDDLE.volume / 9, landed: new Map(), nodes: new Map(), profiles: new Map() };
-    this.falls.set(p.id, fall);
-    return fall;
-  }
-
-  private floorUnder(x: number, y: number, z: number): { y: number; dry: boolean } {
-    for (let at = y; at > y - PART_FALL_MAX; at--) {
-      const id = this.world.getBlock(x, at - 1, z);
-      const f = this.own(id);
-      if (f) return { y: at - 1 + Math.min(f.source ? FLUID_LEVELS : f.level, WATER_TOP * FLUID_LEVELS) / FLUID_LEVELS, dry: false };
-      if (id !== AIR) return { y: at, dry: true };
-      if (!this.world.contains(at - 1)) return { y: at, dry: false };
-    }
-    return { y: y - PART_FALL_MAX, dry: false };
-  }
-
-  /** Rend une part aux blocs. */
-  private forgetPart(part: Part): void {
-    part.fall.parts.delete(part);
-    for (const c of part.cells) {
-      const key = keyOf(...c);
-      if (this.parts.get(key) === part) this.parts.delete(key);
-      if (this.partCells.get(key) === part) this.partCells.delete(key);
-      this.released.push(c);
-    }
-  }
-
-  private stop(fall: Fall): void {
-    for (const part of [...fall.parts]) this.forgetPart(part);
-    this.falls.delete(fall.puddle.id);
-  }
-
   private forgetColumn(c: Column): void {
     this.columns.delete(keyOf(c.x, c.y, c.z));
     for (let i = 0; i < c.n; i++) if (this.columnCells.get(keyOf(c.x, c.y + i, c.z)) === c) this.columnCells.delete(keyOf(c.x, c.y + i, c.z));
@@ -632,7 +415,7 @@ export class PuddleSheet {
   private flanked(x: number, y: number, z: number): boolean {
     return [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([dx, dz]) => {
       const key = this.key(x + dx!, y, z + dz!);
-      return !this.cells.has(key) && !this.candidates.has(key) && !this.columnCells.has(key) && !this.partCells.has(key) && this.level(x + dx!, y, z + dz!) !== 0;
+      return !this.cells.has(key) && !this.candidates.has(key) && !this.columnCells.has(key) && this.level(x + dx!, y, z + dz!) !== 0;
     });
   }
 
@@ -643,12 +426,9 @@ export class PuddleSheet {
       return id === AIR || (!!f && !f.source);
     };
     const free = (dx: number, dz: number): boolean => passable(dx, dz) && this.supported(x + dx, y, z + dz);
-    let open = 1 << bit(0, 0);
-    for (let dz = -1; dz <= 1; dz++)
-      for (let dx = -1; dx <= 1; dx++) {
-        // Un coin n'est atteint que par un côté ouvert, comme la flaque elle-même.
-        if ((dx !== 0 || dz !== 0) && free(dx, dz) && (dx === 0 || dz === 0 || passable(dx, 0) || passable(0, dz))) open |= 1 << bit(dx, dz);
-      }
+    // Contre un mur ou au bord d'un vide, la flaque prend une autre forme : elle reste dessinée par ses blocs, comme l'eau d'une source.
+    for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) if (!free(dx, dz)) return;
+    const open = 0x1ff;
     const key = keyOf(x, y, z);
     const old = this.puddles.get(key);
     // La nouvelle flaque couvre l'ancienne : rien à attendre.
@@ -694,9 +474,6 @@ export class PuddleSheet {
     const now = at * this.pace;
     const key = chunkKey(cx, cy, cz);
     for (const c of [...this.columns.values()]) this.settle(c, now);
-    for (const f of this.falls.values()) {
-      if (f.start === undefined && [...f.parts].some((part) => part.cells.some((c) => chunkAt(...c) === key))) f.start = now;
-    }
     for (const c of this.columns.values()) {
       if (c.shown) continue;
       // La case quittée, au-dessus, compte aussi : sans elle, la colonne disparaîtrait une image.
@@ -727,12 +504,10 @@ export class PuddleSheet {
     const key = keyOf(x, y, z);
     const column = this.columnCells.get(key);
     const p = this.cells.get(key);
-    const part = this.partCells.get(key);
-    if (!column && !p && !part) return false;
+    if (!column && !p) return false;
     const level = this.level(x, y, z);
-    // La case vidée d'une colonne engloutie ou d'une part ne se vide pas à plat : elles sont dessinées ici.
+    // La case vidée d'une colonne engloutie ne se vide pas à plat : elle est dessinée ici.
     if (column?.shown && (level === FLUID_LEVELS || (column.gone !== undefined && level === 0))) return true;
-    if (part?.fall.start !== undefined && (level === 0 || (level === part.level && this.parts.get(key) === part))) return true;
     return p?.start !== undefined && level >= 0 && level <= this.allowance(x, y, z);
   }
 
@@ -749,7 +524,6 @@ export class PuddleSheet {
       // Engloutie, ou arrivée sans qu'un battement l'ait reprise : rendue aux blocs.
       else if (c.sink ? now >= c.sink.until : c.gone === undefined && now >= c.end + DROP.grace) this.drop(c);
     }
-    for (const f of this.falls.values()) this.advance(f, now, placeOf);
     for (const p of this.puddles.values()) {
       const age = p.start === undefined ? 0 : (now - p.start) / SHEET_MORPH_SECONDS;
       if (p.start === undefined ? now - p.born > WAIT : age > PUDDLE.end + 1.5 && (!this.wet(p) || now - p.born > 2 * WAIT)) this.release(p);
@@ -826,12 +600,7 @@ export class PuddleSheet {
       return true;
     };
     for (const c of columns) if (begin(c)) this.writeColumn(c, now);
-    this.rim.length = 0;
     for (const p of puddles) if (begin(p)) this.writePuddle(p, puddles, now);
-    this.oriented = true;
-    for (const f of this.falls.values()) if (f.start !== undefined && begin(f)) this.writeFall(f, now);
-    for (const r of this.rim) if (begin(r.puddle)) this.writeRim(r);
-    this.oriented = false;
     if (!this.mesh || this.triangles === 0) return;
     const geometry = this.mesh.geometry;
     geometry.setDrawRange(0, this.triangles * 3);
@@ -861,15 +630,6 @@ export class PuddleSheet {
   private triangle(i: number, j: number, k: number): void {
     const y = this.positions;
     if (Math.max(y[i * 3 + 1]!, y[j * 3 + 1]!, y[k * 3 + 1]!) <= this.floor + 1e-3) return;
-    if (this.oriented) {
-      const n = this.normals;
-      const [a, b, c] = [i * 3, j * 3, k * 3];
-      const [ux, uy, uz] = [y[b]! - y[a]!, y[b + 1]! - y[a + 1]!, y[b + 2]! - y[a + 2]!];
-      const [vx, vy, vz] = [y[c]! - y[a]!, y[c + 1]! - y[a + 1]!, y[c + 2]! - y[a + 2]!];
-      const facing = (uy * vz - uz * vy) * (n[a]! + n[b]! + n[c]!) + (uz * vx - ux * vz) * (n[a + 1]! + n[b + 1]! + n[c + 1]!) + (ux * vy - uy * vx) * (n[a + 2]! + n[b + 2]! + n[c + 2]!);
-      if (Math.abs(facing) < 1e-9) return;
-      if (facing < 0) [j, k] = [k, j];
-    }
     const at = 3 * this.triangles++;
     this.indices[at] = i;
     this.indices[at + 1] = j;
@@ -936,281 +696,6 @@ export class PuddleSheet {
     this.floor = -Infinity;
   }
 
-  /** Le front du rideau, en son centre. */
-  private front(f: Fall, now: number): number {
-    return f.y + f.top - (now - f.start!) / SHEET_MORPH_SECONDS;
-  }
-
-  /** Haut du rideau : joint à la flaque tant qu'elle existe, puis il suit. */
-  private head(f: Fall, now: number): number {
-    return f.y + f.top - (f.detached === undefined ? 0 : (now - f.detached) / SHEET_MORPH_SECONDS);
-  }
-
-  /** Progression (0 à 1) de la disparition : le temps que la nappe s'ouvre et que le front arrive. */
-  private fading(f: Fall, now: number): number {
-    if (f.ended === undefined) return 0;
-    const lowest = Math.min(...[...f.floors.values()].map((v) => v.y));
-    const seconds = Math.max(SPILL.open, (this.front(f, f.ended) + SPILL.round - lowest) * SHEET_MORPH_SECONDS);
-    return clamp((now - f.ended) / seconds);
-  }
-
-  private advance(f: Fall, now: number, placeOf: (x: number, y: number, z: number) => Placement | undefined): void {
-    if (!placeOf(f.x, f.y, f.z)) return this.stop(f);
-    if (f.start === undefined) {
-      if (f.parts.size === 0 || [...f.parts].every((part) => part.gone !== undefined)) this.stop(f);
-      return;
-    }
-    for (const part of f.parts) {
-      const floor = f.floors.get(part.at)!;
-      if (part.gone === undefined && (!floor.dry || part.y < floor.y)) {
-        // L'appui noté peut s'en aller (eau de passage, bloc cassé) : le rideau continue plus bas.
-        const under = this.floorUnder(part.x, part.y, part.z);
-        if (under.y < floor.y) f.floors.set(part.at, under);
-      }
-      if (part.gone === undefined && this.supported(part.x, part.y, part.z) && this.front(f, now) <= part.y + 1e-6) {
-        f.floors.set(part.at, { y: part.y, dry: true });
-        if (!f.landed.has(part.y)) f.landed.set(part.y, now);
-      }
-    }
-    if ([...f.parts].every((part) => part.gone !== undefined)) f.ended ??= now;
-    if (f.ended !== undefined && this.fading(f, now) >= 1) this.stop(f);
-  }
-
-  /** La paroi d'un bord coupé, au-dessus de ce que le rideau couvre. */
-  private writeRim(r: Rim): void {
-    const low0 = Math.min(r.h0, r.low0);
-    const low1 = Math.min(r.h1, r.low1);
-    if (Math.max(r.h0, r.h1) < 0.01 || Math.max(r.h0 - low0, r.h1 - low1) < 0.001) return;
-    const y = r.puddle.y;
-    this.quad(
-      this.vertex(r.x0, y + r.h0, r.z0, r.nx, 0, r.nz, 0.8),
-      this.vertex(r.x1, y + r.h1, r.z1, r.nx, 0, r.nz, 0.8),
-      this.vertex(r.x1, y + low1, r.z1, r.nx, 0, r.nz, 0.8),
-      this.vertex(r.x0, y + low0, r.z0, r.nx, 0, r.nz, 0.8),
-    );
-  }
-
-  /** Note ce que le rideau, de `low` à `high` sur le tronçon, couvre des bords de la flaque ; ce qui en dépasse garde sa paroi. */
-  private shroud(f: Fall, e: Edge, low: number, high: number, height: (t: number) => number): void {
-    for (const { r, from, to } of [...this.along(f, e)]) {
-      const run = to - from;
-      /** Le morceau du bord entre les parts `a` et `b` de sa longueur. */
-      const cut = (a: number, b: number): Rim => ({
-        ...r,
-        x0: r.x0 + (r.x1 - r.x0) * a,
-        z0: r.z0 + (r.z1 - r.z0) * a,
-        h0: r.h0 + (r.h1 - r.h0) * a,
-        x1: r.x0 + (r.x1 - r.x0) * b,
-        z1: r.z0 + (r.z1 - r.z0) * b,
-        h1: r.h0 + (r.h1 - r.h0) * b,
-      });
-      const inside = [clamp((low - from) / run), clamp((high - from) / run)].sort((a, b) => a - b) as [number, number];
-      if (inside[1] - inside[0] < 1e-4) continue;
-      const rest = [[0, inside[0]], [inside[1], 1]].filter(([a, b]) => b! - a! > 1e-4).map(([a, b]) => cut(a!, b!));
-      const covered = cut(...inside);
-      covered.low0 = Math.max(0, height(from + run * inside[0]));
-      covered.low1 = Math.max(0, height(from + run * inside[1]));
-      this.rim.splice(this.rim.indexOf(r), 1, covered, ...rest);
-    }
-  }
-
-  /** Les bords de la flaque sur la ligne d'un tronçon, avec leur part de ce tronçon. */
-  private *along(f: Fall, e: Edge): Generator<{ r: Rim; from: number; to: number }> {
-    const share = (x: number, z: number): number => (x - e.ax) * (e.bx - e.ax) + (z - e.az) * (e.bz - e.az);
-    const length = (e.bx - e.ax) ** 2 + (e.bz - e.az) ** 2;
-    for (const r of this.rim) {
-      if (r.puddle.y !== f.y || r.nx !== e.nx || r.nz !== e.nz || Math.abs(e.nx !== 0 ? r.x0 - e.ax : r.z0 - e.az) > 1e-6) continue;
-      const from = share(r.x0, r.z0) / length;
-      const to = share(r.x1, r.z1) / length;
-      if (Math.max(from, to) > 1e-6 && Math.min(from, to) < 1 - 1e-6) yield { r, from, to };
-    }
-  }
-
-  /**
-   * Ce que la flaque donne au rideau : sa largeur et sa hauteur sur chaque tronçon. Il s'en détache quand elle n'a plus de surface au milieu du
-   * bord, et garde alors le dernier profil.
-   */
-  private attach(f: Fall, now: number): void {
-    if (f.detached !== undefined) return;
-    const profiles = new Map<Edge, [number, number][]>();
-    let holed = false;
-    let top: number | undefined;
-    for (const e of f.edges) {
-      const points: [number, number][] = [];
-      for (const { r, from, to } of this.along(f, e)) {
-        for (const t of [clamp(Math.min(from, to)), clamp(Math.max(from, to))]) points.push([t, r.h0 + (r.h1 - r.h0) * clamp((t - from) / (to - from))]);
-      }
-      points.sort((a, b) => a[0] - b[0]);
-      if (points.length > 1) profiles.set(e, points);
-      // Le milieu du bord : le point du tronçon à la hauteur du centre de la flaque.
-      const middle = ((f.x + 0.5 - e.ax) * (e.bx - e.ax) + (f.z + 0.5 - e.az) * (e.bz - e.az)) / ((e.bx - e.ax) ** 2 + (e.bz - e.az) ** 2);
-      if (middle < 0 || middle > 1) continue;
-      const wet = [...this.along(f, e)].find(({ from, to }) => middle >= Math.min(from, to) - 1e-6 && middle <= Math.max(from, to) + 1e-6);
-      if (!wet) holed = true;
-      else top = wet.r.h0 + (wet.r.h1 - wet.r.h0) * clamp((middle - wet.from) / (wet.to - wet.from));
-    }
-    if (holed || profiles.size === 0) {
-      f.detached = now;
-      // Jamais jointe : tout le bord, à l'épaisseur d'une flaque étalée.
-      if (f.profiles.size === 0) for (const e of f.edges) f.profiles.set(e, [[0, f.top], [1, f.top]]);
-      return;
-    }
-    f.profiles = profiles;
-    f.top = top ?? f.top;
-  }
-
-  /** Un rideau continu le long du bord, au bas arrondi, puis la nappe de chaque hauteur atteinte. */
-  private writeFall(f: Fall, now: number): void {
-    this.attach(f, now);
-    // Il part presque à ras du bord, puis s'en écarte.
-    const film = SPILL.film * Math.max(0.1, clamp((now - f.start!) / SPILL.bulge));
-    const [mx, mz] = [f.x + 0.5, f.z + 0.5];
-    const front = this.front(f, now);
-    const fading = this.fading(f, now);
-    const floors = [...f.floors.values()].map((v) => v.y);
-    const lowest = Math.min(...floors);
-    const drop = f.detached === undefined ? 0 : (now - f.detached) / SHEET_MORPH_SECONDS;
-    const sheet = (PUDDLE.volume / 9) * clamp((1 - fading) / 0.3);
-    /** Bouts de rideau : ceux que deux morceaux partagent s'annulent, les autres sont fermés. */
-    const ends = new Map<string, { x: number; z: number; nx: number; nz: number; tx: number; tz: number; upper: number; bottom: number }>();
-    /** Une colonne du rideau : au bord en (x, z), tourné vers (nx, nz), de l'épaisseur `h` de la flaque jusqu'à `floor`. */
-    const strip = (x: number, z: number, nx: number, nz: number, h: number, floor: { y: number; dry: boolean }) => {
-      const under = floor.y + (floor.dry && f.landed.has(floor.y) ? sheet : 0);
-      const lag = SPILL.round * clamp((Math.hypot(x - mx, z - mz) - 0.5) / 1.1) ** 2;
-      const head = Math.max(lowest, f.y + h - drop);
-      const upper = Math.max(under, head + (lowest - head) * smooth(fading));
-      // Dès le départ il couvre la flanc de la flaque, jusqu'au dessus de l'appui.
-      // Quand la nappe du pied s'ouvre, il descend jusqu'au sol à travers elle.
-      const bottom = Math.min(upper, Math.max(fading > 0 ? floor.y : under, Math.min(front + lag, f.y)));
-      for (const [out, y, lean] of [[0, upper, 0], [0.7 * film, upper - 0.3 * film, 0.45], [film, upper - film, 0.45], [film, bottom, 0.45]] as const) {
-        const up = Math.sqrt(1 - lean * lean);
-        this.vertex(x + nx * out, Math.max(bottom, y), z + nz * out, nx * lean, up, nz * lean, 1);
-      }
-      // Le dessous de son front, jusqu'à la paroi du bloc ; une fois au pied, la nappe le ferme.
-      const since = floor.dry ? f.landed.get(floor.y) : undefined;
-      const spread = since === undefined ? 0 : 1.5 * smooth(clamp((now - since) / SPILL.spread));
-      const closed = bottom <= under + 1e-4 && (since === undefined || spread > 2 * film);
-      for (const out of [film, closed ? film : 0]) this.vertex(x + nx * out, bottom, z + nz * out, 0, -1, 0, 0.8);
-      return { x, z, nx, nz, upper, bottom };
-    };
-    const end = (column: ReturnType<typeof strip>, tx: number, tz: number): void => {
-      const key = [column.x, column.z, column.nx, column.nz].map((v) => v.toFixed(3)).join();
-      if (!ends.delete(key)) ends.set(key, { ...column, tx, tz });
-    };
-    /** Relie les colonnes écrites depuis `first`. */
-    const join = (first: number): void => {
-      for (let a = first; a + 6 < this.vertices; a += 6) for (const row of [0, 1, 2, 4]) this.quad(a + row, a + row + 6, a + row + 7, a + row + 1);
-    };
-    for (const e of f.edges) {
-      const points = f.profiles.get(e);
-      if (!points) continue;
-      const [low, high] = [points[0]![0], points.at(-1)![0]];
-      if (high - low < 1e-6) continue;
-      const heightAt = (t: number): number => {
-        const i = Math.max(1, points.findIndex((p) => p[0] >= t - 1e-6));
-        const [a, b] = [points[i - 1]!, points[i]!];
-        return a[1] + (b[1] - a[1]) * clamp((t - a[0]) / (b[0] - a[0] || 1));
-      };
-      // Les points de la flaque, pour des sommets communs, et de quoi arrondir le bas.
-      const shares = [...points.map((p) => p[0]), ...Array.from({ length: WIDE + 1 }, (_, i) => low + ((high - low) * i) / WIDE)].sort((a, b) => a - b);
-      const [rx, rz] = [e.bx - e.ax, e.bz - e.az];
-      const first = this.vertices;
-      let previous = -1;
-      let column: ReturnType<typeof strip> | undefined;
-      for (const t of shares) {
-        if (t - previous < 1e-4) continue;
-        previous = t;
-        column = strip(e.ax + rx * t, e.az + rz * t, e.nx, e.nz, heightAt(t), f.floors.get(e.cell)!);
-        if (this.vertices === first + 6) end(column, -rx, -rz);
-      }
-      join(first);
-      end(column!, rx, rz);
-      this.shroud(f, e, low, high, (t) => Math.max(lowest, f.y + heightAt(t) - drop) * (1 - smooth(fading)) + lowest * smooth(fading) - f.y);
-    }
-    for (const t of f.turns) {
-      const from = f.profiles.get(t.from)?.at(-1);
-      const to = f.profiles.get(t.to)?.[0];
-      if (!from || !to || from[0] < 1 - 1e-4 || to[0] > 1e-4) continue;
-      const a = f.floors.get(t.from.cell)!;
-      const b = f.floors.get(t.to.cell)!;
-      const first = this.vertices;
-      for (let i = 0; i <= TURN; i++) {
-        const angle = (i / TURN) * (Math.PI / 2);
-        const [c, d] = i === TURN ? [0, 1] : [Math.cos(angle), Math.sin(angle)];
-        const column = strip(t.x, t.z, t.from.nx * c + t.to.nx * d, t.from.nz * c + t.to.nz * d, from[1] + (to[1] - from[1]) * (i / TURN), i <= TURN / 2 ? a : b);
-        if (i === 0 || i === TURN) end(column, 0, 0);
-      }
-      join(first);
-    }
-    // Les bouts libres sont bouchés jusqu'en bas : sinon on verrait sous la flaque, et entre le rideau et la paroi du bloc.
-    for (const c of ends.values()) {
-      const base = c.bottom;
-      if (c.upper < base + 0.005) continue;
-      const length = Math.hypot(c.tx, c.tz) || 1;
-      const put = (out: number, y: number): number => this.vertex(c.x + c.nx * out, Math.max(base, y), c.z + c.nz * out, (0.45 * c.tx) / length, 0.89, (0.45 * c.tz) / length, 1);
-      const first = put(0, base);
-      for (const [out, y] of [[0, c.upper], [0.7 * film, c.upper - 0.3 * film], [film, c.upper - film], [film, base]] as const) put(out, y);
-      for (let i = 1; i < 4; i++) this.triangle(first, first + i, first + i + 1);
-    }
-    for (const [y, since] of f.landed) this.writeFoot(f, y, smooth(clamp((now - since) / SPILL.spread)), fading, sheet);
-  }
-
-  /**
-   * La nappe au pied, à la hauteur `y` : la réunion des cases qui y arrivent, d'abord arrondie autour du pied du rideau puis à bords droits. En
-   * disparaissant, elle s'ouvre depuis la paroi : il reste une bande le long de son contour extérieur, qui s'éteint.
-   */
-  private writeFoot(f: Fall, y: number, grown: number, fading: number, height: number): void {
-    const member = (dx: number, dz: number): boolean => {
-      if (Math.abs(dx) > 1 || Math.abs(dz) > 1) return false;
-      const floor = f.floors.get(bit(dx, dz));
-      return !!floor?.dry && floor.y === y;
-    };
-    const ledge = (dx: number, dz: number): boolean => Math.abs(dx) <= 1 && Math.abs(dz) <= 1 && !!(f.puddle.open & (1 << bit(dx, dz)));
-    /** Distance d'un point (depuis le centre de la case centrale) aux cases voulues. */
-    const distance = (x: number, z: number, wanted: (dx: number, dz: number) => boolean): number => {
-      let least = Infinity;
-      for (let dz = -2; dz <= 2; dz++)
-        for (let dx = -2; dx <= 2; dx++) if (wanted(dx, dz)) least = Math.min(least, Math.hypot(Math.max(0, Math.abs(x - dx) - 0.5), Math.max(0, Math.abs(z - dz) - 0.5)));
-      return least;
-    };
-    /** Distance au pied du rideau. */
-    const foot = (x: number, z: number): number =>
-      f.edges.reduce((least, e) => {
-        const [ax, az] = [e.ax - f.x - 0.5, e.az - f.z - 0.5];
-        const [rx, rz] = [e.bx - e.ax, e.bz - e.az];
-        const t = clamp(((x - ax) * rx + (z - az) * rz) / (rx * rx + rz * rz));
-        return Math.min(least, Math.hypot(x - ax - rx * t, z - az - rz * t));
-      }, Infinity);
-    // Largeur gardée depuis le contour extérieur : toute la nappe au départ (1,45 : la diagonale d'une case), puis une bande.
-    const kept = 1.45 + (SPILL.ring - 1.45) * smooth(fading);
-    const reach = 1.5 * grown;
-    /** Contour de la nappe (positif dedans), pied du rideau et contour extérieur, depuis un point. */
-    const distances = (x: number, z: number): [number, number, number] => {
-      const rx = x - f.x - 0.5;
-      const rz = z - f.z - 0.5;
-      const inside = distance(rx, rz, (dx, dz) => !member(dx, dz));
-      return [inside > 0 ? inside : -distance(rx, rz, member), foot(rx, rz), distance(rx, rz, (dx, dz) => !member(dx, dz) && !ledge(dx, dz))];
-    };
-    const mix = (signed: number, near: number, outer: number): number => Math.min(signed, reach - near, fading === 0 ? Infinity : kept - outer);
-    const fieldAt = (x: number, z: number): number => mix(...distances(x, z));
-    if (grown <= 0 || height <= 0.002) return;
-    let cells = 0;
-    for (let i = 0; i < 9; i++) if (member((i % 3) - 1, Math.floor(i / 3) - 1)) cells |= 1 << i;
-    let nodes = f.nodes.get(y);
-    if (nodes?.cells !== cells) {
-      nodes = { cells, fixed: new Float64Array((SPAN + 1) * (SPAN + 1) * 3) };
-      for (let j = 0, n = 0; j <= SPAN; j++) for (let i = 0; i <= SPAN; i++, n += 3) nodes.fixed.set(distances(f.x - 1 + i * STEP, f.z - 1 + j * STEP), n);
-      f.nodes.set(y, nodes);
-    }
-    const fixed = nodes.fixed;
-    for (let n = 0; n < field.length; n++) {
-      field[n] = mix(fixed[n * 3]!, fixed[n * 3 + 1]!, fixed[n * 3 + 2]!);
-      depth[n] = height;
-    }
-    // Pas de paroi contre le bord : elle doublerait la face du bloc.
-    this.contour(f.x - 1, f.z - 1, y, fieldAt, () => true, (x, z) => foot(x - f.x - 0.5, z - f.z - 0.5) > 1e-3);
-  }
-
   /** La surface d'une flaque. Là où des flaques se recouvrent, la première dessine leur réunion : jamais deux couches. */
   private writePuddle(p: Puddle, puddles: readonly Puddle[], now: number): void {
     const near: { o: Puddle; dx: number; dz: number }[] = [];
@@ -1245,16 +730,6 @@ export class PuddleSheet {
       p.y,
       (x, z) => fieldAt(x - p.x + 1, z - p.z + 1),
       (i, j) => owner(near, Math.floor((i + 0.5) * STEP) - 1, Math.floor((j + 0.5) * STEP) - 1) === p,
-      undefined,
-      (i, j, nx, nz, x0, z0, h0, x1, z1, h1) => {
-        // Coupé à une case d'aucune flaque, sans appui : le volume y serait ouvert.
-        const dx = Math.floor((i + nx + 0.5) * STEP) - 1;
-        const dz = Math.floor((j + nz + 0.5) * STEP) - 1;
-        if (owner(near, dx, dz) || this.supported(p.x + dx, p.y, p.z + dz)) return;
-        const id = this.world.getBlock(p.x + dx, p.y, p.z + dz);
-        const fluid = this.own(id);
-        if (id === AIR || (fluid && !fluid.source)) this.rim.push({ puddle: p, x0, z0, h0, x1, z1, h1, nx, nz, low0: 0, low1: 0 });
-      },
     );
   }
 
@@ -1265,8 +740,6 @@ export class PuddleSheet {
     y: number,
     fieldAt: (x: number, z: number) => number,
     owned: (i: number, j: number) => boolean,
-    walled: (x: number, z: number) => boolean = () => true,
-    cut?: (i: number, j: number, nx: number, nz: number, x0: number, z0: number, h0: number, x1: number, z1: number, h1: number) => void,
   ): void {
     for (let j = 0; j < SPAN; j++) {
       for (let i = 0; i < SPAN; i++) {
@@ -1327,20 +800,10 @@ export class PuddleSheet {
         for (let k = 0; k < count; k++) this.vertex(cutX[k]!, y + cutH[k]!, cutZ[k]!, 0, 1, 0, 1);
         // En éventail depuis le point ajouté : valable aussi pour un coin rentrant.
         for (let k = 1; k + 1 < count; k++) this.triangle(first + pivot, first + ((pivot + k) % count), first + ((pivot + k + 1) % count));
-        // Côtés de la surface sur un côté du carré : la voisine n'est peut-être pas dessinée.
-        for (let k = 0; cut && k < count; k++) {
-          const next = (k + 1) % count;
-          if (cutEdge[k] && cutEdge[next]) continue;
-          const [ax, az, bx, bz] = [cutX[k]!, cutZ[k]!, cutX[next]!, cutZ[next]!];
-          const on = (a: number, b: number, side: number): boolean => Math.abs(a - side) < 1e-9 && Math.abs(b - side) < 1e-9;
-          const [nx, nz] = on(ax, bx, x0) ? [-1, 0] : on(ax, bx, x0 + STEP) ? [1, 0] : on(az, bz, z0) ? [0, -1] : on(az, bz, z0 + STEP) ? [0, 1] : [0, 0];
-          if (nx !== 0 || nz !== 0) cut(i, j, nx!, nz!, ax, az, cutH[k]!, bx, bz, cutH[next]!);
-        }
         // Paroi le long du contour : les flancs du cube au départ.
         for (let k = 0; k < count; k++) {
           const next = (k + 1) % count;
           if (!cutEdge[k] || !cutEdge[next] || Math.max(cutH[k]!, cutH[next]!) < 0.01) continue;
-          if (!walled((cutX[k]! + cutX[next]!) / 2, (cutZ[k]! + cutZ[next]!) / 2)) continue;
           const [ax, az, bx, bz] = [cutX[k]!, cutZ[k]!, cutX[next]!, cutZ[next]!];
           const length = Math.hypot(bx - ax, bz - az);
           if (length < 1e-6) continue;
@@ -1358,8 +821,6 @@ export class PuddleSheet {
   }
 }
 
-/** Les quatre côtés d'une case. */
-const SIDES = [[1, 0], [-1, 0], [0, 1], [0, -1]] as const;
 
 /** Tableaux de travail du dessin (synchrone) : nœuds de la grille d'une flaque, et un carré coupé. */
 const field = new Float64Array((SPAN + 1) * (SPAN + 1));

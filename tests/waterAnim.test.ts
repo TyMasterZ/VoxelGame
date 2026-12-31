@@ -3,7 +3,7 @@ import * as THREE from "three";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { ChunkRenderer } from "../src/render/chunkRenderer";
 import type { MeshPool } from "../src/render/meshPool";
-import { DROP, SPILL } from "../src/render/puddleSheet";
+import { DROP } from "../src/render/puddleSheet";
 import { AIR, createDefaultRegistry, FLUID_LEVELS } from "../src/world/blocks";
 import { CHUNK_SIZE } from "../src/world/chunk";
 import { FluidEngine } from "../src/world/fluidEngine";
@@ -612,44 +612,6 @@ describe("arrivée dans de l'eau", () => {
   });
 });
 
-describe("flaque au bord d'un vide", () => {
-  /** Palier de pierre : x ≤ 8, dessus en y = `step` + 1. */
-  function ledge(t: Screen, step: number) {
-    for (let y = 1; y <= step; y++) for (let z = 4; z <= 12; z++) for (let x = 4; x <= 8; x++) t.world.setBlock(x, y, z, t.stone);
-  }
-
-  test.each([1, 2, 6])("palier de %i : un carré 3 × 3 vu du dessus, en partie en bas, l'eau coule du bord sans trou", (step) => {
-    const t = screen();
-    ledge(t, step);
-    const top = step + 1;
-    t.world.setBlock(8, top, 8, t.water(16));
-    const seen: { time: number; points: [number, number, number][]; blocks: number }[] = [];
-    play(t, 5000, (time) => seen.push({ time, points: t.flaque().flat(), blocks: t.heights().length }));
-    const drawn = seen.filter((s) => s.points.length > 0);
-    expect(drawn.length).toBeGreaterThan(90);
-    // Une fois l'étalement commencé, rien n'est dessiné par les blocs : ni case plate flottante, ni doublon.
-    const first = seen.indexOf(drawn[0]!);
-    for (const s of seen.slice(first + 2, first + drawn.length)) expect(s.blocks, `à ${s.time}`).toBe(0);
-    // Au bas, la part tombée couvre les trois cases au pied du palier.
-    const below = drawn.flatMap((s) => s.points).filter((p) => p[1] < 1.3 && p[0] > 9.01);
-    expect(Math.max(...below.map((p) => p[0]))).toBeCloseTo(10, 5);
-    expect(Math.min(...below.map((p) => p[2]))).toBeCloseTo(7, 5);
-    expect(Math.max(...below.map((p) => p[2]))).toBeCloseTo(10, 5);
-    // Le front descend sans sauter.
-    let front = top;
-    for (const s of drawn) {
-      const beyond = s.points.filter((p) => p[0] > 9.001).map((p) => p[1]);
-      if (beyond.length === 0) continue;
-      const low = Math.min(...beyond);
-      expect(front - low, `à ${s.time}`).toBeLessThan(0.2);
-      front = Math.min(front, low);
-    }
-    expect(front).toBeCloseTo(1, 5);
-    expect(seen.at(-1)!.points).toHaveLength(0);
-    expect(seen.at(-1)!.blocks).toBe(0);
-  });
-});
-
 describe("arrivée dans de l'eau, autres cas", () => {
   /** La goutte est dessinée, descend sans saut ni plaque jusqu'à la surface, puis plus rien. */
   function enters(t: Screen, fluid = "base:water", slower = 1) {
@@ -700,380 +662,75 @@ describe("arrivée dans de l'eau, autres cas", () => {
   });
 });
 
-describe("parts qui tombent : bords, chunks, cuve et client", () => {
-  /**
-   * Cases d'eau masquées dans les chunks sans rien de dessiné à leur place. La flaque sur son appui, en couche `high`, n'est pas comptée : son
-   * arrondi l'atteint un peu après les blocs.
-   */
-  function orphans(t: Screen, high: number): string[] {
-    const triangles = t.flaque();
-    return [...t.faces()].flatMap(([key, drawn]) => {
-      const [x, y, z] = key.split(",").map(Number) as [number, number, number];
-      if (drawn || y > high || !t.registry.get(t.world.getBlock(x, y, z)).fluid || (y === high && t.world.getBlock(x, y - 1, z) !== AIR)) return [];
-      /** Un triangle recouvre la case sur chaque axe. */
-      const covered = triangles.some((tri) =>
-        [x, y, z].every((low, a) => {
-          const v = tri.map((p) => p[a]!);
-          return Math.max(...v) > low + 0.001 && Math.min(...v) < low + 0.999;
-        }),
-      );
-      return covered ? [] : [key];
-    });
-  }
+describe("bloc versé qui suit le terrain", () => {
+  /** Cases d'eau du monde, avec leur niveau. */
+  const wet = (t: Screen) => [...t.world.allEdits()].filter(({ id }) => (t.registry.get(id).fluid?.level ?? 0) > 0);
+  /** Vrai si la case touche l'air : enfermée, elle n'a rien à montrer. */
+  const seen = (t: Screen, x: number, y: number, z: number) => [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, 0, 1], [0, 0, -1]].some(([dx, dy, dz]) => t.world.getBlock(x + dx!, y + dy!, z + dz!) === AIR);
+  /** Cases d'eau au contact de l'air dont les blocs sont masqués sans que rien ne les dessine. */
+  const orphans = (t: Screen) => {
+    const faces = t.faces();
+    const drawn = t.flaque();
+    return wet(t).filter(({ x, y, z }) => seen(t, x, y, z) && faces.get(`${x},${y},${z}`) === false && !drawn.some((tri) => tri.some((p) => p[0] > x - 0.01 && p[0] < x + 1.01 && p[1] > y - 0.01 && p[1] < y + 1.01 && p[2] > z - 0.01 && p[2] < z + 1.01)));
+  };
 
-  /** Joue la scène et rend le point dessiné le plus bas. */
-  function watch(t: Screen, high: number, ms = 6000): number {
-    let low = Infinity;
-    play(t, ms, (time) => {
-      expect(orphans(t, high), `à ${time}`).toEqual([]);
-      for (const p of t.flaque().flat()) low = Math.min(low, p[1]);
-    });
-    expect(t.flaque()).toHaveLength(0);
-    expect(t.heights()).toHaveLength(0);
-    return low;
-  }
-
-  test.each([
-    ["angle du palier", (x: number, z: number) => x <= 8 && z <= 8],
-    ["pilier", (x: number, z: number) => x === 8 && z === 8],
-  ])("%s : tout descend, rien de masqué sans être dessiné", (_, solid) => {
+  test("à travers une limite de chunk verticale : il descend jusqu'au sol, rien de masqué sans être dessiné", () => {
     const t = screen();
-    for (let y = 1; y <= 3; y++) for (let z = 6; z <= 10; z++) for (let x = 6; x <= 10; x++) if (solid(x, z)) t.world.setBlock(x, y, z, t.stone);
-    t.world.setBlock(8, 4, 8, t.water(16));
-    expect(watch(t, 4)).toBeCloseTo(1, 5);
-  });
-
-  test("à travers une limite de chunk verticale", () => {
-    const t = screen();
-    for (let y = 1; y <= 17; y++) for (let z = 6; z <= 10; z++) for (let x = 6; x <= 8; x++) if (y === 17 || y < 14) t.world.setBlock(x, y, z, t.stone);
+    for (let y = 1; y <= 17; y++) for (let z = 4; z <= 12; z++) for (let x = 4; x <= 8; x++) if (y === 17 || y < 14) t.world.setBlock(x, y, z, t.stone);
     t.world.setBlock(8, 18, 8, t.water(16));
-    expect(watch(t, 18, 9000)).toBeCloseTo(1, 5);
-  });
-
-  test("bloc posé sur la paroi d'une cuve : dehors il coule jusqu'au sol, dedans il remplit la cuve", () => {
-    const t = screen();
-    cuve(t, 1);
-    t.world.setBlock(6, 5, 8, t.water(16));
-    let outside = Infinity;
-    play(t, 6000, () => {
-      for (const p of t.flaque().flat()) if (p[0] < 5.99) outside = Math.min(outside, p[1]);
+    let low = Infinity;
+    play(t, 13_000, (time) => {
+      expect(orphans(t), `à ${time}`).toEqual([]);
+      low = Math.min(low, ...t.heights());
     });
-    expect(outside).toBeCloseTo(1, 5);
-    expect(t.flaque()).toHaveLength(0);
+    expect(low).toBeCloseTo(1, 5);
+    expect([wet(t).length, t.heights().length, t.flaque().length]).toEqual([0, 0, 0]);
   });
 
   test("chez le client, les seuls blocs reçus donnent le même écoulement", () => {
+    const ledge = (t: Screen) => {
+      for (let z = 4; z <= 12; z++) for (let x = 4; x <= 8; x++) t.world.setBlock(x, 1, z, t.stone);
+    };
     const host = screen();
-    for (let z = 6; z <= 10; z++) for (let x = 6; x <= 8; x++) host.world.setBlock(x, 1, z, host.stone);
+    ledge(host);
     const log: [number, number, number, number, number][] = [];
     const origin = host.now();
     host.world.addChangeListener((x, y, z, _, next) => log.push([host.now() - origin, x, y, z, next]));
     host.world.setBlock(8, 2, 8, host.water(16));
-    play(host, 5000, () => {});
+    play(host, 6000, () => {});
     vi.restoreAllMocks();
 
     const client = screen();
-    for (let z = 6; z <= 10; z++) for (let x = 6; x <= 8; x++) client.world.setBlock(x, 1, z, client.stone);
+    ledge(client);
     for (let i = 0; i < 60; i++) client.frame();
     client.wait(2000);
     const start = client.now();
-    let low = Infinity;
-    let drawn = 0;
-    let next = 0;
-    while (client.now() < start + 6000) {
+    let [low, shown, next] = [Infinity, 0, 0];
+    while (client.now() < start + 7000) {
       while (next < log.length && client.now() - start >= log[next]![0]) client.world.setBlock(log[next]![1], log[next]![2], log[next]![3], log[next++]![4]);
       client.frame();
-      expect(orphans(client, 2)).toEqual([]);
-      const points = client.flaque().flat();
-      if (points.length > 0) drawn++;
-      for (const p of points) if (p[0] > 9.01) low = Math.min(low, p[1]);
+      expect(orphans(client)).toEqual([]);
+      const heights = client.heights();
+      if (heights.length + client.flaque().length > 0) shown++;
+      low = Math.min(low, ...heights);
       client.wait(1000 / 60);
     }
-    expect(drawn).toBeGreaterThan(90);
+    expect(shown).toBeGreaterThan(90);
     expect(low).toBeCloseTo(1, 5);
-    expect(client.flaque()).toHaveLength(0);
+    expect([client.heights().length, client.flaque().length]).toEqual([0, 0]);
   });
-});
 
-describe("rideau et eau étrangère", () => {
-  /** Corniche de pierre sous x <= 8, à la hauteur `top` ; le sol est à y = 0. */
-  const cliff = (top: number) => {
+  test("au-delà de la taille de départ du maillage, toutes les flaques restent dessinées", () => {
     const t = screen();
-    for (let x = 3; x <= 8; x++) for (let z = 3; z <= 13; z++) t.world.setBlock(x, top, z, t.stone);
-    for (let i = 0; i < 40; i++) {
-      t.frame();
-      t.engine.step();
-      t.wait(16);
-    }
-    return t;
-  };
-
-  test("une eau de passage sous le bord, puis retirée : le rideau suit les parts jusqu'au sol", () => {
-    const t = cliff(11);
-    let placed = false;
-    let removed = false;
-    let below = 0;
-    play(
-      t,
-      4500,
-      (time) => {
-        if (!removed) return;
-        const faces = t.faces();
-        for (let y = 1; y <= 5; y++) {
-          const f = t.registry.get(t.world.getBlock(9, y, 8)).fluid;
-          if (!f || faces.get(`9,${y},8`) !== false) continue;
-          below++;
-          const drawn = t.flaque().some((tri) => Math.min(...tri.map((p) => p[1])) < y + 0.99 && Math.max(...tri.map((p) => p[1])) > y && tri.every((p) => p[0] > 8.99 && p[0] < 10.01) && Math.min(...tri.map((p) => p[2])) < 8.9 && Math.max(...tri.map((p) => p[2])) > 8.1);
-          expect(drawn, `case 9,${y},8 à ${time}`).toBe(true);
-        }
-      },
-      (time) => {
-        if (!placed) {
-          placed = true;
-          t.world.setBlock(9, 6, 8, t.water(2));
-          t.world.setBlock(8, 12, 8, t.water(16));
-        } else if (!removed && time >= 660) {
-          removed = true;
-          t.world.setBlock(9, 6, 8, AIR);
-        }
-      },
-    );
-    expect(below).toBeGreaterThan(0);
-  });
-
-  test("une eau du même niveau arrivée où une part a disparu se voit", () => {
-    const t = cliff(3);
-    t.world.setBlock(8, 4, 8, t.water(16));
-    let landed = false;
-    let since: number | undefined;
-    let checked = 0;
-    play(
-      t,
-      5000,
-      (time) => {
-        if (since === undefined || time < since + 60 || time > since + 150) return;
-        expect(t.flaque().length, "l'écoulement vit encore").toBeGreaterThan(0);
-        expect(t.registry.get(t.world.getBlock(9, 1, 8)).fluid?.level).toBe(2);
-        expect(t.faces().get("9,1,8"), `à ${time}`).toBe(true);
-        checked++;
-      },
-      (time) => {
-        const level = t.registry.get(t.world.getBlock(9, 1, 8)).fluid?.level ?? 0;
-        if (level === 2) landed = true;
-        else if (landed && since === undefined) {
-          since = time;
-          t.world.setBlock(9, 1, 8, t.water(2));
-        }
-      },
-    );
-    expect(checked).toBeGreaterThan(0);
-  });
-});
-
-describe("rideau et nappe du pied", () => {
-  type Point = [number, number, number];
-  interface Triangle {
-    points: Point[];
-    normals: Point[];
-    color: string;
-  }
-
-  /** Triangles du maillage animé avec leurs normales et leur couleur. */
-  function detailed(t: Screen): Triangle[] {
-    const mesh = (t.renderer as unknown as { puddles: { mesh: THREE.Mesh | null }[] }).puddles[0]!.mesh;
-    if (!mesh?.visible) return [];
-    const g = mesh.geometry;
-    const [at, normal, color] = ["position", "normal", "color"].map((n) => g.getAttribute(n).array as Float32Array) as [Float32Array, Float32Array, Float32Array];
-    const index = g.index!.array;
-    const offset = [mesh.position.x, mesh.position.y, mesh.position.z];
-    return Array.from({ length: g.drawRange.count / 3 }, (_, f) => {
-      const ids = [0, 1, 2].map((v) => index[f * 3 + v]!);
-      return {
-        points: ids.map((i) => [0, 1, 2].map((a) => at[i * 3 + a]! + offset[a]!) as Point),
-        normals: ids.map((i) => [normal[i * 3]!, normal[i * 3 + 1]!, normal[i * 3 + 2]!] as Point),
-        color: [0, 1, 2, 3].map((c) => color[ids[0]! * 4 + c]!.toFixed(4)).join(),
-      };
-    });
-  }
-
-  /** Nombre de morceaux : des triangles qui partagent un sommet se tiennent. */
-  function pieces(triangles: readonly Triangle[]): number {
-    const parent = new Map<string, string>();
-    const root = (k: string): string => {
-      while (parent.get(k) !== k) k = parent.get(k)!;
-      return k;
-    };
-    for (const tri of triangles) {
-      const keys = tri.points.map((p) => p.map((v) => v.toFixed(3)).join());
-      for (const k of keys) if (!parent.has(k)) parent.set(k, k);
-      for (const k of keys.slice(1)) parent.set(root(k), root(keys[0]!));
-    }
-    return new Set([...parent.keys()].map(root)).size;
-  }
-
-  /** Vrai si (x, z) est dans la projection d'un des triangles. */
-  const under = (triangles: readonly Triangle[], x: number, z: number): boolean =>
-    triangles.some(({ points }) => {
-      const sides = points.map((a, i) => {
-        const b = points[(i + 1) % 3]!;
-        return (b[0] - a[0]) * (z - a[2]) - (b[2] - a[2]) * (x - a[0]);
-      });
-      return sides.every((s) => s >= -1e-9) || sides.every((s) => s <= 1e-9);
-    });
-
-  const flat = (t: Triangle) => Math.abs(t.points[0]![1] - t.points[1]![1]) < 1e-5 && Math.abs(t.points[0]![1] - t.points[2]![1]) < 1e-5;
-  /** Composante verticale du sens géométrique. */
-  const up = ({ points: [a, b, c] }: Triangle) => (b![2] - a![2]) * (c![0] - a![0]) - (b![0] - a![0]) * (c![2] - a![2]);
-
-  test.each([
-    ["bord droit", (x: number) => x <= 8],
-    ["angle", (x: number, z: number) => x <= 8 && z <= 8],
-    ["pilier", (x: number, z: number) => x === 8 && z === 8],
-  ])("%s : un seul rideau, une seule nappe, même teinte, sans face intérieure ni saut", (_, solid) => {
-    const t = screen();
-    for (let y = 1; y <= 4; y++) for (let z = 5; z <= 11; z++) for (let x = 5; x <= 11; x++) if (solid(x, z)) t.world.setBlock(x, y, z, t.stone);
-    t.world.setBlock(8, 5, 8, t.water(16));
-    /** Au-dessus du palier : c'est la flaque ; sinon le rideau ou la nappe du pied. */
-    const onLedge = ({ points }: Triangle) => solid(Math.floor((points[0]![0] + points[1]![0] + points[2]![0]) / 3), Math.floor((points[0]![2] + points[1]![2] + points[2]![2]) / 3));
-    let front = Infinity;
-    let extent: number | undefined;
-    let curtains = 0;
-    let feet = 0;
-    const colors = new Set<string>();
-    play(t, 6000, (time) => {
-      const triangles = detailed(t);
-      const outside = triangles.filter((tri) => !onLedge(tri));
-      // Le pan du rideau a des normales relevées et le dessous de son front regarde vers le bas ; la nappe, des normales droites ou à plat.
-      const hung = (tri: Triangle) => tri.normals.some((n) => n[1] < 0 || (n[1] > 0.01 && n[1] < 0.999));
-      // Sous le dessus du palier : les parois de la flaque, là-haut, ne sont pas la nappe.
-      const foot = outside.filter((tri) => !hung(tri) && tri.points.every((p) => p[1] < 1.2));
-      const curtain = outside.filter(hung);
-      for (const tri of triangles.filter(flat)) {
-        // Le dessous du front du rideau, à toute hauteur, regarde vers le bas.
-        if (tri.normals.some((n) => n[1] < 0)) {
-          expect(up(tri), `dessous à l'envers à ${time}`).toBeLessThan(1e-9);
-          continue;
-        }
-        expect(up(tri), `dessus à l'envers à ${time}`).toBeGreaterThan(-1e-9);
-        if (tri.normals[0]![1] > 0.999) colors.add(tri.color);
-      }
-      if (curtain.length > 0) {
-        curtains++;
-        expect(pieces(curtain), `rideau à ${time}`).toBe(1);
-        // Le bas : par colonne de sommets, sans écart entre voisines.
-        const low = new Map<string, Point>();
-        for (const p of curtain.flatMap((tri) => tri.points)) {
-          const k = `${p[0].toFixed(3)},${p[2].toFixed(3)}`;
-          if (p[1] < (low.get(k)?.[1] ?? Infinity)) low.set(k, p);
-        }
-        // Seul le pan du rideau, à 0,125 de la paroi, descend ; la lèvre, au ras du bord, ne compte pas.
-        const gap = ([x, , z]: Point) => {
-          let least = Infinity;
-          for (let dx = 4; dx <= 12; dx++)
-            for (let dz = 4; dz <= 12; dz++) if (solid(dx, dz)) least = Math.min(least, Math.hypot(Math.max(0, dx - x, x - dx - 1), Math.max(0, dz - z, z - dz - 1)));
-          return least;
-        };
-        const bottoms = [...low.values()].filter((p) => Math.abs(gap(p) - SPILL.film) < 0.002);
-        for (const a of bottoms)
-          for (const b of bottoms) if (Math.hypot(a[0] - b[0], a[2] - b[2]) < 0.13) expect(Math.abs(a[1] - b[1]), `profil à ${time}`).toBeLessThan(0.2);
-        const now = Math.min(...curtain.flatMap((tri) => tri.points.map((p) => p[1])));
-        if (front !== Infinity) expect(front - now, `front à ${time}`).toBeLessThan(0.2);
-        front = now;
-      }
-      if (foot.length === 0) return;
-      feet++;
-      expect(pieces(foot), `nappe à ${time}`).toBe(1);
-      const tops = foot.filter(flat);
-      // Une paroi qui a de l'eau des deux côtés serait intérieure.
-      for (const tri of foot.filter((f) => !flat(f))) {
-        const [x, z] = [0, 2].map((a) => tri.points.reduce((s, p) => s + p[a]!, 0) / 3) as [number, number];
-        const [nx, , nz] = tri.normals[0]!;
-        expect(under(tops, x + 0.03 * nx, z + 0.03 * nz) && under(tops, x - 0.03 * nx, z - 0.03 * nz), `paroi intérieure à ${time}`).toBe(false);
-      }
-      const most = Math.max(...foot.flatMap((tri) => tri.points.map((p) => Math.hypot(p[0] - 8.5, p[2] - 8.5))));
-      if (extent !== undefined) expect(Math.abs(most - extent), `saut à ${time}`).toBeLessThan(0.2);
-      extent = most;
-    });
-    expect(curtains).toBeGreaterThan(30);
-    expect(feet).toBeGreaterThan(30);
-    expect([...colors]).toHaveLength(1);
-    expect(t.flaque()).toHaveLength(0);
-  });
-
-  test.each([
-    ["bord droit", (x: number) => x <= 8, [[0, 9]]],
-    ["angle", (x: number, z: number) => x <= 8 && z <= 8, [[0, 9], [2, 9]]],
-    ["pilier", (x: number, z: number) => x === 8 && z === 8, [[0, 9], [0, 8], [2, 9], [2, 8]]],
-  ] as [string, (x: number, z: number) => boolean, [number, number][]][])("%s : au bord, le rideau suit la flaque et le volume reste fermé", (_, solid, lines) => {
-    const t = screen();
-    for (let y = 1; y <= 4; y++) for (let z = 5; z <= 11; z++) for (let x = 5; x <= 11; x++) if (solid(x, z)) t.world.setBlock(x, y, z, t.stone);
-    t.world.setBlock(8, 5, 8, t.water(16));
-    const ledge = 5;
-    /** Hauteur la plus haute de chaque point le long d'une ligne, et la courbe qui les joint. */
-    const profile = (points: [number, number][]) => {
-      const high = new Map<string, [number, number]>();
-      for (const [u, y] of points) if (y > (high.get(u.toFixed(4))?.[1] ?? -Infinity)) high.set(u.toFixed(4), [u, y]);
-      return [...high.values()].sort((a, b) => a[0] - b[0]);
-    };
-    const at = (curve: [number, number][], u: number): number => {
-      const i = Math.max(1, curve.findIndex((p) => p[0] >= u - 1e-4));
-      const [a, b] = [curve[i - 1]!, curve[i]!];
-      return a[1] + ((b[1] - a[1]) * Math.min(1, Math.max(0, (u - a[0]) / (b[0] - a[0])))) ;
-    };
-    let joined = 0;
-    play(t, 3000, (time) => {
-      const triangles = detailed(t);
-      for (const [axis, value] of lines) {
-        const other = 2 - axis;
-        const on = (p: Point) => Math.abs(p[axis]! - value) < 1e-4;
-        const hung = (tri: Triangle) => tri.normals.some((n) => n[1] > 0.01 && n[1] < 0.999);
-        /** Ligne du bord, sur les trois cases de la flaque et, à un angle, du côté de l'appui. */
-        const near = (p: Point) => on(p) && p[1] > ledge - 1e-4 && p[1] < ledge + 0.9;
-        const surface = profile(triangles.filter((tri) => !hung(tri) && tri.normals[0]![1] > 0.999 && tri.points[0]![1] > ledge + 1e-3 && tri.points[0]![1] < ledge + 0.9).flatMap((tri) => tri.points.filter(near).map((p): [number, number] => [p[other]!, p[1]])));
-        if (surface.length < 2) continue;
-        // Une face, paroi ou rideau, ferme le volume sous chaque point de la surface au bord.
-        const faces = triangles.filter((tri) => !flat(tri) && tri.points.every((p) => Math.abs(p[axis]! - value) < SPILL.film + 1e-3));
-        for (let i = 0; i + 1 < surface.length; i++) {
-          const u = (surface[i]![0] + surface[i + 1]![0]) / 2;
-          const height = at(surface, u) - ledge;
-          if (height < 0.02 || surface[i + 1]![0] - surface[i]![0] > 0.3) continue;
-          for (const y of [ledge + height * 0.15, ledge + height * 0.85])
-            expect(
-              faces.some(({ points }) => {
-                const sides = points.map((a, k) => {
-                  const b = points[(k + 1) % 3]!;
-                  return (b[other]! - a[other]!) * (y - a[1]) - (b[1] - a[1]) * (u - a[other]!);
-                });
-                return sides.every((v) => v >= -1e-6) || sides.every((v) => v <= 1e-6);
-              }),
-              `trou au bord ${axis}=${value}, en ${u.toFixed(2)}, à ${time}`,
-            ).toBe(true);
-        }
-        const curtain = profile(triangles.filter(hung).flatMap((tri) => tri.points.filter((p, i) => tri.normals[i]![1] > 0.999 && on(p) && p[1] > ledge - 1e-4).map((p): [number, number] => [p[other]!, p[1]])));
-        if (curtain.length < 2 || time > 1000) continue;
-        joined++;
-        const wet = surface.filter(([, y]) => y > ledge + 0.01);
-        expect(Math.abs(curtain[0]![0] - surface[0]![0]), `largeur à ${time}`).toBeLessThan(0.05);
-        expect(Math.abs(curtain.at(-1)![0] - surface.at(-1)![0]), `largeur à ${time}`).toBeLessThan(0.05);
-        for (const [u, y] of wet) expect(Math.abs(at(curtain, u) - y), `hauteur en ${u.toFixed(2)} à ${time}`).toBeLessThan(0.021);
-      }
-    });
-    expect(joined).toBeGreaterThan(20);
-  });
-
-  test("au-delà de la taille de départ du maillage, tout reste dessiné", () => {
-    const t = screen();
-    const spots = [0, 5, 10, 15].flatMap((x) => [0, 5, 10].map((z) => [x, z] as const));
-    for (const [x, z] of spots) for (let y = 1; y <= 2; y++) t.world.setBlock(x, y, z, t.stone);
-    for (const [x, z] of spots) t.world.setBlock(x, 3, z, t.water(16));
-    let most = 0;
-    let low = 0;
+    const spots = [1, 5, 9, 13].flatMap((x) => [1, 5, 9, 13].map((z) => [x, z] as const));
+    for (const [x, z] of spots) t.world.setBlock(x, 1, z, t.water(16));
+    let [most, together] = [0, 0];
     play(t, 1500, () => {
       const points = t.flaque().flat();
       most = Math.max(most, points.length);
-      low = Math.max(low, spots.filter(([x, z]) => points.some((p) => Math.abs(p[0] - x - 0.5) < 1.6 && Math.abs(p[2] - z - 0.5) < 1.6 && p[1] < 1.2)).length);
+      together = Math.max(together, spots.filter(([x, z]) => points.some((p) => Math.abs(p[0] - x - 0.5) < 1.6 && Math.abs(p[2] - z - 0.5) < 1.6)).length);
     });
     expect(most).toBeGreaterThan(4096);
-    expect(low).toBe(spots.length);
+    expect(together).toBe(spots.length);
   });
 });

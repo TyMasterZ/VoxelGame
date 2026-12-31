@@ -27,6 +27,9 @@ export const RIM_HEIGHT = 0.04;
 /** Bout d'un jet : de combien le dessus de la première case de la colonne descend, du côté du jet à l'autre (case). Rendu seulement. */
 export const JET_DROP = 10 / 16;
 
+/** Début d'une pente : hauteur gardée par la surface au bord, sur la case d'avant la pente (part de ce qu'elle y aurait sans pente). Rendu seulement. */
+export const SLOPE_START = 0.6;
+
 const SIDES = [[1, 0], [-1, 0], [0, 1], [0, -1]] as const;
 
 /** Troisième composante de `flows` sur la paroi d'une chute : l'eau y descend. */
@@ -59,6 +62,17 @@ export function createSurface(registry: BlockRegistry, blockAt: (x: number, y: n
   };
 
   /**
+   * Eau qui verse d'une marche : suspendue, rien au-dessus, partielle. Dans l'angle rentrant d'un cours d'eau, deux sources la bordent et la
+   * remplissent : elle verse aussi, au lieu de faire une colonne.
+   */
+  const pouring = (x: number, y: number, z: number, fluid: string): boolean => {
+    const here = fluidAt(x, y, z);
+    if (here?.fluid !== fluid || here.source || fluidAt(x, y + 1, z)?.fluid === fluid || posed(x, y, z)) return false;
+    if (here.level < FLUID_LEVELS) return true;
+    return vacant(x, y + 1, z) && SIDES.filter(([dx, dz]) => fluidAt(x + dx, y, z + dz)?.fluid === fluid && fluidAt(x + dx, y, z + dz)!.source).length > 1;
+  };
+
+  /**
    * Niveau dessiné d'une cellule. Le haut d'une chute (rien au-dessus, pas de sol dessous) n'est jamais plus haut que la cellule amont qui
    * l'alimente : la surface descend jusqu'au bord et continue vers le bas, elle ne remonte pas à cause des oscillations du niveau.
    */
@@ -84,9 +98,9 @@ export function createSurface(registry: BlockRegistry, blockAt: (x: number, y: n
    */
   const corners = new Map<string, Float64Array>();
   /** Vrai si le coin est hors du chunk : il n'est pas mémorisé. */
-  const outside = (x: number, z: number): boolean => x < 0 || z < 0 || x > CHUNK_SIZE || z > CHUNK_SIZE;
+  const outside = (x: number, y: number, z: number): boolean => x < 0 || y < 0 || z < 0 || x > CHUNK_SIZE || y >= CHUNK_SIZE || z > CHUNK_SIZE;
   const cornerHeight = (x: number, y: number, z: number, fluid: string): number => {
-    if (outside(x, z)) return cornerHeightOf(x, y, z, fluid);
+    if (outside(x, y, z)) return cornerHeightOf(x, y, z, fluid);
     let memo = corners.get(fluid);
     if (!memo) corners.set(fluid, (memo = new Float64Array(CHUNK_SIZE * 17 * 17).fill(NaN)));
     const at = (y * 17 + z) * 17 + x;
@@ -98,7 +112,8 @@ export function createSurface(registry: BlockRegistry, blockAt: (x: number, y: n
   const poured = (x: number, y: number, z: number, fluid: string): boolean =>
     [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([dx, dz]) => {
       const side = fluidAt(x + dx!, y, z + dz!);
-      if (side?.fluid !== fluid || !posed(x + dx!, y, z + dz!)) return false;
+      // Une source verse aussi quand elle repose sur de l'eau : la surface d'une rivière profonde.
+      if (side?.fluid !== fluid || !(posed(x + dx!, y, z + dz!) || (side.source && fluidAt(x + dx!, y - 1, z + dz!)?.fluid === fluid))) return false;
       // En nappe, une source ou un pied de chute versent aussi : l'eau penche dès sa sortie, et un escalier devient une seule pente.
       return registry.fluidDef(fluid)?.sheet === true || (!side.source && fluidAt(x + dx!, y + 1, z + dz!)?.fluid !== fluid);
     });
@@ -114,7 +129,7 @@ export function createSurface(registry: BlockRegistry, blockAt: (x: number, y: n
       const cz = z - (k >> 1);
       const here = fluidAt(cx, y, cz);
       if (here?.fluid === fluid) {
-        if (here.source || here.level === FLUID_LEVELS || fluidAt(cx, y + 1, cz)?.fluid === fluid || posed(cx, y, cz)) return false;
+        if (!pouring(cx, y, cz, fluid)) return false;
         wet |= 1 << k;
       } else if (vacant(cx, y, cz)) open = true;
     }
@@ -125,7 +140,7 @@ export function createSurface(registry: BlockRegistry, blockAt: (x: number, y: n
   /**
    * Vrai si ce coin est au bord d'un vide ou d'une eau en contrebas : une case posée le touche, et une case vide sans sol aussi. Toute la largeur
    * d'un cours descend ainsi au ras du bord, au lieu de s'y arrêter par une paroi. Une source garde sa hauteur, et une nappe aussi basse
-   * que son bord aussi : à plat sur le sol, elle clignoterait avec lui.
+   * que son bord aussi, tant qu'elle ne le passe pas : à plat sur le sol, elle clignoterait avec lui.
    */
   const brink = (x: number, y: number, z: number, fluid: string): boolean => {
     let ends = false;
@@ -137,8 +152,9 @@ export function createSurface(registry: BlockRegistry, blockAt: (x: number, y: n
       const here = fluidAt(cx, y, cz);
       if (here?.fluid === fluid) {
         if (here.source || here.level === FLUID_LEVELS || fluidAt(cx, y + 1, cz)?.fluid === fluid) return false;
-        ends ||= posed(cx, y, cz);
-        high ||= here.level > EDGE_HEIGHT * FLUID_LEVELS;
+        const rests = posed(cx, y, cz);
+        ends ||= rests;
+        high ||= !rests || here.level > EDGE_HEIGHT * FLUID_LEVELS;
       } else if (!edge) edge = vacant(cx, y, cz) && !posed(cx, y, cz);
     }
     return ends && edge && high;
@@ -174,7 +190,7 @@ export function createSurface(registry: BlockRegistry, blockAt: (x: number, y: n
       if (fluidAt(cx, y, cz)?.fluid !== fluid) continue;
       const above = fluidAt(cx, y + 1, cz);
       if (above?.fluid !== fluid) open = true;
-      else over ||= !above.source && above.level < FLUID_LEVELS && fluidAt(cx, y + 2, cz)?.fluid !== fluid;
+      else over ||= pouring(cx, y + 1, cz, fluid) || (!above.source && above.level < FLUID_LEVELS && fluidAt(cx, y + 2, cz)?.fluid !== fluid);
     }
     return over && open;
   };
@@ -232,7 +248,7 @@ export function createSurface(registry: BlockRegistry, blockAt: (x: number, y: n
   /** Vrai pour la première case de la colonne qui reçoit un jet allant vers (dx, dz) : la langue suspendue finit à son bord. */
   const receives = (x: number, y: number, z: number, fluid: string, dx: number, dz: number): boolean => {
     const here = fluidAt(x, y, z);
-    if (here?.fluid !== fluid || here.source || here.level !== FLUID_LEVELS || posed(x, y, z) || fluidAt(x, y + 1, z)) return false;
+    if (here?.fluid !== fluid || here.source || here.level !== FLUID_LEVELS || posed(x, y, z) || fluidAt(x, y + 1, z) || pouring(x, y, z, fluid)) return false;
     const [ux, uz] = [x - dx, z - dz];
     const tongue = fluidAt(ux, y + 1, uz);
     return tongue?.fluid === fluid && !tongue.source && tongue.level < FLUID_LEVELS && !posed(ux, y + 1, uz) && fluidAt(ux, y + 2, uz)?.fluid !== fluid;
@@ -259,6 +275,34 @@ export function createSurface(registry: BlockRegistry, blockAt: (x: number, y: n
       }
     }
     return far;
+  };
+  /** Vrai si l'eau de cette case descend une pente : versée de côté, son bord opposé est au ras de ce qui est dessous. Un jet, lui, reste en l'air. */
+  const descends = (x: number, y: number, z: number, fluid: string): boolean => {
+    if (!pouring(x, y, z, fluid) || !poured(x, y, z, fluid)) return false;
+    let low = false;
+    for (let k = 0; k < 4; k++) {
+      const [cx, cz] = [x + (k & 1), z + (k >> 1)];
+      if (arrives(cx, y, cz, fluid)) return false;
+      low ||= spills(cx, y, cz, fluid) && !crossesLip(cx, y, cz, fluid) && !arches(cx, y, cz, fluid);
+    }
+    return low;
+  };
+  /**
+   * Vrai si une pente commence à ce coin, entre l'eau d'en haut et la case qui descend : la surface y baisse déjà, sur la case d'avant. Pas là où
+   * une autre pente arrive du dessus : d'une marche à la suivante, l'eau descend d'un seul trait.
+   */
+  const starts = (x: number, y: number, z: number, fluid: string): boolean => {
+    if (registry.fluidDef(fluid)?.sheet !== true) return false;
+    let down = false;
+    let up = false;
+    for (let k = 0; k < 4; k++) {
+      const [cx, cz] = [x - (k & 1), z - (k >> 1)];
+      if (fluidAt(cx, y, cz)?.fluid !== fluid) continue;
+      if (fluidAt(cx, y + 1, cz)?.fluid === fluid) return false;
+      if (descends(cx, y, cz, fluid)) down = true;
+      else up = true;
+    }
+    return down && up;
   };
   /**
    * Cas courant, sans relief : les quatre cases du coin sont posées sur un sol, sans eau au-dessus. Aucune des règles des chutes, des marches et
@@ -324,6 +368,7 @@ export function createSurface(registry: BlockRegistry, blockAt: (x: number, y: n
     const mean = n > 0 ? sum / n : 0;
     const height = sum > 0 ? squares / sum : 0;
     const sheet = registry.fluidDef(fluid)?.sheet === true;
+    if (starts(x, y, z, fluid)) return height * SLOPE_START;
     if (air && !full && !lip && sheet) return Math.min(height, EDGE_HEIGHT);
     // Une couche d'eau posée au-dessus commence au plafond de cette case : la surface la rejoint, sans vide entre les deux. En nappe, toujours au
     // pied d'une chute : même au bord d'une marche, où l'eau est basse.
@@ -337,7 +382,7 @@ export function createSurface(registry: BlockRegistry, blockAt: (x: number, y: n
    * eau posée au-dessus garde le plafond (colonne, chute, passage d'une couche à l'autre), à moins qu'elle repose sur un sol : ni marche ni fente.
    */
   const drawnHeight = (x: number, y: number, z: number, fluid: string): number => {
-    if (outside(x, z)) return drawnHeightOf(x, y, z, fluid);
+    if (outside(x, y, z)) return drawnHeightOf(x, y, z, fluid);
     let memo = drawn.get(fluid);
     if (!memo) drawn.set(fluid, (memo = new Float64Array(CHUNK_SIZE * 17 * 17).fill(NaN)));
     const at = (y * 17 + z) * 17 + x;

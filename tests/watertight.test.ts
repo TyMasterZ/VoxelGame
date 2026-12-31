@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { AIR } from "../src/world/blocks";
+import { AIR, createDefaultRegistry } from "../src/world/blocks";
 import { morphed, slid, type FluidMotion } from "../src/render/fluidFront";
 import { CHUNK_SIZE } from "../src/world/chunk";
+import { newProfile } from "../src/world/profile";
+import { createTerrain } from "../src/world/terrain";
 import { GROUND as G, stage } from "./helpers/watertight";
 
 type Stage = ReturnType<typeof stage>;
@@ -87,7 +89,37 @@ const scenes: Record<string, Scene> = {
       t.box(O - 4, G, O - 4, O, G, O + 4, t.stone);
     },
     go: (t, _source, block) => void t.world.setBlock(O, G + 1, O, block),
-    ms: 3500,
+    ms: 5000,
+  },
+  "bloc versé en haut d'un escalier": {
+    build(t) {
+      for (let i = 0; i < 4; i++) t.box(O - 5, G, O - 6, O + 5, G + 3 - i, O - 3 + i, t.stone);
+    },
+    go: (t, _source, block) => void t.world.setBlock(O, G + 4, O - 3, block),
+    ms: 7000,
+  },
+  "bloc versé au bord d'une falaise": {
+    build(t) {
+      t.box(O - 5, G, O - 5, O + 5, G + 3, O, t.stone);
+    },
+    go: (t, _source, block) => void t.world.setBlock(O, G + 4, O, block),
+    ms: 7000,
+  },
+  "bloc versé dans un couloir": {
+    build(t) {
+      t.box(O - 7, G, O - 1, O + 7, G + 1, O - 1, t.stone);
+      t.box(O - 7, G, O + 1, O + 7, G + 1, O + 1, t.stone);
+    },
+    go: (t, _source, block) => void t.world.setBlock(O, G, O, block),
+    ms: 4000,
+  },
+  "bloc versé dans un angle": {
+    build(t) {
+      t.box(O - 5, G, O - 1, O + 5, G + 1, O - 1, t.stone);
+      t.box(O - 1, G, O, O - 1, G + 1, O + 5, t.stone);
+    },
+    go: (t, _source, block) => void t.world.setBlock(O, G, O, block),
+    ms: 4000,
   },
 };
 
@@ -100,6 +132,7 @@ describe("eau et lave sans vide", () => {
     ["base:lava", "canal d'une case"] as const,
     ["base:lava", "escalier"] as const,
     ["base:lava", "escalier court"] as const,
+    ["base:lava", "bloc versé en haut d'un escalier"] as const,
   ])("%s, %s : fermé pendant l'écoulement, au retrait et au repos", (fluid, name) => {
     const scene = scenes[name]!;
     const t = stage();
@@ -144,6 +177,28 @@ describe("eau et lave sans vide", () => {
     expect(slopes).toHaveLength(2);
     expect(t.gaps(true, 0.03)).toEqual([]);
   });
+
+  // Des marches droites, en biais et dans un angle rentrant, dont une à la limite de deux chunks superposés (y = 48).
+  test.each([
+    [[526, 45, 788], 0],
+    [[490, 50, 762], 0],
+    [[470, 52, 727], 2],
+  ] as const)("rivière vue de %j : ses marches sont des pentes, sans vide ni paroi", (eye, falls) => {
+    const { generate, topology, openSources } = createTerrain({ seed: 3, profile: newProfile("bounded", 64), ores: [] }, createDefaultRegistry());
+    const t = stage({ generate, topology, openSources: openSources!, eye });
+    const close = (x: number, z: number) => Math.hypot(x - eye[0], z - eye[2]) < 22;
+    let worst = 0;
+    for (let at = 0; at < 10_000; at += 25) {
+      t.frame(25);
+      if (at < 4000 && at % 200 === 0) worst = Math.max(worst, t.gaps(false, 0.03).filter((g) => close(g.x, g.z)).reduce((sum, g) => sum + g.length, 0));
+    }
+    // Une chute de deux blocs montre un instant, en arrivant, la tranche de l'eau derrière elle.
+    expect(worst).toBeLessThanOrEqual(falls > 0 ? 1.5 : 0.75);
+    expect(t.gaps(true, 0.03).filter((g) => close(g.x, g.z))).toEqual([]);
+    // Seule une vraie chute, de deux blocs ou plus, a des parois.
+    const walls = new Set(t.shown(true).filter((tri) => tri.kind!.endsWith("paroi")).map((tri) => [0, 1, 2].map((a) => Math.floor((tri[a]! + tri[a + 3]! + tri[a + 6]!) / 3))).filter(([x, , z]) => close(x!, z!)).map(String));
+    expect(walls.size, [...walls].join(" ")).toBe(falls);
+  }, 60_000);
 
   test("à la limite de deux chunks, le bord mémorisé est là où l'écran le montre", () => {
     const t = stage();

@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest";
 import { AIR, createDefaultRegistry, FLUID_LEVELS } from "../src/world/blocks";
 import { CHUNK_SIZE } from "../src/world/chunk";
 import { FluidEngine } from "../src/world/fluidEngine";
-import { RIM_HEIGHT } from "../src/world/fluidSurface";
+import { EDGE_HEIGHT, RIM_HEIGHT, SLOPE_START } from "../src/world/fluidSurface";
 import { HANG_KEY, FOLLOW_KEY, meshChunk } from "../src/world/mesher";
 import { Torus } from "../src/world/torus";
 import { isFed } from "../src/world/water/terrain";
@@ -476,7 +476,7 @@ describe("maillage d'une chute", () => {
     for (const h of heights) expect(h).toBeLessThanOrEqual(2 / FLUID_LEVELS + 1e-6);
   });
 
-  test("couloir qui débouche sur le vide : l'eau garde sa hauteur jusqu'au bord, puis penche au-dessus de la chute", () => {
+  test("couloir qui débouche sur le vide : la pente commence sur la case avant le bord, et finit au-dessus de la chute", () => {
     // Couloir d'une ou deux cases de large, source à 1, 3 ou 5 cases du bord (x = 8).
     for (const width of [1, 2]) for (const far of [1, 3, 5]) {
       const t = make((x, y, z) => y === 0 || (y > 0 && y <= 6 && x < 8 && (y < 6 || z < 8 || z >= 8 + width)));
@@ -491,8 +491,8 @@ describe("maillage d'une chute", () => {
       };
       for (const z of [8, 9]) {
         const name = `largeur ${width}, source à ${far}, z = ${z}`;
-        expect(at(8, z), name).toBeGreaterThan(0.25); // au bord
-        expect(at(8, z), name).toBeLessThanOrEqual(at(7, z)); // sans remonter
+        expect(at(8, z), name).toBeGreaterThan(SLOPE_START * EDGE_HEIGHT); // au bord
+        expect(at(8, z), name).toBeLessThan(at(7, z));
         expect(at(9, z), name).toBe(0); // au-dessus de la chute
       }
     }

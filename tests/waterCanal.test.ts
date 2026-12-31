@@ -559,7 +559,7 @@ describe("réservoir", () => {
 });
 
 describe("brèche dans la paroi d'un canal surélevé d'un bloc", () => {
-  test("la pente est au-dessus de la chute, comme au bout, et non dans le canal", () => {
+  test("la pente commence dans le canal, comme au bout, et finit au-dessus de la chute", () => {
     // Sol jusqu'à y = 4, lit en canal à y = 5, parois à y = 6 au-dessus du vide : l'eau tombée s'étale aussi sous les parois.
     const t = make((x, y, z) => {
       if (y >= 0 && y <= 4) return "s";
@@ -575,7 +575,8 @@ describe("brèche dans la paroi d'un canal surélevé d'un bloc", () => {
       .filter((i) => f.normals[i * 3 + 1]! > 0.3 && f.positions[i * 3] === x && f.positions[i * 3 + 2] === z && f.positions[i * 3 + 1]! >= 6)
       .map((i) => f.positions[i * 3 + 1]!)) - 6;
     for (const x of [6, 7]) {
-      expect(at(x, 7), "au bord").toBeGreaterThan(0.8);
+      expect(at(x, 7), "au bord").toBeGreaterThan(0.5);
+      expect(at(x, 7), "au bord").toBeLessThan(at(x, 8) - 0.2);
       expect(at(x, 6), "au-dessus de la chute").toBe(0);
     }
   });

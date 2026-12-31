@@ -97,7 +97,7 @@ Déclare des fluides qui coulent et s'étalent (volume conservé). Chaque fluide
 | Vitesse | 1 case par 0,25 s | 1 case par seconde |
 | Portée sur le plat | 7 cases | 5 cases |
 | Niveaux perdus par case | 2 (14, 12, 10…) | 3 (13, 10, 7, 4, 1) |
-| Bloc posé sans source | flaque de 3 × 3 cases, puis plus rien | la même, quatre fois plus lente |
+| Bloc posé sans source | flaque de neuf cases au premier sol sans bord proche, puis plus rien | la même, quatre fois plus lente |
 
 Quand elles se touchent, par une face :
 
@@ -119,7 +119,7 @@ Chaque cellule garde un volume fractionnaire (en mémoire chez l'hôte) ; le blo
 
 De l'eau alimentée dont la source est coupée devient finie. Seules les traces de moins d'un demi-niveau s'évaporent. Niveau de la mer (y = 24) : l'eau d'une case juste au-dessus d'un lac ou de la mer est absorbée ; un bassin creusé par un joueur à cette hauteur garde la sienne.
 
-Un bloc d'eau posé (`base:water`, sans source) s'étale en flaque : 16/16, puis 8 au centre et 2 sur les quatre côtés, puis 4, 2 et 1 dans les coins ; au bout d'environ 1 s il disparaît, centre d'abord. Posé en l'air, il tombe d'abord ; dans une cuve, il ajoute 16/16 à son volume. Au bord d'un vide, les cases de la flaque sans appui (2 sur un côté, 1 dans un coin) tombent d'un bloc tous les 5 pas, se posent dessous et disparaissent à leur tour après environ 1 s ; si elles arrivent dans une cuve, leur part s'ajoute à son volume. Au-delà de 64 blocs de chute, ou si la partie est rechargée pendant la chute, cette eau disparaît.
+Un bloc d'eau posé (`base:water`, sans source) s'étale en flaque de neuf cases, 16/16 en tout : en terrain ouvert, 8 au centre et 2 sur les quatre côtés, puis 4, 2 et 1 dans les coins ; contre un mur, dans un angle ou un couloir, les neuf cases libres les plus proches (moins s'il est enfermé). Au bout d'environ 1 s il disparaît, centre d'abord. Posé en l'air, il tombe d'abord ; dans une cuve, il ajoute 16/16 à son volume. Si un bord est à sa portée, toute l'eau le passe : son front descend d'un bloc tous les 5 pas, marche après marche, jusqu'au premier sol sans bord proche, où elle s'étale sur neuf cases. Derrière lui, les cases les plus anciennes sèchent : c'est la même eau qui se déplace. La part qui atteint une cuve s'ajoute à son volume. Au-delà de 64 blocs de chute, l'eau disparaît ; si la partie est rechargée pendant l'écoulement, ce qui reste se retire.
 
 Une source isolée montre à la surface une petite bosse et des bulles, qui s'effacent vers 4 blocs d'eau au-dessus d'elle (rendu seul, sans effet sur la simulation).
 

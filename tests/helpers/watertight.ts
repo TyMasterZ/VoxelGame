@@ -10,7 +10,7 @@ import { VEIL } from "../../src/render/fluidSeal";
 import { createDefaultRegistry } from "../../src/world/blocks";
 import { CHUNK_SIZE } from "../../src/world/chunk";
 import { FluidEngine } from "../../src/world/fluidEngine";
-import { World } from "../../src/world/world";
+import { type ChunkGenerator, World } from "../../src/world/world";
 
 /** Sommet du sol. */
 export const GROUND = 8;
@@ -28,27 +28,32 @@ export interface Gap {
 
 type Triangle = [number, number, number, number, number, number, number, number, number] & { kind?: string; rest?: number[] };
 
-export function stage() {
+/** `land` : relief à la place du sol plat, et le point d'où il est vu. */
+export function stage(land?: { generate: ChunkGenerator; topology: World["topology"]; openSources: World["openSources"]; eye: readonly [number, number, number] }) {
   let ms = 1000;
   vi.spyOn(performance, "now").mockImplementation(() => ms);
   const registry = createDefaultRegistry();
   const stone = registry.require("base:stone");
-  const world = new World(registry, (chunk) => {
+  const world = new World(registry, land?.generate ?? ((chunk) => {
     if (chunk.cy !== 0) return;
     for (let y = 0; y < GROUND; y++) for (let z = 0; z < CHUNK_SIZE; z++) for (let x = 0; x < CHUNK_SIZE; x++) chunk.set(x, y, z, stone);
-  });
+  }));
+  if (land) world.topology = land.topology;
+  if (land) world.openSources = land.openSources;
+  const eye = land?.eye ?? ([16, 16, 16] as const);
   world.ghostClock = () => ms;
   const engine = new FluidEngine(world, { cuveSpeed: 1 });
   const scene = new THREE.Scene();
   const renderer = new ChunkRenderer(scene, world, { viewDistance: 2, meshBudget: 10_000 });
-  const draw = () => renderer.update(16, 16, 16);
+  const draw = () => renderer.update(...eye);
   for (let i = 0; i < 30; i++) draw();
   let steps = 0;
   /** Avance d'une image de `dt` ms (au plus un pas de simulation). */
   const frame = (dt = 25) => {
     ms += dt;
     while ((steps + 1) * TICK_MS <= ms - 1000) {
-      engine.step();
+      if (land) engine.step(2048, [eye]);
+      else engine.step();
       steps++;
     }
     draw();

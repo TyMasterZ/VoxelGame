@@ -101,6 +101,8 @@ export class World {
    * modifié. Null : le relief n'en a pas (tore, premier générateur) ou son eau ne bouge qu'à côté d'un bloc modifié (monde de test).
    */
   openSources: ((cx: number, cz: number) => readonly (readonly [number, number, number])[]) | null = null;
+  /** Vrai si l'eau du relief est celle des mers, lacs et rivières : ses sources ne bouillonnent pas. Faux dans le monde de test, fait d'ouvrages. */
+  wild = false;
   private scratch = { x: 0, z: 0 };
   private cornerBlock = 0;
 
@@ -448,6 +450,14 @@ export class World {
   /** Clés des chunks modifiés. */
   editedChunkKeys(): string[] {
     return [...this.edits.keys()];
+  }
+
+  /** Vrai si la case a encore le bloc du relief : ni joueur ni écoulement ne l'a changée. */
+  untouched(x: number, y: number, z: number): boolean {
+    const c = this.canon(x, z);
+    if (!c) return true;
+    const log = this.edits.get(chunkKey(floorDiv(c.x, CHUNK_SIZE), floorDiv(y, CHUNK_SIZE), floorDiv(c.z, CHUNK_SIZE)));
+    return log?.get(blockIndex(mod(c.x, CHUNK_SIZE), mod(y, CHUNK_SIZE), mod(c.z, CHUNK_SIZE))) === undefined;
   }
 
   /** Nombre de cellules modifiées dans le chunk de la case. */

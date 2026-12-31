@@ -184,21 +184,28 @@ export function createFluidMesher(registry: BlockRegistry, blockAt: (x: number, 
   const whole = (x: number, y: number, z: number, fluid: string): boolean =>
     same(x, y, z, fluid) && !same(x, y + 1, z, fluid) && !((posed(x, y, z) || sloped(x, y, z, fluid)) && contour(x, y, z, fluid) !== undefined);
   /**
-   * Côté (sx, sz) du coin où deux pentes voisines se rejoignent au-dessus d'une nappe, vu de la case vide (x, y, z) entre elles, ou undefined. La
-   * nappe monte jusqu'à ce coin : sans ce pan d'angle, il resterait un creux entre les deux pentes, au coin de chaque marche. Pas d'une couche de
-   * chunks à l'autre, dont les coins ne se mémorisent pas ensemble.
+   * Côté (sx, sz) du coin où une pente touche l'angle de la nappe du dessous, vu de la case vide (x, y, z) au-dessus de cette nappe, ou undefined :
+   * entre deux pentes voisines, ou entre une pente et la berge. La nappe monte jusqu'à ce coin : sans ce pan d'angle, la pente finirait sur le côté
+   * par une paroi verticale.
    */
   const ridge = (x: number, y: number, z: number, fluid: string): readonly [number, number] | undefined => {
-    if (y < 1 || y >= CHUNK_SIZE || !vacant(x, y, z) || !same(x, y - 1, z, fluid)) return undefined;
-    const found = ([[1, 1], [1, -1], [-1, 1], [-1, -1]] as const).filter(([sx, sz]) => {
-      if (!same(x + sx, y, z, fluid) || !same(x, y, z + sz, fluid) || !same(x + sx, y, z + sz, fluid)) return false;
-      const [cx, cz] = [x + (sx + 1) / 2, z + (sz + 1) / 2];
-      const ends = [[cx, cz - sz], [cx - sx, cz]] as const;
-      return drawnHeight(cx, y, cz, fluid) > 0.5 && ends.every(([ex, ez]) => drawnHeight(ex, y, ez, fluid) < 1e-3 && drawnHeight(ex, y - 1, ez, fluid) > 1 - 1e-3);
-    });
-    const [side] = found;
-    if (found.length !== 1 || !side) return undefined;
-    return whole(x, y - 1, z, fluid) && whole(x + side[0], y, z, fluid) && whole(x, y, z + side[1], fluid) ? side : undefined;
+    if (!vacant(x, y, z) || !same(x, y - 1, z, fluid)) return undefined;
+    const raised = CORNERS.filter(([cx, cz]) => drawnHeight(x + cx, y, z + cz, fluid) > 1e-3);
+    if (raised.length !== 1) return undefined;
+    const [cx, cz] = raised[0]!;
+    const [sx, sz] = [2 * cx - 1, 2 * cz - 1];
+    if (vacant(x + sx, y, z + sz)) return undefined;
+    let slopes = 0;
+    for (const [dx, dz, ex, ez] of [[sx, 0, cx, 1 - cz], [0, sz, 1 - cx, cz]] as const) {
+      if (same(x + dx, y, z + dz, fluid)) {
+        if (!whole(x + dx, y, z + dz, fluid) || drawnHeight(x + ex, y - 1, z + ez, fluid) < 1 - 1e-3) return undefined;
+        slopes++;
+      } else {
+        const bank = registry.get(blockAt(x + dx, y, z + dz));
+        if (bank.transparent || bank.fluid) return undefined;
+      }
+    }
+    return slopes > 0 && whole(x, y - 1, z, fluid) ? [sx, sz] : undefined;
   };
 
   /** Case sèche au bord de l'eau de la couche y : posée, ou une couche au-dessus d'un sol. */
@@ -510,7 +517,8 @@ export function createFluidMesher(registry: BlockRegistry, blockAt: (x: number, 
         // Sommet de paroi au plafond d'une cellule sous du fluide : il suit le coin de surface voisin au lieu de sauter.
         if (aboveSame) return [1, fixed ? -1 : FOLLOW_KEY + corner];
         if (peaks(cx, cz)) {
-          const over = cornerKey(x + cx, y + 1, z + cz, fl.fluid);
+          // D'une couche de chunks à l'autre, les deux coins ne s'animent pas ensemble : il est fixe.
+          const over = y + 1 < CHUNK_SIZE ? cornerKey(x + cx, y + 1, z + cz, fl.fluid) : { corner: -1, fixed: true };
           return [1 + drawnHeight(x + cx, y + 1, z + cz, fl.fluid), over.fixed ? -1 : over.corner];
         }
         const height = drawnHeight(x + cx, y, z + cz, fl.fluid);
