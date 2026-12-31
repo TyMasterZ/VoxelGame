@@ -165,16 +165,25 @@ describe("surface des fluides", () => {
     t.world.setBlock(CHUNK_SIZE - 1, 1, 8, water(4));
     t.world.setBlock(CHUNK_SIZE, 1, 8, water(2));
     t.settle(8, 8);
-    /** Hauteurs de départ des sommets de surface posés sur la limite des deux chunks. */
-    const starts = t.scene.children.flatMap((o) => {
-      if (!(o instanceof THREE.Mesh) || !o.geometry.getAttribute("aPrev")) return [];
+    /** Hauteurs de départ des sommets de surface posés sur la limite des deux chunks, par place (z). */
+    const starts = new Map<string, Set<string>>();
+    t.scene.children.forEach((o) => {
+      if (!(o instanceof THREE.Mesh) || !o.geometry.getAttribute("aPrev")) return;
       const at = o.geometry.getAttribute("position").array;
       const top = o.geometry.getAttribute("aTop").array;
       const from = o.geometry.getAttribute("aPrev").array;
-      return Array.from(from as Float32Array).filter((_, i) => top[i] === 1 && o.matrix.elements[12]! + at[i * 3]! === CHUNK_SIZE && at[i * 3 + 1]! > 1);
+      (from as Float32Array).forEach((y, i) => {
+        if (top[i] !== 1 || o.matrix.elements[12]! + at[i * 3]! !== CHUNK_SIZE || at[i * 3 + 1]! <= 1) return;
+        const z = at[i * 3 + 2]!.toFixed(2);
+        starts.set(z, (starts.get(z) ?? new Set()).add(y.toFixed(3)));
+      });
     });
-    expect(starts.length).toBeGreaterThan(2);
-    for (const from of starts) expect(from).toBeCloseTo(1 + 2 / 16);
+    expect(starts.size).toBeGreaterThan(1);
+    for (const [z, from] of starts) expect([...from], z).toHaveLength(1);
+    const heights = [...starts.values()].flatMap((s) => [...s].map(Number));
+    // La surface part de sa hauteur affichée au bord, jamais du fond.
+    expect(Math.max(...heights)).toBeLessThanOrEqual(1 + 2 / 16);
+    expect(Math.min(...heights)).toBeGreaterThan(1.03);
   });
 
   test("le front d'une chute descend du plafond ; le haut d'une chute coupée glisse jusqu'au sol", () => {
@@ -191,17 +200,28 @@ describe("surface des fluides", () => {
     t.world.setBlock(2, 6, 2, water);
     t.world.setBlock(2, 5, 2, water);
     t.settle(8, 8);
-    // Le front gagne une case : son bas part du plafond (y = 5), le reste ne bouge pas.
+    // Le front gagne une case : son bas, arrondi, descend d'un bloc depuis là où il était, le reste ne bouge pas.
     t.world.setBlock(2, 4, 2, water);
     t.settle(8, 8);
     expect(glides().filter(([from, to]) => from !== to)).not.toHaveLength(0);
-    for (const [from, to] of glides()) if (from !== to) expect([from, to]).toEqual([5, 4]);
-    // On coupe le haut : la case vidée descend de sa surface (sous le plafond) à 6, et la nouvelle case du haut reste pleine.
+    for (const [from, to] of glides()) {
+      if (from === to) continue;
+      expect(from - to).toBeCloseTo(1);
+      expect(to).toBeGreaterThanOrEqual(4);
+      expect(to).toBeLessThan(4.5);
+    }
+    const before = glides();
+    // On coupe le haut : il descend de sa surface affichée jusqu'à celle de la nouvelle case du haut.
     t.world.setBlock(2, 6, 2, AIR);
     t.settle(8, 8);
-    const moving = glides().filter(([from, to]) => from !== to && !(from === 5 && to === 4));
+    const moving = glides().filter(([from, to]) => from !== to && !before.some(([f, d]) => f === from && d === to));
     expect(moving).not.toHaveLength(0);
-    for (const [from, to] of moving) expect([from, to]).toEqual([6 + WATER_TOP, 6]);
+    for (const [from, to] of moving) {
+      expect(from).toBeGreaterThan(6.5);
+      expect(from).toBeLessThanOrEqual(6 + WATER_TOP);
+      expect(to).toBeGreaterThan(5.5);
+      expect(to).toBeLessThanOrEqual(5 + WATER_TOP);
+    }
   });
 
   test("une nappe déjà affichée qui reçoit une chute ne repart pas du plafond", () => {

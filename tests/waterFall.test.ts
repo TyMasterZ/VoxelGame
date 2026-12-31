@@ -2,6 +2,7 @@ import { describe, expect, test } from "vitest";
 import { AIR, createDefaultRegistry, FLUID_LEVELS } from "../src/world/blocks";
 import { CHUNK_SIZE } from "../src/world/chunk";
 import { FluidEngine } from "../src/world/fluidEngine";
+import { RIM_HEIGHT } from "../src/world/fluidSurface";
 import { HANG_KEY, FOLLOW_KEY, meshChunk } from "../src/world/mesher";
 import { Torus } from "../src/world/torus";
 import { isFed } from "../src/world/water/terrain";
@@ -451,7 +452,9 @@ describe("maillage d'une chute", () => {
     const f = meshChunk(t.world, t.world.getChunk(0, 0, 0)).fluid!;
     const heights: number[] = [];
     for (let i = 0; i < f.positions.length; i += 3) if (f.normals[i + 1] === 1) heights.push(f.positions[i + 1]!);
-    expect(heights).toEqual([5.125, 5.125, 5.125, 5.125]);
+    // Au milieu, son niveau ; au bord, l'épaisseur du contour, jamais le sol.
+    expect(Math.max(...heights)).toBeCloseTo(5.125);
+    expect(Math.min(...heights)).toBeCloseTo(5 + RIM_HEIGHT);
   });
 
   test("bord d'une nappe dans l'air : la surface y descend en biseau, sans paroi", () => {
@@ -464,7 +467,7 @@ describe("maillage d'une chute", () => {
     const heights: number[] = [];
     for (let i = 0; i < f.positions.length / 3; i++) {
       const [x, y, z] = [f.positions[i * 3]!, f.positions[i * 3 + 1]!, f.positions[i * 3 + 2]!];
-      if (f.normals[i * 3 + 1] !== 1 || x < 3 || x > 6) continue;
+      if (f.normals[i * 3 + 1] !== 1 || x < 3 || x > 6 || !Number.isInteger(x) || !Number.isInteger(z)) continue; // les coins des cases
       const cell = (dx: number, dz: number) => t.level(x + dx, Math.ceil(y - 1e-3) - 1, z + dz);
       const around = [cell(-1, -1), cell(0, -1), cell(-1, 0), cell(0, 0)];
       if (around.some((l) => l > 0) && !around.includes(FLUID_LEVELS) && around.includes(0)) heights.push(y - Math.floor(y));
@@ -481,7 +484,9 @@ describe("maillage d'une chute", () => {
       t.run();
       const f = meshChunk(t.world, t.world.getChunk(0, 0, 0)).fluid!;
       const at = (x: number, z: number) => {
-        const ys = range(0, f.positions.length / 3).filter((i) => f.normals[i * 3 + 1] === 1 && f.positions[i * 3] === x && f.positions[i * 3 + 2] === z && f.positions[i * 3 + 1]! >= 6);
+        // Les angles libres de la chute sont arrondis.
+        const near = (a: number, b: number) => Math.abs(a - b) < (x > 8 ? 0.31 : 1e-6);
+        const ys = range(0, f.positions.length / 3).filter((i) => f.normals[i * 3 + 1] === 1 && near(f.positions[i * 3]!, x) && near(f.positions[i * 3 + 2]!, z) && f.positions[i * 3 + 1]! >= 6);
         return Math.max(...ys.map((i) => f.positions[i * 3 + 1]!)) - 6;
       };
       for (const z of [8, 9]) {
@@ -504,10 +509,8 @@ describe("maillage d'une chute", () => {
       const [x, z] = [f.positions[i * 3]!, f.positions[i * 3 + 2]!];
       // Couche de la face : le sommet de surface le plus bas de ses 4 sommets la donne.
       const base = i - (i % 4);
-      if (f.normals[i * 3 + 1] !== 1 || x < 3 || x > 6 || z < 1 || z > 15) continue;
-      const cx = Math.min(...range(0, 4).map((k) => f.positions[(base + k) * 3]!));
-      const cz = Math.min(...range(0, 4).map((k) => f.positions[(base + k) * 3 + 2]!));
-      const layer = range(0, 16).filter((y) => t.level(cx, y, cz) > 0 && t.level(cx, y + 1, cz) === 0)[0]!;
+      if (f.normals[i * 3 + 1] !== 1 || x < 3 || x > 6 || z < 1 || z > 15 || !Number.isInteger(x) || !Number.isInteger(z)) continue;
+      const layer = Math.floor(f.cells[base / 4]! / (CHUNK_SIZE * CHUNK_SIZE));
       const fallen = [[-1, -1], [0, -1], [-1, 0], [0, 0]].some(([dx, dz]) => t.level(x + dx!, layer, z + dz!) === FLUID_LEVELS && t.level(x + dx!, layer + 1, z + dz!) > 0);
       if (!fallen) continue;
       checked++;
@@ -526,7 +529,8 @@ describe("maillage d'une chute", () => {
       const [a, b, c, d, e, g] = f.indices.subarray(i, i + 6) as unknown as [number, number, number, number, number, number];
       const base = Math.min(a, b, c, d, e, g);
       expect([...new Set([a, b, c, d, e, g])].sort((p, q) => p - q)).toEqual([base, base + 1, base + 2, base + 3]);
-      if (f.normals[base * 3 + 1] !== 1) continue;
+      // Les dessus d'une case entière ; au bord, l'éventail part du centre.
+      if (f.normals[base * 3 + 1] !== 1 || !range(0, 4).every((k) => Number.isInteger(f.positions[(base + k) * 3]!) && Number.isInteger(f.positions[(base + k) * 3 + 2]!))) continue;
       const y = (k: number) => f.positions[(base + k) * 3 + 1]!;
       const other = [a, b, c].includes(base + 1) && [d, e, g].includes(base + 1);
       if (other) turned++;

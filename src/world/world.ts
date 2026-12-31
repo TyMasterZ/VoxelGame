@@ -28,6 +28,9 @@ const isNear = (cx: number, cy: number, cz: number): boolean => cx >= -KEY_XZ &&
 export const GHOST_MS = 500;
 /** Durée pendant laquelle une case d'eau en nappe reste dessinée pendant que sa surface descend (ms) : un battement. */
 export const DRAIN_MS = 250;
+/** La surface d'un fluide se dessine d'après des cases situées jusqu'à cette distance de côté, et jusqu'à `FLUID_DEPTH` couches de là. */
+export const FLUID_REACH = 3;
+const FLUID_DEPTH = 3;
 /** Délai entre les deux blocs d'une chute d'un bloc d'eau : ils arrivent ensemble (même pas de calcul, ou même message). */
 const FALL_MS = 100;
 /** Au plus de cases animées en train de se vider ; au-delà elles disparaissent sans glisser. */
@@ -215,9 +218,8 @@ export class World {
     this.editedSinceSave.add(key);
     this.revision++;
 
-    // La surface d'un fluide se dessine d'après des cases situées jusqu'à deux cases de là.
-    const wet = this.registry.get(previous).fluid || this.registry.get(id).fluid || (this.contains(y + 1) && this.registry.get(this.getBlock(x, y + 1, z)).fluid);
-    this.markDirtyAround(x, y, z, wet ? 2 : 1);
+    const wet = this.registry.get(previous).fluid || this.registry.get(id).fluid || this.nearFluid(x, y, z);
+    this.markDirtyAround(x, y, z, wet ? FLUID_REACH : 1);
     this.onChange?.(x, y, z, previous, id);
     for (const fn of this.changeListeners) fn(x, y, z, previous, id);
     return true;
@@ -322,12 +324,12 @@ export class World {
     for (const [k, g] of this.ghosts) {
       if (g.until > now) continue;
       this.ghosts.delete(k);
-      this.markDirtyAround(g.x, g.y, g.z, 2);
+      this.markDirtyAround(g.x, g.y, g.z, FLUID_REACH);
     }
     for (const g of this.draining.values()) {
       if (g.until > now) continue;
       this.undrain(g.x, g.y, g.z);
-      this.markDirtyAround(g.x, g.y, g.z, 2);
+      this.markDirtyAround(g.x, g.y, g.z, FLUID_REACH);
     }
   }
 
@@ -377,6 +379,21 @@ export class World {
     return this.ghosts.size + this.draining.size;
   }
 
+  /** Vrai si un fluide dont la forme dépend de ce bloc est tout près (chunks chargés seulement). */
+  private nearFluid(x: number, y: number, z: number): boolean {
+    for (let ny = y - 1; ny <= y + 1; ny++) {
+      if (!this.contains(ny)) continue;
+      for (let dx = -2; dx <= 2; dx++) {
+        for (let dz = -2; dz <= 2; dz++) {
+          const c = this.canon(x + dx, z + dz);
+          if (!c || !this.hasChunk(floorDiv(c.x, CHUNK_SIZE), floorDiv(ny, CHUNK_SIZE), floorDiv(c.z, CHUNK_SIZE))) continue;
+          if (this.registry.get(this.getBlock(c.x, ny, c.z)).fluid) return true;
+        }
+      }
+    }
+    return false;
+  }
+
   /** Marque à remailler le chunk de la cellule (coordonnées canoniques) et les chunks voisins si elle est à moins de `reach` cases du bord. */
   markDirtyAround(x: number, y: number, z: number, reach = 1): void {
     const cx = floorDiv(x, CHUNK_SIZE);
@@ -388,7 +405,7 @@ export class World {
     this.dirty.add(chunkKey(cx, cy, cz));
     if (reach > 1) {
       // Fluide : tous les voisins touchés, coins compris.
-      for (const dy of [-1, 0, 1]) {
+      for (const dy of [-FLUID_DEPTH, 0, FLUID_DEPTH]) {
         const ny = floorDiv(y + dy, CHUNK_SIZE);
         if (dy !== 0 && ny === cy) continue;
         for (const dx of [-reach, 0, reach]) for (const dz of [-reach, 0, reach]) {
@@ -428,7 +445,8 @@ export class World {
 
   /** Nombre de cellules modifiées dans le chunk de la case. */
   editsIn(x: number, y: number, z: number): number {
-    return this.edits.get(chunkKey(floorDiv(x, CHUNK_SIZE), floorDiv(y, CHUNK_SIZE), floorDiv(z, CHUNK_SIZE)))?.size ?? 0;
+    const c = this.canon(x, z);
+    return c ? (this.edits.get(chunkKey(floorDiv(c.x, CHUNK_SIZE), floorDiv(y, CHUNK_SIZE), floorDiv(c.z, CHUNK_SIZE)))?.size ?? 0) : 0;
   }
 
   /** Cellules modifiées d'un chunk : [index dans le chunk, id de bloc]. */
@@ -556,7 +574,7 @@ export class World {
     if (before && !before.source && id === AIR && this.registry.fluidDef(before.fluid)?.sheet) this.drain(cellX, y, cellZ, before.fluid, before.level === FLUID_LEVELS);
     else if (id !== AIR) this.undrain(cellX, y, cellZ);
     // La surface d'un fluide se lit jusqu'aux chunks en diagonale.
-    if (before || this.registry.get(id).fluid) this.markDirtyAround(cellX, y, cellZ, 2);
+    if (before || this.registry.get(id).fluid) this.markDirtyAround(cellX, y, cellZ, FLUID_REACH);
   }
 
   /** Récupère et vide la liste des chunks à remailler. */

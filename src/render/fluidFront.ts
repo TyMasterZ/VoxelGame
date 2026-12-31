@@ -1,11 +1,12 @@
 /**
- * Animation de la surface des fluides, sans DOM ni three.js : hauteur et glissement de chaque coin, et front continu d'une nappe. Une case
- * nouvellement mouillée s'étend depuis les coins déjà affichés ; une case qui se vide replie son bord arrière vers l'eau qui reste. Le calcul de
- * l'eau n'y change rien.
+ * Animation de la surface des fluides, sans DOM ni three.js : hauteur et glissement de chaque sommet animé. D'un maillage au suivant, le bord d'une
+ * nappe glisse de l'ancien contour affiché au nouveau : elle s'étale, se retire et s'ouvre sans à-coup. Une eau qui naît, ou un trou qui s'ouvre
+ * loin de tout bord, part d'un point. Le calcul de l'eau n'y change rien.
  */
-import { DRAIN_KEY, HELD_KEY, type MeshData } from "../world/mesher";
+import { CHUNK_SIZE } from "../world/chunk";
+import { DRAIN_KEY, FALLING, FOLLOW_KEY, HANG_HUB_KEY, HANG_KEY, HUB_KEY, RIM_TOP, type MeshData } from "../world/mesher";
 
-/** État d'animation d'un coin de surface : on glisse de `prev` à `cur` depuis `birth` (secondes). */
+/** État d'animation d'un sommet de surface : on glisse de `prev` à `cur` depuis `birth` (secondes). */
 export interface FluidTop {
   prev: number;
   cur: number;
@@ -16,9 +17,8 @@ export interface FluidTop {
   sheet: boolean;
   /** Durée du glissement d'une nappe qui change moins souvent qu'à chaque battement (cuve) ; absente : un battement. */
   seconds?: number;
-  /** Décalage horizontal (x, z) au départ et à l'arrivée, par rapport à la place du sommet dans le maillage ; absents : nul. */
+  /** Décalage horizontal (x, z) au départ, par rapport à la place du sommet ; absent : nul. */
   from?: readonly [number, number];
-  to?: readonly [number, number];
 }
 
 const MORPH_SECONDS = 0.12;
@@ -45,179 +45,367 @@ const progress = (t: FluidTop, now: number): number => {
 export const morphed = (t: FluidTop, now: number): number => t.prev + (t.cur - t.prev) * progress(t, now);
 /** Décalage horizontal affiché à l'instant `now` ; le shader fait le même calcul. */
 export const slid = (t: FluidTop, now: number): [number, number] => {
-  const u = progress(t, now);
-  const [ax, az] = t.from ?? [0, 0];
-  const [bx, bz] = t.to ?? [0, 0];
-  return [ax + (bx - ax) * u, az + (bz - az) * u];
+  const rest = 1 - progress(t, now);
+  return [(t.from?.[0] ?? 0) * rest, (t.from?.[1] ?? 0) * rest];
 };
 
 type Fluid = NonNullable<MeshData["fluid"]>;
 
-/** Position d'un coin d'après sa clé. */
-const cornerX = (corner: number): number => corner % 17;
-const cornerZ = (corner: number): number => Math.floor(corner / 17) % 17;
-
-/**
- * Coins mouillés à l'instant : chacun part des coins déjà affichés qui lui sont reliés par une surface, puis glisse jusqu'à sa place. Dans un
- * angle rentrant (les trois autres coins de sa case sont affichés), il part du coin opposé : rien de la case n'apparaît d'un bloc.
- * `fresh` : clés (coin × 2 + chaud) des coins nouveaux ; `shown` : ce que l'écran affiche déjà d'un coin. Modifie les états de `tops` et la
- * découpe en triangles des cases en angle.
- */
-export function spread(fluid: Fluid, tops: Map<number, FluidTop>, fresh: ReadonlySet<number>, shown: (corner: number, hot: number) => FluidTop | undefined, now: number): void {
-  if (fresh.size === 0) return;
-  /** Pour chaque coin nouveau, les coins affichés d'où il peut partir : ceux des angles rentrants, au bout d'un bord, en diagonale. */
-  const sources = new Map<number, [Set<number>, Set<number>, Set<number>]>();
-  const corners: { quad: number; vertex: number; id: number; from: number }[] = [];
-  for (let i = 0; i < fluid.tops.length; i += 4) {
-    if (fluid.normals[i * 3 + 1] !== 1) continue;
-    const hot = fluid.traits[i]! < 0 ? 1 : 0;
-    const keys = [0, 1, 2, 3].map((v) => fluid.tops[i + v]!);
-    if (keys.some((k) => k < 0 || k >= DRAIN_KEY)) continue;
-    const old = keys.map((k) => !fresh.has(k * 2 + hot) && shown(k, hot) !== undefined);
-    for (let v = 0; v < 4; v++) {
-      const id = keys[v]! * 2 + hot;
-      if (!fresh.has(id)) continue;
-      let known = sources.get(id);
-      if (!known) sources.set(id, (known = [new Set(), new Set(), new Set()]));
-      const sides = [(v + 1) % 4, (v + 3) % 4].filter((o) => old[o]);
-      const across = (v + 2) % 4;
-      if (sides.length === 2 && old[across]) {
-        known[0].add(keys[across]!);
-        corners.push({ quad: i / 4, vertex: v, id, from: keys[across]! });
-      }
-      for (const o of sides) known[1].add(keys[o]!);
-      if (old[across]) known[2].add(keys[across]!);
-    }
-  }
-  const chosen = new Map<number, number>();
-  for (const [id, [inner, sides, across]] of sources) {
-    const from = inner.size > 0 ? [Math.min(...inner)] : [...(sides.size > 0 ? sides : across)];
-    if (from.length === 0) continue;
-    const hot = id % 2;
-    const corner = (id - hot) / 2;
-    let x = 0;
-    let z = 0;
-    let height = 0;
-    for (const other of from) {
-      const old = shown(other, hot)!;
-      const [dx, dz] = slid(old, now);
-      x += cornerX(other) + dx - cornerX(corner);
-      z += cornerZ(other) + dz - cornerZ(corner);
-      height += morphed(old, now);
-    }
-    if (inner.size > 0) chosen.set(id, from[0]!);
-    const top = tops.get(id)!;
-    top.from = [x / from.length, z / from.length];
-    top.prev = height / from.length;
-    top.birth = now;
-    // Le front avance au rythme de l'eau dont il part.
-    if (top.sheet) top.seconds = Math.max(...from.map((other) => glideFor(shown(other, hot)!.birth, now)));
-  }
-  // La case en angle se coupe le long de la diagonale que suit son coin nouveau.
-  for (const { quad, vertex, id, from } of corners) {
-    if (chosen.get(id) !== from) continue;
-    const base = quad * 4;
-    const order = vertex % 2 === 0 ? [0, 1, 2, 0, 2, 3] : [0, 1, 3, 1, 2, 3];
-    fluid.indices.set(order.map((v) => base + v), quad * 6);
-  }
+/** Un bord dessiné de l'eau dans une couche : ses deux bouts, leur hauteur et leur mouvement. */
+interface Edge {
+  layer: number;
+  ax: number;
+  az: number;
+  ah: number;
+  bx: number;
+  bz: number;
+  bh: number;
+  /** Direction où le bord regarde, vers l'extérieur de l'eau. */
+  nx: number;
+  nz: number;
+  a?: FluidTop;
+  b?: FluidTop;
 }
 
-/** Case (coordonnées locales) de la face d'eau dont le premier sommet est `i`. */
-export function faceCell(fluid: Fluid, i: number): [number, number, number] {
-  const along = (axis: number): number[] => [0, 1, 2, 3].map((v) => fluid.positions[(i + v) * 3 + axis]!);
-  const x = Math.min(...along(0)) - (fluid.normals[i * 3]! > 0 ? 1 : 0);
-  const z = Math.min(...along(2)) - (fluid.normals[i * 3 + 2]! > 0 ? 1 : 0);
-  // La hauteur d'un sommet d'une case qui se vide est écrite par l'animation : l'étage vient de sa clé.
-  const key = [0, 1, 2, 3].map((v) => fluid.tops[i + v]!).find((k) => k >= DRAIN_KEY);
-  if (key !== undefined) return [x, Math.floor(((key - DRAIN_KEY) % HELD_KEY) / (17 * 17)), z];
-  return [x, fluid.normals[i * 3 + 1]! > 0 ? Math.ceil(Math.max(...along(1))) - 1 : Math.floor(Math.min(...along(1))), z];
+/** Ce que l'écran montre de l'eau d'un chunk, et ce qu'il montrait juste avant son dernier maillage. */
+export interface FluidMotion {
+  tops: Map<number, FluidTop>;
+  edges: Edge[];
+  /** Cases à surface libre (`blockIndex`). */
+  wet: ReadonlySet<number>;
+  at: number;
+  before: { edges: Edge[]; wet: ReadonlySet<number> };
 }
 
-/** États des quatre coins d'une case qui se vide, dans l'ordre (x, z), (x + 1, z), (x, z + 1), (x + 1, z + 1). */
-export type Drain = readonly FluidTop[];
+/** Attributs d'animation de chaque sommet, lus par le shader. */
+export interface FluidAttributes {
+  aPrev: Float32Array;
+  aBirth: Float32Array;
+  aTop: Float32Array;
+  aSheet: Float32Array;
+  aSlide: Float32Array;
+}
+
+/** Un chunk voisin a pu être remaillé quelques images plus tôt : pendant ce temps, c'est son bord d'avant qui compte. */
+const RECENT = 0.2;
+/** Distance maximale (cases) entre un point du nouveau contour et l'ancien bord dont il part. */
+const REACH = 1.75;
+const LAYER = 17 * 17;
+const NOWHERE: ReadonlySet<number> = new Set();
+/** Clé d'un point du contour, au 1/1024 de case. */
+const RIM_BASE = 2 ** 34;
+const rimKey = (x: number, y: number, z: number): number => RIM_BASE + (y * 20_000 + Math.round(x * 1024)) * 20_000 + Math.round(z * 1024);
+
+/** Les bords tels qu'ils sont affichés à l'instant `now`. */
+const frozen = (edges: readonly Edge[], now: number): Edge[] =>
+  edges.map((e) => {
+    const [ax, az] = e.a ? slid(e.a, now) : [0, 0];
+    const [bx, bz] = e.b ? slid(e.b, now) : [0, 0];
+    return { ...e, ax: e.ax + ax, az: e.az + az, ah: e.a ? morphed(e.a, now) : e.ah, bx: e.bx + bx, bz: e.bz + bz, bh: e.b ? morphed(e.b, now) : e.bh };
+  });
+
+/** Départ d'un sommet neuf : où, à quelle hauteur, et l'heure du dernier mouvement de l'eau dont il part. */
+interface Start {
+  x: number;
+  z: number;
+  h: number;
+  birth: number;
+}
 
 /**
- * Cases qui se vident : les coins qui touchent l'eau restante y restent joints ; les autres (le bord arrière) glissent vers eux. Sans eau à côté,
- * la case descend sur place. Une case déjà connue (`previous`) garde son mouvement. Renvoie les états par case et écrit les attributs de ses
- * sommets (la hauteur d'arrivée va dans `fluid.positions`).
+ * Anime le maillage `fluid` d'un chunk : relie chaque sommet à ce que l'écran montrait. `previous` : le mouvement du maillage précédent ;
+ * `existed` : le chunk était déjà affiché, même sans eau ; `beside(dx, dz)` : le mouvement d'un chunk voisin ; `adjust` : retouche des états avant
+ * leur écriture.
  */
-export function drain(
+export function animate(
   fluid: Fluid,
-  previous: ReadonlyMap<number, Drain> | undefined,
-  shown: (corner: number, hot: number) => FluidTop | undefined,
+  previous: FluidMotion | undefined,
+  existed: boolean,
+  beside: (dx: number, dz: number) => FluidMotion | undefined,
   now: number,
-  animate: boolean,
-  out: { aPrev: Float32Array; aBirth: Float32Array; aTop: Float32Array; aSlide: Float32Array },
-): Map<number, Drain> {
-  const cells = new Map<number, Drain>();
+  adjust?: (tops: Map<number, FluidTop>) => void,
+): { motion: FluidMotion; attributes: FluidAttributes } {
   const n = fluid.tops.length;
-  if (!fluid.tops.some((k) => k >= DRAIN_KEY)) return cells;
-  /** Vrai si la face commençant au sommet `i` est celle d'une case qui se vide. */
-  const drained = (i: number): boolean => [0, 1, 2, 3].some((v) => fluid.tops[i + v]! >= DRAIN_KEY);
-  /** Case d'une face : la clé de son coin de plus petites coordonnées, × 2 + chaud. */
-  const cellOf = (i: number): number => {
-    let x = Infinity;
-    let z = Infinity;
-    for (let v = i; v < i + 4; v++) {
-      x = Math.min(x, fluid.positions[v * 3]!);
-      z = Math.min(z, fluid.positions[v * 3 + 2]!);
-    }
-    if (fluid.normals[i * 3]! > 0) x--;
-    if (fluid.normals[i * 3 + 2]! > 0) z--;
-    // La hauteur d'un sommet de dessus est écrite par l'animation : l'étage vient de la clé.
-    const key = [0, 1, 2, 3].map((v) => fluid.tops[i + v]!).find((k) => k >= DRAIN_KEY)!;
-    const y = Math.floor(((key - DRAIN_KEY) % HELD_KEY) / (17 * 17));
-    return ((y * 17 + z) * 17 + x) * 2 + (fluid.traits[i]! < 0 ? 1 : 0);
+  const { positions, normals } = fluid;
+  const attributes: FluidAttributes = {
+    aPrev: new Float32Array(n),
+    aBirth: new Float32Array(n),
+    aTop: new Float32Array(n),
+    aSheet: fluid.sheets.map((sheet) => (sheet === 1 ? SHEET_MORPH_SECONDS : 0)),
+    aSlide: new Float32Array(n * 2),
   };
-  const slot = (i: number, cell: number): number => fluid.positions[i * 3]! - cornerX(cell >> 1) + 2 * (fluid.positions[i * 3 + 2]! - cornerZ(cell >> 1));
+  const tops = new Map<number, FluidTop>();
+  const wet: ReadonlySet<number> = new Set(fluid.wet);
+  const before = previous ? { edges: frozen(previous.edges, now), wet: previous.wet } : { edges: [], wet: NOWHERE };
+  const hotOf = (i: number): number => (fluid.traits[i]! < 0 ? 1 : 0);
 
-  // Le dessus de chaque case donne ses quatre coins.
-  for (let i = 0; i < n; i += 4) {
-    if (fluid.normals[i * 3 + 1] !== 1 || !drained(i)) continue;
-    const cell = cellOf(i);
-    const known = previous?.get(cell);
-    if (known) {
-      cells.set(cell, known);
-      continue;
+  const sides = new Map<number, FluidMotion["before"] | undefined>();
+  /** Ce que montrait un chunk voisin. */
+  const shownBeside = (dx: number, dz: number): FluidMotion["before"] | undefined => {
+    if (dx === 0 && dz === 0) return before;
+    const id = (dz + 1) * 3 + dx + 1;
+    if (!sides.has(id)) {
+      const m = beside(dx, dz);
+      sides.set(id, m && (now - m.at < RECENT ? m.before : { edges: frozen(m.edges, now), wet: m.wet }));
     }
-    const states: FluidTop[] = [];
-    for (let v = i; v < i + 4; v++) {
-      const raw = fluid.tops[v]! - DRAIN_KEY;
-      const old = shown(raw % HELD_KEY, cell % 2);
-      const y = fluid.positions[v * 3 + 1]!;
-      // Le mailleur donne, à la place du courant, vers où ce coin se replie (nul s'il reste joint à l'eau, ou descend sur place).
-      const [dx, dz, height] = [fluid.flows[v * 3]!, fluid.flows[v * 3 + 1]!, fluid.flows[v * 3 + 2]!];
-      states[slot(v, cell)] = {
-        prev: old ? morphed(old, now) : y,
-        cur: y + height,
-        birth: animate ? now : 0,
-        pace: Math.abs(fluid.traits[i]!),
-        sheet: true,
-        from: old ? slid(old, now) : [0, 0],
-        to: [dx, dz],
-      };
-    }
-    cells.set(cell, states);
-  }
-
-  for (let i = 0; i < n; i += 4) {
-    if (!drained(i)) continue;
-    const cell = cellOf(i);
-    const states = cells.get(cell);
-    if (!states) continue;
-    for (let v = i; v < i + 4; v++) {
-      const state = states[slot(v, cell)]!;
-      // Les sommets du bas restent au sol ; ils suivent seulement le glissement.
-      const top = fluid.tops[v]! >= DRAIN_KEY;
-      if (top) {
-        fluid.positions[v * 3 + 1] = state.cur;
-        fluid.flows.fill(0, v * 3, v * 3 + 3);
+    return sides.get(id);
+  };
+  /** Le même coin, ou point du contour, dans un chunk voisin : l'eau y est peut-être déjà affichée, et bouge avec lui. */
+  const twin = (x: number, z: number, keyAt: (x: number, z: number) => number, hot: number): FluidTop | undefined => {
+    for (const dx of x === 0 ? [0, -1] : x === CHUNK_SIZE ? [0, 1] : [0])
+      for (const dz of z === 0 ? [0, -1] : z === CHUNK_SIZE ? [0, 1] : [0]) {
+        const top = dx === 0 && dz === 0 ? undefined : beside(dx, dz)?.tops.get(keyAt(x - dx * CHUNK_SIZE, z - dz * CHUNK_SIZE) * 2 + hot);
+        if (top) return top;
       }
-      out.aPrev[v] = top ? state.prev : fluid.positions[v * 3 + 1]!;
-      out.aBirth[v] = state.birth;
-      out.aTop[v] = 1;
-      out.aSlide.set([...(state.from ?? [0, 0]), ...(state.to ?? [0, 0])], v * 4);
+    return undefined;
+  };
+
+  /** Le point le plus proche de (x, z) sur le bord affiché de la couche, parmi ceux qui regardent du même côté que lui (`facing`, unitaire, si c'est un bord). */
+  const nearest = (x: number, z: number, layer: number, facing?: readonly [number, number]): Start | undefined => {
+    let best: Start | undefined;
+    let least = Infinity;
+    for (let dx = x < REACH ? -1 : 0; dx <= (x > CHUNK_SIZE - REACH ? 1 : 0); dx++)
+      for (let dz = z < REACH ? -1 : 0; dz <= (z > CHUNK_SIZE - REACH ? 1 : 0); dz++) {
+        const [ox, oz] = [dx * CHUNK_SIZE, dz * CHUNK_SIZE];
+        for (const e of shownBeside(dx, dz)?.edges ?? []) {
+          const turned = facing ? 1 - e.nx * facing[0] - e.nz * facing[1] : 0;
+          if (e.layer !== layer || turned > 1) continue;
+          const [ex, ez] = [e.bx - e.ax, e.bz - e.az];
+          const length = ex * ex + ez * ez;
+          const t = length > 0 ? Math.min(1, Math.max(0, ((x - ox - e.ax) * ex + (z - oz - e.az) * ez) / length)) : 0;
+          const [px, pz] = [e.ax + ex * t + ox, e.az + ez * t + oz];
+          const distance = Math.hypot(px - x, pz - z);
+          // À peu près aussi loin, le tronçon qui regarde du même côté l'emporte : une pointe suit la pointe.
+          const cost = distance * (1 + 2 * turned);
+          if (distance >= REACH || cost >= least) continue;
+          least = cost;
+          best = { x: px, z: pz, h: e.ah + (e.bh - e.ah) * t, birth: Math.max(e.a?.birth ?? 0, e.b?.birth ?? 0) };
+        }
+      }
+    return best;
+  };
+  const wasWet = (x: number, layer: number, z: number): boolean => {
+    const [dx, dz] = [Math.floor(x / CHUNK_SIZE), Math.floor(z / CHUNK_SIZE)];
+    return shownBeside(dx, dz)?.wet.has((layer * CHUNK_SIZE + z - dz * CHUNK_SIZE) * CHUNK_SIZE + x - dx * CHUNK_SIZE) === true;
+  };
+  const isWet = (x: number, layer: number, z: number): boolean =>
+    x >= 0 && z >= 0 && x < CHUNK_SIZE && z < CHUNK_SIZE ? wet.has((layer * CHUNK_SIZE + z) * CHUNK_SIZE + x) : beside(Math.floor(x / CHUNK_SIZE), Math.floor(z / CHUNK_SIZE)) !== undefined && wasWet(x, layer, z);
+  /** Hauteur affichée de l'eau au milieu d'une case, d'après ses coins. */
+  const heightAt = (x: number, layer: number, z: number, hot: number): number | undefined => {
+    const seen = [0, 1, 2, 3].flatMap((k) => previous?.tops.get(((layer * 17 + z + (k >> 1)) * 17 + x + (k & 1)) * 2 + hot) ?? []);
+    return seen.length > 0 ? seen.reduce((sum, t) => sum + morphed(t, now), 0) / seen.length : undefined;
+  };
+  const middles = new Map<number, readonly [number, number]>();
+  /**
+   * Milieu des cases du chunk qui ont changé en même temps que celle-ci et la touchent : elles s'ouvrent, ou se mouillent, d'un seul tenant.
+   */
+  const middle = (x: number, layer: number, z: number): readonly [number, number] => {
+    const changed = (cx: number, cz: number): boolean => wasWet(cx, layer, cz) !== isWet(cx, layer, cz);
+    const at = (cx: number, cz: number): number => (layer * LAYER + cz * 17 + cx);
+    const known = middles.get(at(x, z));
+    if (known) return known;
+    if (x < 0 || z < 0 || x >= CHUNK_SIZE || z >= CHUNK_SIZE) return [x + 0.5, z + 0.5];
+    const was = wasWet(x, layer, z);
+    const group = [[x, z] as const];
+    const seen = new Set([at(x, z)]);
+    for (const [cx, cz] of group) {
+      for (const [nx, nz] of [[cx + 1, cz], [cx - 1, cz], [cx, cz + 1], [cx, cz - 1]] as const) {
+        if (nx < 0 || nz < 0 || nx >= CHUNK_SIZE || nz >= CHUNK_SIZE || seen.has(at(nx, nz)) || !changed(nx, nz) || wasWet(nx, layer, nz) !== was) continue;
+        seen.add(at(nx, nz));
+        group.push([nx, nz]);
+      }
+    }
+    const mean = [group.reduce((sum, [cx]) => sum + cx + 0.5, 0) / group.length, group.reduce((sum, [, cz]) => sum + cz + 0.5, 0) / group.length] as const;
+    for (const key of seen) middles.set(key, mean);
+    return mean;
+  };
+  /** D'où part un point du contour ou un coin neuf : du bord affiché, sinon du centre de la case voisine qui vient de se mouiller ou de sécher. */
+  const start = (x: number, z: number, layer: number, hot: number, facing?: readonly [number, number]): Start | undefined => {
+    // Sur un escalier, l'eau arrive de la marche du dessus.
+    const edge = nearest(x, z, layer, facing) ?? nearest(x, z, layer + 1, facing);
+    if (edge) return edge;
+    let best: Start | undefined;
+    let least = REACH;
+    for (let cz = Math.floor(z - 0.51); cz <= z + 0.01; cz++)
+      for (let cx = Math.floor(x - 0.51); cx <= x + 0.01; cx++) {
+        const distance = Math.hypot(cx + 0.5 - x, cz + 0.5 - z);
+        const was = wasWet(cx, layer, cz);
+        if (distance >= least || was === isWet(cx, layer, cz)) continue;
+        least = distance;
+        const [mx, mz] = middle(cx, layer, cz);
+        best = { x: mx, z: mz, h: (was ? heightAt(cx, layer, cz, hot) : undefined) ?? layer, birth: 0 };
+      }
+    return best;
+  };
+
+  /** Coins qui portent une chute (elle n'a pas de front), et tous les coins de surface de ce maillage. */
+  const curtains = new Set<number>();
+  const present = new Set<number>();
+  for (let i = 0; i < n; i++) {
+    const k = fluid.tops[i]!;
+    if (k < 0 || k >= FOLLOW_KEY) continue;
+    if (k >= HANG_KEY) curtains.add((k - HANG_KEY) * 2 + hotOf(i));
+    else {
+      present.add(k * 2 + hotOf(i));
+      if (fluid.flows[i * 3 + 2] === FALLING) curtains.add(k * 2 + hotOf(i));
     }
   }
-  return cells;
+
+  /** Direction où regarde chaque point du contour. */
+  const facings = new Map<number, readonly [number, number]>();
+  for (let i = 0; i < n; i++) {
+    if (fluid.tops[i] !== RIM_TOP || normals[i * 3 + 1] !== 0) continue;
+    const key = rimKey(positions[i * 3]!, Math.floor(positions[i * 3 + 1]!), positions[i * 3 + 2]!);
+    const known = facings.get(key) ?? [0, 0];
+    facings.set(key, [known[0]! + normals[i * 3]!, known[1]! + normals[i * 3 + 2]!]);
+  }
+  for (const [key, [fx, fz]] of facings) facings.set(key, [fx / (Math.hypot(fx, fz) || 1), fz / (Math.hypot(fx, fz) || 1)]);
+
+  /** État d'un sommet jamais vu : (x, y, z) sa place, `k` sa clé. */
+  const born = (i: number, k: number, x: number, y: number, z: number): FluidTop => {
+    const sheet = fluid.sheets[i] === 1;
+    const hot = hotOf(i);
+    const top: FluidTop = { prev: y, cur: y, birth: now, pace: Math.abs(fluid.traits[i]!), sheet };
+    const layer = k >= HUB_KEY || (k >= HANG_HUB_KEY && k < FOLLOW_KEY) ? layerOf(i) : Math.floor((k % HANG_KEY) / LAYER);
+    const from = (s: Start | undefined): boolean => {
+      if (!s) return false;
+      top.from = [s.x - x, s.z - z];
+      top.prev = s.h;
+      top.seconds = glideFor(s.birth, now);
+      return true;
+    };
+    if (k >= HUB_KEY) {
+      const [cx, cz] = [Math.floor(x), Math.floor(z)];
+      // Le milieu d'une case déjà mouillée, ou d'une colonne dont la case du dessus vient de se vider.
+      const height = k >= RIM_TOP ? undefined : wasWet(cx, layer, cz) ? heightAt(cx, layer, cz, hot) : !isWet(cx, layer + 1, cz) && wasWet(cx, layer + 1, cz) ? heightAt(cx, layer + 1, cz, hot) : undefined;
+      if (height !== undefined) top.prev = height;
+      else if (!from(start(x, z, layer, hot, k >= RIM_TOP ? facings.get(rimKey(x, layer, z)) : undefined))) top.prev = layer;
+      return top;
+    }
+    if (k >= HANG_KEY) {
+      // Le dessous d'une chute part du dessous affiché un bloc plus haut, sinon du plafond ; sous une case déjà mouillée, il est déjà en place.
+      if (k < HANG_HUB_KEY ? previous?.tops.has((k - HANG_KEY) * 2 + hot) : previous?.wet.has(k - HANG_HUB_KEY)) return top;
+      const above = previous?.tops.get((k + (k >= HANG_HUB_KEY ? CHUNK_SIZE * CHUNK_SIZE : LAYER)) * 2 + hot);
+      top.prev = above ? morphed(above, now) : layer + 1;
+      return top;
+    }
+    // Une surface qui descend d'une couche part de la hauteur affichée au-dessus.
+    const over = sheet && !present.has((k + LAYER) * 2 + hot) ? previous?.tops.get((k + LAYER) * 2 + hot) : undefined;
+    if (over) {
+      top.prev = morphed(over, now);
+      top.seconds = glideFor(over.birth, now);
+      return top;
+    }
+    // Une surface déjà au plafond (haut d'une chute qu'on coupe) y reste ; les autres montent depuis le fond de leur couche.
+    if (sheet && fluid.full[i] === 1) return top;
+    top.prev = layer;
+    if (!sheet) return top;
+    // La surface qui passe à la couche au-dessus garde le rythme de celle du dessous, qu'elle couvre d'emblée : elle n'a pas de front.
+    const under = previous?.tops.get((k - LAYER) * 2 + hot);
+    if (under) top.seconds = glideFor(under.birth, now);
+    else if (!curtains.has(k * 2 + hot)) from(start(x, z, layer, hot));
+    return top;
+  };
+  /** Couche de la case à laquelle appartient la face du sommet ; pour un point du contour, celle du sol où il est. */
+  const layerOf = (i: number): number => (fluid.tops[i]! >= RIM_TOP ? Math.floor(positions[i * 3 + 1]!) : Math.floor(fluid.cells[i >> 2]! / (CHUNK_SIZE * CHUNK_SIZE)));
+  /** Le sommet du haut d'une paroi, d'après celui du bas qui est dessous. */
+  const headOf = (i: number): number => (i | 3) - (i & 3);
+  /** Le sommet dont un pied de paroi suit le glissement : celui qui est au-dessus de lui dans sa face. */
+  const topOf = (i: number): number => (fluid.tops[i]! > RIM_TOP ? headOf(i) : i);
+
+  /** État que suit chaque sommet. */
+  const leads: (FluidTop | undefined)[] = new Array(n);
+  /** Point d'une eau qui finit de se vider : il part de ce qui est affiché, et finit à la place que le mailleur lui donne. */
+  const vanish = (i: number): void => {
+    const [x, y, z] = [positions[i * 3]!, positions[i * 3 + 1]!, positions[i * 3 + 2]!];
+    const [dx, dy, dz] = [fluid.flows[i * 3]!, fluid.flows[i * 3 + 1]!, fluid.flows[i * 3 + 2]!];
+    const layer = Math.floor(y);
+    const key = -(rimKey(x, layer, z) * 2 + hotOf(i));
+    let top = tops.get(key) ?? previous?.tops.get(key);
+    if (!top) {
+      const [cx, cz] = [Math.floor(x), Math.floor(z)];
+      const corner = previous?.tops.get(((layer * 17 + z) * 17 + x) * 2 + hotOf(i));
+      const height = Number.isInteger(x) && Number.isInteger(z) ? corner && morphed(corner, now) : x - cx === 0.5 && z - cz === 0.5 ? heightAt(cx, layer, cz, hotOf(i)) : undefined;
+      top = { prev: height ?? y, cur: y + dy, birth: now, pace: Math.abs(fluid.traits[i]!), sheet: true, from: [-dx, -dz] };
+    }
+    tops.set(key, top);
+    leads[i] = top;
+    positions.set([x + dx, y + dy, z + dz], i * 3);
+    fluid.flows.fill(0, i * 3, i * 3 + 3);
+  };
+
+  /** Clé d'état d'un sommet animé ; undefined s'il est fixe. */
+  const stateKey = (i: number): number | undefined => {
+    const k = fluid.tops[i]!;
+    if (k < 0 || (k >= FOLLOW_KEY && k < HUB_KEY)) return undefined;
+    return (k >= RIM_TOP ? rimKey(positions[i * 3]!, layerOf(topOf(i)), positions[i * 3 + 2]!) : k) * 2 + hotOf(i);
+  };
+
+  for (let i = 0; i < n; i++) {
+      const k = fluid.tops[i]!;
+      if (k > RIM_TOP) continue; // un pied de paroi suit le haut
+      if (k === DRAIN_KEY) {
+        vanish(i);
+        continue;
+      }
+      const key = stateKey(i);
+      if (key === undefined || tops.has(key)) continue;
+      const [x, y, z] = [positions[i * 3]!, positions[i * 3 + 1]!, positions[i * 3 + 2]!];
+      const sheet = fluid.sheets[i] === 1;
+      const layer = k >= RIM_TOP ? layerOf(i) : 0;
+      const old =
+        previous?.tops.get(key) ??
+        (!sheet || (k >= HANG_KEY && k < RIM_TOP) ? undefined : k >= RIM_TOP ? twin(x, z, (tx, tz) => rimKey(tx, layer, tz), hotOf(i)) : twin(x, z, (tx, tz) => Math.floor(k / LAYER) * LAYER + tz * 17 + tx, hotOf(i)));
+      if (!previous && !(sheet && existed)) tops.set(key, { prev: y, cur: y, birth: 0, pace: Math.abs(fluid.traits[i]!), sheet }); // premier maillage du chunk
+      else if (!old) tops.set(key, born(i, k, x, y, z));
+      else if (Math.abs(old.cur - y) < 1e-6) tops.set(key, old); // inchangé : l'animation en cours continue
+      // Une chute qui s'allonge d'un bloc : le bout de sa case d'avant devient une paroi droite, que le nouveau bout recouvre déjà.
+      else if (k >= HANG_KEY && k < FOLLOW_KEY && Number.isInteger(y)) tops.set(key, { ...old, prev: y, cur: y });
+      // Repart de ce qui est réellement affiché.
+      else tops.set(key, { prev: morphed(old, now), cur: y, birth: now, pace: Math.abs(fluid.traits[i]!), sheet, from: slid(old, now), ...(sheet ? { seconds: glideFor(old.birth, now) } : {}) });
+    }
+  adjust?.(tops);
+  for (let i = 0; i < n; i++) {
+    const k = fluid.tops[i]!;
+    const y = positions[i * 3 + 1]!;
+    attributes.aPrev[i] = y;
+    const key = stateKey(i);
+    let lead = k === DRAIN_KEY ? leads[i] : key === undefined ? undefined : tops.get(key);
+    let level = lead !== undefined;
+    if (k >= FOLLOW_KEY && k < DRAIN_KEY) {
+      // Un suiveur partage le départ et l'horaire du coin qu'il suit, s'il est animé dans ce maillage ; sinon il reste fixe.
+      lead = tops.get((k - FOLLOW_KEY) * 2 + hotOf(i));
+      level = true;
+    } else if (k < 0 && fluid.sheets[i] === 1 && normals[i * 3 + 1] === 0 && (i & 3) < 2) {
+      // Le bas d'une paroi suit le glissement du coin qui est au-dessus, sans changer de hauteur.
+      const above = stateKey(headOf(i));
+      lead = above === undefined ? undefined : tops.get(above);
+      if (!lead?.from) lead = undefined;
+    }
+    if (k > RIM_TOP) level = false;
+    if (!lead) continue;
+    leads[i] = lead;
+    attributes.aTop[i] = k >= HANG_KEY && k < FOLLOW_KEY ? 2 : 1;
+    if (level) attributes.aPrev[i] = lead.prev;
+    attributes.aBirth[i] = lead.birth;
+    if (lead.seconds !== undefined) attributes.aSheet[i] = lead.seconds;
+    if (lead.from) attributes.aSlide.set(lead.from, i * 2);
+  }
+
+  const edges: Edge[] = [];
+  for (let i = 0; i < n; i += 4) {
+    const layer = positions[i * 3 + 1]!;
+    // Les parois de l'eau, du sol à sa surface : les deux premiers sommets sont en bas.
+    if (normals[i * 3 + 1] !== 0 || fluid.sheets[i] !== 1 || !Number.isInteger(layer) || fluid.tops[i]! >= FOLLOW_KEY && fluid.tops[i]! < DRAIN_KEY) continue;
+    const [a, b] = [i + 3, i + 2];
+    // Sur une marche, un bord peut descendre d'une couche : il compte pour les deux.
+    const [low, high] = [Math.floor(Math.min(positions[a * 3 + 1]!, positions[b * 3 + 1]!)), Math.ceil(Math.max(positions[a * 3 + 1]!, positions[b * 3 + 1]!)) - 1];
+    for (const on of fluid.tops[a]! < RIM_TOP || fluid.tops[b]! < RIM_TOP ? [layer] : high > low ? [low, high] : [low]) edges.push({
+      layer: on,
+      ax: positions[a * 3]!, az: positions[a * 3 + 2]!, ah: positions[a * 3 + 1]!, bx: positions[b * 3]!, bz: positions[b * 3 + 2]!, bh: positions[b * 3 + 1]!,
+      nx: normals[i * 3]!, nz: normals[i * 3 + 2]!,
+      ...(leads[a] ? { a: leads[a] } : {}), ...(leads[b] ? { b: leads[b] } : {}),
+    });
+  }
+  return { motion: { tops, edges, wet, at: now, before }, attributes };
 }

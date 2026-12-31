@@ -112,6 +112,8 @@ describe("trou d'une paroi", () => {
     const heights = surface({ ...tank(7), "6,1,5": 7 }, walls);
     // Côté cuve : à sa hauteur. La face extérieure redescend vers le dehors, sans jamais la dépasser.
     for (const at of ["5,5", "6,5", "6,6"]) expect([...heights.get(at)!], at).toEqual([1 + 7 / 16]);
-    for (const at of ["7,5", "7,6"]) expect(Math.max(...heights.get(at)!), at).toBeLessThanOrEqual(1 + 7 / 16);
+    const outside = [...heights].filter(([at]) => at.startsWith("7,")).flatMap(([, ys]) => [...ys]);
+    expect(outside).not.toHaveLength(0);
+    for (const y of outside) expect(y).toBeLessThanOrEqual(1 + 7 / 16);
   });
 });

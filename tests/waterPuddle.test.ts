@@ -407,13 +407,6 @@ test("maillage d'une flaque : une surface par case, sans erreur", () => {
   t.set(4, 0, 4, t.water);
   t.beat(2);
   const mesh = meshChunk(t.world, t.world.getChunk(0, 0, 0));
-  const tops = new Set<string>();
-  const positions = mesh.fluid!.positions;
-  for (let i = 0; i < positions.length; i += 12) {
-    const face = [0, 1, 2, 3].map((v) => [positions[i + v * 3]!, positions[i + v * 3 + 1]!, positions[i + v * 3 + 2]!] as const);
-    const xs = face.map((p) => p[0]);
-    const zs = face.map((p) => p[2]);
-    if (Math.max(...xs) - Math.min(...xs) > 0.5 && Math.max(...zs) - Math.min(...zs) > 0.5) tops.add(`${Math.floor(Math.min(...xs))},${Math.floor(Math.min(...zs))}`);
-  }
+  const tops = new Set([...mesh.fluid!.cells].flatMap((cell, f) => (mesh.fluid!.normals[f * 12 + 1] === 1 ? [`${cell % 16},${Math.floor(cell / 16) % 16}`] : [])));
   for (let x = 3; x <= 5; x++) for (let z = 3; z <= 5; z++) expect(tops.has(`${x},${z}`), `${x},${z}`).toBe(true);
 });

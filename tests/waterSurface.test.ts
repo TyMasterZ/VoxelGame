@@ -42,7 +42,7 @@ describe("surface de l'eau sous le plafond de sa case", () => {
     const t = scene();
     for (let y = 0; y < 3; y++) t.put(4, y, 4);
     const all = t.mesh();
-    expect(all.filter((v) => v.up).map((v) => v.y)).toEqual(Array(4).fill(2 + WATER_TOP));
+    expect(new Set(all.filter((v) => v.up).map((v) => v.y))).toEqual(new Set([2 + WATER_TOP]));
     expect(new Set(all.map((v) => v.y))).toEqual(new Set([0, 1, 2, 2 + WATER_TOP]));
   });
 

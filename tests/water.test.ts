@@ -4,7 +4,7 @@ import { Bounded } from "../src/world/bounded";
 import { keyOf } from "../src/world/cellKey";
 import { CHUNK_SIZE } from "../src/world/chunk";
 import { FluidEngine } from "../src/world/fluidEngine";
-import { DRAIN_KEY, HELD_KEY, meshChunk, type MeshData } from "../src/world/mesher";
+import { DRAIN_KEY, meshChunk, type MeshData } from "../src/world/mesher";
 import type { Topology } from "../src/world/topology";
 import { Torus } from "../src/world/torus";
 import { sheet, SHADOW_EXTRA, type SheetCells } from "../src/world/water/sheet";
@@ -656,6 +656,24 @@ function monotone(history: Map<string, number>[]): void {
   }
 }
 
+describe("retrait au pied d'une large chute", () => {
+  test("une case prise entre deux pieds qui se vident part avec eux : un seul trou, pas un damier", () => {
+    const t = make();
+    const feet = [-4, -2, 0, 2, 4];
+    for (const x of feet) t.set(x, 0, t.source, 3);
+    for (let i = 0; i < 40; i++) t.beat();
+    const row = () => Array.from({ length: 9 }, (_, i) => (t.level(i - 4, 0) > 0 ? "#" : ".")).join("");
+    expect(row()).toBe("#########");
+    for (const x of feet) t.set(x, 0, AIR, 3);
+    const rows = [row()];
+    for (let i = 0; i < 40; i++) {
+      t.beat();
+      if (row() !== rows.at(-1)) rows.push(row());
+    }
+    expect(rows).toEqual(["#########", "........."]);
+  });
+});
+
 describe("obstacles", () => {
   /** Bat jusqu'au repos et renvoie l'état de chaque battement. */
   const run = (t: ReturnType<typeof make>) => {
@@ -928,7 +946,9 @@ describe("rendu d'une case qui se vide", () => {
     expect(t.world.getBlock(2, 0, 2)).toBe(AIR);
     expect(t.world.shownBlock(2, 0, 2)).toBe(t.registry.drainedBlock("base:water"));
     const fluid = meshChunk(t.world, t.world.getChunk(0, 0, 0)).fluid!;
-    expect(Math.max(...fluid.positions.filter((_, i) => i % 3 === 1))).toBe(0);
+    // Chaque point finit au sol : sa place plus son déplacement.
+    expect(new Set(fluid.tops)).toEqual(new Set([DRAIN_KEY]));
+    fluid.positions.forEach((y, i) => i % 3 === 1 && expect(y + fluid.flows[i]!).toBeCloseTo(0));
     expect(new Set(fluid.sheets)).toEqual(new Set([1]));
     t.world.takeDirty();
     t.wait(DRAIN_MS);
@@ -942,7 +962,7 @@ describe("rendu d'une case qui se vide", () => {
     const out: string[] = [];
     // Face par face (4 sommets) : celles d'une case qui se vide ont au moins un sommet à clé de vidange.
     for (let q = 0; q < f.tops.length; q += 4) {
-      if ([0, 1, 2, 3].some((j) => f.tops[q + j]! >= DRAIN_KEY)) continue;
+      if ([0, 1, 2, 3].some((j) => f.tops[q + j] === DRAIN_KEY)) continue;
       for (let i = q; i < q + 4; i++) out.push(`${f.tops[i]} ${f.positions.slice(i * 3, i * 3 + 3).join(",")}`);
     }
     return out.sort();
@@ -964,11 +984,8 @@ describe("rendu d'une case qui se vide", () => {
       world.takeDirty();
       const after = meshChunk(world, world.getChunk(0, 0, 0));
       expect(kept(during)).toEqual(kept(after));
-      // La case qui se vide finit au sol de sa case, sauf aux coins qui touchent l'eau restante : le rendu la replie vers eux.
-      const f = during.fluid!;
-      const corners = (held: boolean) => [...f.tops].flatMap((k, i) => (k >= DRAIN_KEY && k - DRAIN_KEY >= HELD_KEY === held ? [f.positions[i * 3 + 1]!] : []));
-      expect(new Set(corners(false))).toEqual(new Set([1]));
-      expect(corners(true).length).toBeGreaterThan(0);
+      // Sur un sol, c'est le bord de l'eau restante qui la découvre ; suspendue, elle descend sur place.
+      expect([...during.fluid!.tops].includes(DRAIN_KEY)).toBe(!support);
     }
   });
 

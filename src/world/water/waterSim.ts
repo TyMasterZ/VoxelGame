@@ -993,7 +993,8 @@ export class WaterSim {
 
   /**
    * Hors du canal, le bord d'une nappe qui se retire est en pente comme un front : derrière chaque case qui se vide, 2/16 de plus par case vers
-   * l'aval. Chacune se vide toujours à son tour, une case par battement.
+   * l'aval. Chacune se vide toujours à son tour, une case par battement. Une case prise entre deux qui se vident part avec elles : plusieurs
+   * retraits voisins (les pieds d'une large chute) ouvrent un seul trou, pas un damier.
    */
   private slope(): void {
     let edge: number[] = [];
@@ -1002,28 +1003,45 @@ export class WaterSim {
       if (level === 0 && this.fedLevel(x, y, z) > 0 && !this.wetAbove(x, y, z) && !this.onCanal(x, y, z)) edge.push(key);
     }
     const seen = new Set(edge);
+    /** Niveau d'une eau qu'aucune source ne tient plus, et celui où elle va ; undefined pour une autre case. */
+    const loose = (key: number): { shown: number; goal: number } | undefined => {
+      const [x, y, z] = decode(key);
+      const shown = this.fedLevel(x, y, z);
+      if (shown === 0 || this.pools.owns(key) || this.puddles.holds(key) || this.wetAbove(x, y, z) || this.onCanal(x, y, z)) return undefined;
+      const goal = this.goal(x, y, z, shown);
+      return goal === undefined || goal >= shown ? undefined : { shown, goal };
+    };
+    const beside = (key: number, dx: number, dz: number): number | undefined => {
+      const [x, y, z] = decode(key);
+      const c = this.world.canon(x + dx, z + dz);
+      return c ? keyOf(c.x, y, c.z) : undefined;
+    };
+    for (const from of [...edge]) {
+      for (const [dx, dz] of HORIZONTAL) {
+        const [between, across] = [beside(from, dx, dz), beside(from, 2 * dx, 2 * dz)];
+        if (between === undefined || across === undefined || seen.has(between) || this.pending.get(across) !== 0 || !seen.has(across) || loose(between)?.goal !== 0) continue;
+        seen.add(between);
+        edge.push(between);
+        this.ramps.delete(between);
+        this.pending.set(between, 0);
+      }
+    }
     for (let k = 1; edge.length > 0 && k * SLOPE < FLUID_LEVELS; k++) {
       const next: number[] = [];
       for (const from of edge) {
-        const [x, y, z] = decode(from);
         for (const [dx, dz] of HORIZONTAL) {
-          const c = this.world.canon(x + dx, z + dz);
-          if (!c) continue;
-          const key = keyOf(c.x, y, c.z);
-          if (seen.has(key)) continue;
-          const shown = this.fedLevel(c.x, y, c.z);
-          if (shown === 0 || this.pools.owns(key) || this.puddles.holds(key) || this.wetAbove(c.x, y, c.z) || this.onCanal(c.x, y, c.z)) continue;
-          // Seulement l'eau qu'aucune source ne tient.
-          const goal = this.goal(c.x, y, c.z, shown);
-          if (goal === undefined || goal >= shown) continue;
+          const key = beside(from, dx, dz);
+          if (key === undefined || seen.has(key)) continue;
+          const water = loose(key);
+          if (!water) continue;
           seen.add(key);
           next.push(key);
           this.ramps.set(key, this.beats + k);
           let wake = this.wakes.get(this.beats + k);
           if (!wake) this.wakes.set(this.beats + k, (wake = []));
           wake.push(key);
-          const level = Math.max(goal, k * SLOPE);
-          if (level < shown) this.pending.set(key, level);
+          const level = Math.max(water.goal, k * SLOPE);
+          if (level < water.shown) this.pending.set(key, level);
         }
       }
       edge = next;
