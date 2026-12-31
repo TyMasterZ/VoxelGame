@@ -4,7 +4,8 @@ import { IDENTITY, type ChunkRef, type Placement } from "../world/topology";
 import { DRAIN_KEY, FALLING, FOLLOW_KEY, HANG_KEY, meshChunk, type MeshData } from "../world/mesher";
 import type { AreaChunk } from "../world/meshJob";
 import type { World } from "../world/world";
-import { drain, fall, glideFor, morphed, SHADER_SECONDS, SHEET_MORPH_SECONDS, slid, spread, type Drain, type FluidTop } from "./fluidFront";
+import { drain, faceCell, glideFor, morphed, SHADER_SECONDS, SHEET_MORPH_SECONDS, slid, spread, type Drain, type FluidTop } from "./fluidFront";
+import { PuddleSheet } from "./puddleSheet";
 import type { MeshPool } from "./meshPool";
 
 export interface ChunkRendererOptions {
@@ -32,8 +33,6 @@ interface Entry {
   tops?: Map<number, FluidTop>;
   /** Mouvement de chaque case qui se vide. */
   drains?: Map<number, Drain>;
-  /** Cases dont l'eau glisse depuis le bloc du dessus : départ de chacune. */
-  descents?: Map<number, number>;
   /** Sources d'eau qui bouillonnent (`blockIndex`). */
   springs?: Uint16Array;
   /** Placement actuel dans le repère du joueur (tore : change quand le joueur s'approche d'un bord). */
@@ -130,6 +129,8 @@ export class ChunkRenderer {
   private fluidMaterial: THREE.MeshLambertMaterial;
   private remesh = new Set<Key>();
   private fluidUniforms = { uTime: { value: 0 } };
+  /** Chutes et flaques des blocs d'eau posés, dessinées à part. */
+  private puddles!: PuddleSheet;
   /** Champ de vision (sphère de rayon vue + 1), recalculé seulement quand le joueur change de chunk ou de distance de vue. */
   private visible = new Map<Key, Visible>();
   private center: { cx: number; cy: number; cz: number; vd: number } | null = null;
@@ -190,6 +191,7 @@ export class ChunkRenderer {
         // La lave luit : sa couleur s'ajoute à la lumière reçue.
         .replace("#include <emissivemap_fragment>", "#include <emissivemap_fragment>\nif (vTrait < 0.0) totalEmissiveRadiance += 0.6 * diffuseColor.rgb;");
     };
+    this.puddles = new PuddleSheet(scene, world, this.fluidMaterial);
   }
 
   /** Nombre de chunks qui ont un maillage affiché. */
@@ -227,6 +229,16 @@ export class ChunkRenderer {
 
   /** À appeler à chaque frame avec la position du point de vue (coordonnées du repère du joueur). */
   update(px: number, py: number, pz: number): void {
+    this.refresh(px, py, pz);
+    // Après les maillages de l'image : une flaque est dessinée dès que ses blocs sont masqués.
+    const released = this.puddles.update(performance.now() / 1000, (x, y, z) => this.visible.get(renderKey(Math.floor(x / CHUNK_SIZE), Math.floor(y / CHUNK_SIZE), Math.floor(z / CHUNK_SIZE)))?.place);
+    for (const [x, y, z] of released) {
+      const key = renderKey(Math.floor(x / CHUNK_SIZE), Math.floor(y / CHUNK_SIZE), Math.floor(z / CHUNK_SIZE));
+      if (this.visible.has(key)) this.remesh.add(key);
+    }
+  }
+
+  private refresh(px: number, py: number, pz: number): void {
     // Le budget de l'image court dès maintenant : le recalcul du champ de vision (changement de chunk) en fait partie.
     const start = performance.now();
     this.fluidUniforms.uTime.value = start / 1000;
@@ -493,7 +505,14 @@ export class ChunkRenderer {
     let fluid: THREE.Mesh | undefined;
     let tops: Map<number, FluidTop> | undefined;
     let drains: Map<number, Drain> | undefined;
-    let descents: Map<number, number> | undefined;
+    if (this.puddles.size > 0) {
+      this.puddles.applied(cx, cy, cz, performance.now() / 1000);
+      for (const [x, y, z] of this.puddles.sunk(cx, cy, cz))
+        for (let i = 0; i < 4; i++) {
+          const corner = ((y * 17 + z + (i >> 1)) * 17 + x + (i & 1)) * 2;
+          if (previous?.has(corner)) previous.set(corner, { prev: y, cur: y, birth: 0, pace: 1, sheet: true });
+        }
+    }
     if (data.fluid) {
       const n = data.fluid.tops.length;
       const aPrev = new Float32Array(n);
@@ -503,11 +522,12 @@ export class ChunkRenderer {
       const aSheet = data.fluid.sheets.map((sheet) => (sheet === 1 ? SHEET_MORPH_SECONDS : 0));
       const now = performance.now() / 1000;
       tops = new Map();
+      if (this.puddles.size > 0) this.calm(data.fluid, cx, cy, cz);
       const followers: number[] = [];
       const fixed: number[] = [];
       /** Coins nouveaux d'une nappe, et ceux qui portent une chute (elle n'a pas de front). */
       const fresh = new Set<number>();
-      const falls = new Set<number>();
+      const curtains = new Set<number>();
       for (let i = 0; i < n; i++) {
         const k = data.fluid.tops[i]!;
         const y = data.fluid.positions[i * 3 + 1]!;
@@ -527,8 +547,8 @@ export class ChunkRenderer {
         const hung = k >= HANG_KEY;
         const sheet = data.fluid.sheets[i] === 1;
         aTop[i] = hung ? 2 : 1;
-        if (hung) falls.add((k - HANG_KEY) * 2 + hot);
-        else if (data.fluid.flows[i * 3 + 2] === FALLING) falls.add(k * 2 + hot);
+        if (hung) curtains.add((k - HANG_KEY) * 2 + hot);
+        else if (data.fluid.flows[i * 3 + 2] === FALLING) curtains.add(k * 2 + hot);
         let top = tops.get(k * 2 + hot);
         if (!top) {
           // Coin neuf à la limite d'un chunk : le voisin l'affiche peut-être déjà, l'eau en part, sinon une fente le temps du mouvement.
@@ -553,9 +573,10 @@ export class ChunkRenderer {
           tops.set(k * 2 + hot, top);
         }
       }
-      for (const key of falls) fresh.delete(key);
+      for (const key of curtains) fresh.delete(key);
       const shown = (corner: number, hot: number) => previous?.get(corner * 2 + hot) ?? this.neighbourTop(cx, cy, cz, corner, hot);
       spread(data.fluid, tops, fresh, shown, now);
+      if (this.puddles.size > 0) this.delayRises(tops, previous, cx, cy, cz, now);
       const follow = (i: number, top: FluidTop): void => {
         aTop[i] ||= 1;
         aBirth[i] = top.birth;
@@ -583,10 +604,7 @@ export class ChunkRenderer {
         if (top?.from) follow(i, top);
       }
       drains = drain(data.fluid, old?.drains, shown, now, previous !== undefined || existed, { aPrev, aBirth, aTop, aSlide });
-      if (this.world.hasFalls) {
-        const falling = (x: number, y: number, z: number) => this.world.falling(cx * CHUNK_SIZE + x, cy * CHUNK_SIZE + y, cz * CHUNK_SIZE + z);
-        descents = fall(data.fluid, falling, old?.descents, tops, now, { aPrev, aBirth, aTop, aSlide, aSheet });
-      }
+      if (this.puddles.size > 0) this.hidePuddles(data.fluid, cx, cy, cz);
       const fg = new THREE.BufferGeometry();
       fg.setAttribute("position", new THREE.BufferAttribute(data.fluid.positions, 3));
       fg.setAttribute("normal", new THREE.BufferAttribute(data.fluid.normals, 3));
@@ -607,7 +625,7 @@ export class ChunkRenderer {
       this.scene.add(fluid);
     }
     if (data.faceCount === 0) {
-      this.store(key, { cx, cy, cz, mesh: null, ...(fluid ? { fluid } : {}), ...(tops ? { tops } : {}), ...(drains ? { drains } : {}), ...(descents ? { descents } : {}), place }, data.springs);
+      this.store(key, { cx, cy, cz, mesh: null, ...(fluid ? { fluid } : {}), ...(tops ? { tops } : {}), ...(drains ? { drains } : {}), place }, data.springs);
       return;
     }
 
@@ -623,7 +641,41 @@ export class ChunkRenderer {
     mesh.matrixAutoUpdate = false;
     this.place(mesh, cx, cy, cz, place);
     this.scene.add(mesh);
-    this.store(key, { cx, cy, cz, mesh, ...(fluid ? { fluid } : {}), ...(tops ? { tops } : {}), ...(drains ? { drains } : {}), ...(descents ? { descents } : {}), place }, data.springs);
+    this.store(key, { cx, cy, cz, mesh, ...(fluid ? { fluid } : {}), ...(tops ? { tops } : {}), ...(drains ? { drains } : {}), place }, data.springs);
+  }
+
+  /** Sous un bloc qui tombe dans de l'eau, la surface garde sa hauteur jusqu'à son entrée. */
+  private calm(fluid: NonNullable<MeshData["fluid"]>, cx: number, cy: number, cz: number): void {
+    for (let i = 0; i < fluid.tops.length; i++) {
+      const k = fluid.tops[i]!;
+      const y = fluid.positions[i * 3 + 1]!;
+      if (k < 0 || k >= HANG_KEY || !Number.isInteger(y)) continue;
+      const height = this.puddles.calm(cx * CHUNK_SIZE + fluid.positions[i * 3]!, cy * CHUNK_SIZE + y, cz * CHUNK_SIZE + fluid.positions[i * 3 + 2]!);
+      if (height !== undefined) fluid.positions[i * 3 + 1] = height - cy * CHUNK_SIZE;
+    }
+  }
+
+  /** Près d'un bloc qui s'enfonce, les surfaces qui changent suivent son entrée dans l'eau. */
+  private delayRises(tops: Map<number, FluidTop>, previous: ReadonlyMap<number, FluidTop> | undefined, cx: number, cy: number, cz: number, now: number): void {
+    for (const [key, top] of tops) {
+      if (top.birth !== now) continue;
+      const corner = Math.floor(key / 2);
+      const rise = this.puddles.rise(cx * CHUNK_SIZE + (corner % 17), cy * CHUNK_SIZE + Math.floor(corner / (17 * 17)), cz * CHUNK_SIZE + (Math.floor(corner / 17) % 17), now);
+      if (!rise) continue;
+      top.birth = rise.birth;
+      top.seconds = rise.seconds;
+      // En attendant le contact, une couche neuve reste à la hauteur que montrait la surface du dessous.
+      const under = previous?.get(key - 17 * 17 * 2);
+      if (under && under.cur < top.prev) top.prev = morphed(under, now);
+    }
+  }
+
+  /** Les faces d'eau d'une chute ou d'une flaque ne sont pas dessinées (triangles nuls) : leur maillage animé les remplace. */
+  private hidePuddles(fluid: NonNullable<MeshData["fluid"]>, cx: number, cy: number, cz: number): void {
+    for (let i = 0; i < fluid.tops.length; i += 4) {
+      const [x, y, z] = faceCell(fluid, i);
+      if (this.puddles.hide(cx * CHUNK_SIZE + x, cy * CHUNK_SIZE + y, cz * CHUNK_SIZE + z)) fluid.indices.fill(i, (i / 4) * 6, (i / 4) * 6 + 6);
+    }
   }
 
   private store(key: Key, e: Entry, springs: Uint16Array | undefined): void {

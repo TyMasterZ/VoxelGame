@@ -27,7 +27,7 @@ function make(from?: World, preset: Preset[] = []) {
   });
   for (const key of from?.editedChunkKeys() ?? []) {
     const [cx, cy, cz] = key.split(",").map(Number) as [number, number, number];
-    world.restoreChunkEdits(cx, cy, cz, from!.chunkEdits(key));
+    world.restoreChunkEdits(cx, cy, cz, from!.savedEdits(key));
   }
   const engine = new FluidEngine(world, { cuveSpeed: 1 });
   const set = (x: number, y: number, z: number, id: number) => world.setBlock(x, y, z, id);
@@ -90,17 +90,88 @@ describe("flaque", () => {
     expect(t.engine.water.work).toEqual(work);
   });
 
-  test("un mur tronque sans report ; au-dessus du vide, rien", () => {
+  test("un mur tronque sans report ; la case au-dessus du vide tombe avec son niveau", () => {
     const t = make();
     t.set(1, 0, 0, t.stone);
     t.set(0, -1, 1, AIR);
+    t.set(0, -2, 1, t.stone);
     t.set(0, 0, 0, t.water);
     t.beat(2);
-    expect(t.layer()).toEqual({ "0,0": 4, "-1,0": 2, "0,-1": 2, "1,-1": 1, "-1,1": 1, "-1,-1": 1 });
+    // Le coin (1, 1) est atteint par le côté au-dessus du vide.
+    expect(t.layer()).toEqual({ "0,0": 4, "-1,0": 2, "0,-1": 2, "1,-1": 1, "-1,1": 1, "-1,-1": 1, "1,1": 1 });
     expect(t.world.getBlock(1, 0, 0)).toBe(t.stone);
-    expect(t.level(0, -1, 1)).toBe(0);
+    expect(t.level(0, -1, 1)).toBe(2);
     t.rest();
     expect(t.volume()).toBe(0);
+  });
+
+  /** Palier : le sol sous x >= 1 est retiré sur `depth` blocs ; un autre sol se trouve dessous. */
+  const ledge = (t: ReturnType<typeof make>, depth: number, open: (x: number, z: number) => boolean = (x) => x >= 1) => {
+    for (let z = -3; z <= 3; z++)
+      for (let x = -3; x <= 3; x++) {
+        if (!open(x, z)) continue;
+        t.set(x, -1, z, AIR);
+        t.set(x, -1 - depth, z, t.stone);
+      }
+  };
+
+  test.each([1, 2, 6])("palier de %i : un bloc par battement, puis le carré 3 x 3 en deux niveaux, au plus 16 en tout", (depth) => {
+    const t = make();
+    ledge(t, depth);
+    t.set(0, 0, 0, t.water);
+    let most = 0;
+    for (let i = 0; i < 4 + depth; i++) {
+      t.beat();
+      most = Math.max(most, t.volume());
+      if (i === 0) expect([t.level(1, 0, 0), t.level(1, -1, 0)]).toEqual([2, 0]);
+      if (i === 1) expect([t.level(1, 0, 0), t.level(1, -1, 0), t.level(1, 0, 1)]).toEqual([0, 2, 1]);
+    }
+    expect(most).toBe(16);
+    expect([-1, 0, 1].map((z) => t.level(1, -depth, z))).toEqual([1, 2, 1]);
+    expect(Object.keys(t.layer()).filter((c) => c.startsWith("1,"))).toEqual([]);
+    t.rest();
+    expect(t.volume()).toBe(0);
+  });
+
+  test.each([
+    ["à l'angle d'un palier", (x: number, z: number) => x >= 1 || z >= 1, 5],
+    ["sur un pilier", (x: number, z: number) => x !== 0 || z !== 0, 8],
+  ] as const)("%s : les parts au-dessus du vide tombent", (_, open, parts) => {
+    const t = make();
+    ledge(t, 3, open);
+    t.set(0, 0, 0, t.water);
+    t.beat(5);
+    expect(Object.keys(t.layer(-3))).toHaveLength(parts);
+    expect(Object.keys(t.layer())).toHaveLength(9 - parts);
+    expect(t.volume()).toBeLessThanOrEqual(16);
+    t.rest();
+    expect(t.volume()).toBe(0);
+  });
+
+  test("deux blocs voisins au bord : une case commune garde la part la plus haute", () => {
+    const t = make();
+    ledge(t, 4);
+    t.set(0, 0, 0, t.water);
+    t.set(0, 0, 1, t.water);
+    t.beat(2);
+    // Le coin de chaque flaque tombe dans la case du côté de l'autre.
+    expect([t.level(1, -1, 0), t.level(1, -1, 1)]).toEqual([2, 2]);
+    t.rest();
+    expect(t.volume()).toBe(0);
+  });
+
+  test("rechargement pendant la chute des parts : le reste se retire, rien n'est créé", () => {
+    const t = make();
+    ledge(t, 6);
+    t.set(0, 0, 0, t.water);
+    t.beat(3);
+    const saved = make(t.world);
+    const before = saved.volume();
+    for (let i = 0; i < 100 * BEAT_STEPS; i++) {
+      saved.engine.step(2048, [[0, 0, 0]]);
+      expect(saved.volume()).toBeLessThanOrEqual(before);
+    }
+    expect(saved.volume()).toBe(0);
   });
 
   test("posé dans le vide : un bloc par battement, puis la flaque", () => {
@@ -127,7 +198,7 @@ describe("flaque", () => {
     expect(t.volume()).toBe(0);
   });
 
-  test("sur le dessus d'une paroi de cuve : rien dans la cuve", () => {
+  test("sur le dessus d'une paroi de cuve : les parts au-dessus de l'intérieur vont à son volume", () => {
     const t = make();
     for (let x = -1; x <= 2; x++) for (let z = -1; z <= 2; z++) {
       const inside = x >= 0 && x <= 1 && z >= 0 && z <= 1;
@@ -135,11 +206,12 @@ describe("flaque", () => {
     }
     t.beat(10);
     t.set(-1, 1, 0, t.water);
-    t.beat(2);
-    expect(t.level(-1, 1, 0)).toBe(4);
-    for (const [x, z] of [[0, 0], [0, 1], [1, 0]] as const) expect([t.level(x, 0, z), t.level(x, 1, z)]).toEqual([0, 0]);
+    t.beat(8);
+    const inside = () => [0, 1].flatMap((x) => [0, 1].map((z) => t.level(x, 0, z) + t.level(x, 1, z))).reduce((a, b) => a + b, 0);
+    // Le côté (2) et le coin (1) qui dominent l'intérieur.
+    expect(inside()).toBe(3);
     t.rest();
-    expect(t.volume()).toBe(0);
+    expect(inside()).toBe(3);
   });
 
   test("plusieurs blocs : le plus haut niveau par case, puis tout disparaît", () => {

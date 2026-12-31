@@ -1,6 +1,8 @@
 /**
  * Bloc d'eau posé (16/16, sans source) : il tombe d'un bloc par battement, s'étale en flaque sur son appui (16, puis 8 et 2, puis 4, 2 et 1),
- * reste environ 1 s et disparaît, centre d'abord. Rien n'est sauvegardé : au rechargement, ce qui reste se retire comme toute eau sans source.
+ * reste environ 1 s et disparaît, centre d'abord. Une case de la flaque sans appui s'en détache : elle tombe avec son niveau, d'un bloc par
+ * battement, jusqu'au premier appui, y reste environ 1 s et disparaît. Rien n'est sauvegardé : au rechargement, ce qui reste se retire comme toute
+ * eau sans source.
  */
 import { FLUID_LEVELS } from "../blocks";
 import { decode, HORIZONTAL, keyOf } from "../cellKey";
@@ -22,6 +24,10 @@ const SHAPES: readonly Shape[] = [
 ];
 
 export const puddleShape = (age: number): Shape | undefined => SHAPES[age];
+
+/** Battements qu'une part tombée reste sur son appui, et blocs qu'elle peut tomber au plus. */
+export const PART_STAY = 4;
+export const PART_FALL_MAX = 64;
 
 /**
  * Cases d'une flaque et leur niveau. `open` : la case peut recevoir la flaque. Une case fermée tronque la forme, sans report ; un coin n'est
@@ -46,6 +52,8 @@ export function spread(x: number, z: number, [center, side, corner]: Shape, open
 export interface PuddleHost {
   canon(x: number, z: number): { x: number; z: number } | null;
   contains(y: number): boolean;
+  /** Vrai si le chunk de la case est chargé. */
+  loaded(x: number, y: number, z: number): boolean;
   nature(x: number, y: number, z: number): Nature;
   /** Niveau d'eau alimentée, ou 0. */
   level(x: number, y: number, z: number): number;
@@ -62,21 +70,27 @@ export interface PuddleHost {
 }
 
 export class Puddles {
-  /** Blocs posés, par case de leur centre : âge de la flaque, eau que le bloc a remplacée, et la part qui n'était pas d'une flaque. */
-  private readonly drops = new Map<number, { age: number; replaced: number; real: number }>();
+  /**
+   * Blocs posés, par case de leur centre : âge de la flaque, eau que le bloc a remplacée, la part qui n'était pas d'une flaque, et les cases
+   * (bits des 3 × 3) qui s'en sont détachées.
+   */
+  private readonly drops = new Map<number, { age: number; replaced: number; real: number; gone: number }>();
+  /** Parts détachées d'une flaque : leur niveau, les blocs tombés et les battements passés sur un appui. */
+  private readonly parts = new Map<number, { level: number; fell: number; rest: number }>();
   /** Cases écrites par les flaques et leur niveau : le calcul des nappes n'y touche pas. */
   private readonly cells = new Map<number, number>();
 
   constructor(private readonly host: PuddleHost, private readonly max: number) {}
 
   get size(): number {
-    return this.drops.size + this.cells.size;
+    return this.drops.size + this.parts.size + this.cells.size;
   }
 
   /** Un bloc d'eau vient d'être posé, à la place d'une eau de niveau `replaced`. */
   add(key: number, replaced = 0): void {
     if (this.drops.size >= this.max && !this.drops.has(key)) return;
-    this.drops.set(key, { age: 0, replaced, real: this.cells.has(key) ? 0 : replaced });
+    this.drops.set(key, { age: 0, replaced, real: this.cells.has(key) ? 0 : replaced, gone: 0 });
+    this.parts.delete(key);
     this.cells.set(key, FLUID_LEVELS);
   }
 
@@ -90,6 +104,13 @@ export class Puddles {
     return this.cells.has(key);
   }
 
+  /** Vrai pour une eau de flaque en train de tomber : elle n'est pas enregistrée, rien ne doit en couler au rechargement. */
+  airborne(key: number): boolean {
+    if (!this.cells.has(key)) return false;
+    const [x, y, z] = decode(key);
+    return this.host.nature(x, y - 1, z) !== "sol";
+  }
+
   release(key: number): void {
     this.cells.delete(key);
   }
@@ -98,7 +119,10 @@ export class Puddles {
     if (this.size === 0) return;
     const wanted = new Map<number, number>();
     // Du plus bas au plus haut : des blocs empilés descendent ensemble.
-    for (const key of [...this.drops.keys()].sort((a, b) => decode(a)[1] - decode(b)[1])) this.advance(key, wanted);
+    for (const key of [...this.drops.keys(), ...this.parts.keys()].sort((a, b) => decode(a)[1] - decode(b)[1])) {
+      if (this.drops.has(key)) this.advance(key, wanted);
+      else if (this.parts.has(key)) this.sink(key, wanted);
+    }
     for (const key of new Set([...this.cells.keys(), ...wanted.keys()])) this.apply(key, wanted.get(key) ?? 0);
   }
 
@@ -106,7 +130,9 @@ export class Puddles {
   private advance(key: number, wanted: Map<number, number>): void {
     const host = this.host;
     const [x, y, z] = decode(key);
-    const { age, replaced, real } = this.drops.get(key)!;
+    const drop = this.drops.get(key)!;
+    const { age, replaced, real } = drop;
+    let { gone } = drop;
     const mine = this.cells.get(key);
     const keep = (at: number, level: number): void => void wanted.set(at, Math.max(level, wanted.get(at) ?? 0));
     const end = (): void => void this.drops.delete(key);
@@ -148,20 +174,88 @@ export class Puddles {
       const leaving = this.cells.has(next) && !this.drops.has(next) && !wanted.has(next);
       if (below || (host.level(x, y - 1, z) > 0 && !leaving)) return end();
       this.drops.delete(key);
-      this.drops.set(next, { age: 0, replaced: 0, real: 0 });
+      this.drops.set(next, { age: 0, replaced: 0, real: 0, gone: 0 });
       return keep(next, FLUID_LEVELS);
     }
     const shape = puddleShape(age + 1);
     if (!shape) return end();
-    this.drops.set(key, { age: age + 1, replaced, real });
+    // Un côté au-dessus du vide est ouvert : la flaque y va, et en tombe. Seul un mur la tronque.
     const open = (ax: number, az: number): boolean => {
       const c = host.canon(ax, az);
-      return !!c && host.nature(c.x, y, c.z) === "vide" && host.nature(c.x, y - 1, c.z) === "sol" && host.cuve(c.x, y, c.z) === false;
+      return !!c && host.nature(c.x, y, c.z) === "vide" && host.cuve(c.x, y, c.z) !== undefined;
     };
     for (const [ax, az, level] of spread(x, z, shape, open)) {
       const c = host.canon(ax, az);
-      if (c) keep(keyOf(c.x, y, c.z), level);
+      const bit = 1 << ((az - z + 1) * 3 + ax - x + 1);
+      if (!c || gone & bit) continue;
+      const at = keyOf(c.x, y, c.z);
+      if (host.cuve(c.x, y, c.z)) {
+        // Sa part entre dans la cuve à son volume ; une case déjà mouillée qu'on enferme se retire, sans être versée deux fois.
+        if (!this.cells.has(at)) {
+          host.pour(at, level);
+          gone |= bit;
+        }
+      } else if (host.nature(c.x, y - 1, c.z) === "sol") keep(at, level);
+      else if (this.drops.size + this.parts.size < this.max) {
+        this.put(at, { level, fell: 0, rest: 0 });
+        gone |= bit;
+        keep(at, level);
+      }
     }
+    this.drops.set(key, { age: age + 1, replaced, real, gone });
+  }
+
+  /** Fait tomber une part d'un bloc, ou la laisse sur son appui. */
+  private sink(key: number, wanted: Map<number, number>): void {
+    const host = this.host;
+    const [x, y, z] = decode(key);
+    const part = this.parts.get(key)!;
+    const mine = this.cells.get(key);
+    const keep = (at: number): void => void wanted.set(at, Math.max(part.level, wanted.get(at) ?? 0));
+    const end = (): void => void this.parts.delete(key);
+    if (host.nature(x, y, z) !== "vide" || (mine !== undefined ? host.level(x, y, z) !== mine : host.level(x, y, z) > 0)) return end();
+    const inside = host.cuve(x, y, z);
+    const fed = host.sourced(x, y, z);
+    if (inside === undefined || fed === undefined) return keep(key);
+    if (inside) {
+      this.cells.delete(key);
+      host.write(key, 0);
+      host.pour(key, part.level);
+      return end();
+    }
+    // L'eau d'une source arrive : le calcul ordinaire reprend la case.
+    if (fed) {
+      this.cells.delete(key);
+      host.wake(key);
+      return end();
+    }
+    if (!host.contains(y - 1) || !host.loaded(x, y - 1, z)) return end();
+    const under = host.nature(x, y - 1, z);
+    if (under === "sol") {
+      if (++part.rest <= PART_STAY) keep(key);
+      else end();
+      return;
+    }
+    // Un appui perdu après l'arrivée, une source dessous ou une chute trop longue : elle disparaît.
+    if (part.rest > 0 || under === "source" || part.fell >= PART_FALL_MAX) return end();
+    const below = host.cuve(x, y - 1, z);
+    if (below === undefined) return keep(key);
+    const next = keyOf(x, y - 1, z);
+    if (below) {
+      host.pour(next, part.level);
+      return end();
+    }
+    const leaving = this.cells.has(next) && !this.drops.has(next) && !this.parts.has(next) && !wanted.has(next);
+    // Sur une eau déjà là : absorbée.
+    if (host.level(x, y - 1, z) > 0 && !leaving) return end();
+    this.parts.delete(key);
+    this.put(next, { level: part.level, fell: part.fell + 1, rest: 0 });
+    keep(next);
+  }
+
+  /** Pose une part ; deux parts dans une case n'en font qu'une, la plus haute. */
+  private put(key: number, part: { level: number; fell: number; rest: number }): void {
+    if ((this.parts.get(key)?.level ?? 0) < part.level) this.parts.set(key, part);
   }
 
   private apply(key: number, level: number): void {

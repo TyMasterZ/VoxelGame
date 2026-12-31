@@ -59,6 +59,9 @@ const EDGE_HEIGHT = 2 / FLUID_LEVELS;
 /** Hauteur dessinée (fraction de case) de la surface libre d'une nappe qui remplit sa case : un peu sous le plafond. Rendu seulement. */
 export const WATER_TOP = 14 / 16;
 
+/** Bout d'un jet : de combien le dessus de la première case de la colonne descend, du côté du jet à l'autre (case). Rendu seulement. */
+export const JET_DROP = 10 / 16;
+
 const SIDES = [[1, 0], [-1, 0], [0, 1], [0, -1]] as const;
 
 /** Troisième composante de `flows` sur la paroi d'une chute : l'eau y descend. */
@@ -435,10 +438,43 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
     }
     return wet >= 2 && far;
   };
+  /** Vrai pour la première case de la colonne qui reçoit un jet allant vers (dx, dz) : la langue suspendue finit à son bord. */
+  const receives = (x: number, y: number, z: number, fluid: string, dx: number, dz: number): boolean => {
+    const here = fluidAt(x, y, z);
+    if (here?.fluid !== fluid || here.source || here.level !== FLUID_LEVELS || posed(x, y, z) || fluidAt(x, y + 1, z)) return false;
+    const [ux, uz] = [x - dx, z - dz];
+    const tongue = fluidAt(ux, y + 1, uz);
+    return tongue?.fluid === fluid && !tongue.source && tongue.level < FLUID_LEVELS && !posed(ux, y + 1, uz) && fluidAt(ux, y + 2, uz)?.fluid !== fluid;
+  };
+  /** Vrai si la langue d'un jet finit à ce coin : elle y descend jusqu'au sol de sa case, où commence la pente de la colonne. */
+  const arrives = (x: number, y: number, z: number, fluid: string): boolean =>
+    registry.fluidDef(fluid)?.sheet === true &&
+    [0, 1, 2, 3].some((k) =>
+      SIDES.some(([dx, dz]) => (dx !== 0 ? k & 1 : k >> 1) === (dx + dz > 0 ? 0 : 1) && receives(x - (k & 1), y - 1, z - (k >> 1), fluid, dx, dz)),
+    );
+  /** Vrai si ce coin est au bord opposé au jet d'une telle case : le dessus y plonge, dans le sens du jet. */
+  const dips = (x: number, y: number, z: number, fluid: string): boolean => {
+    if (registry.fluidDef(fluid)?.sheet !== true) return false;
+    let far = false;
+    for (let k = 0; k < 4; k++) {
+      const cx = x - (k & 1);
+      const cz = z - (k >> 1);
+      if (fluidAt(cx, y + 1, cz)?.fluid === fluid) return false;
+      for (const [dx, dz] of SIDES) {
+        if (!receives(cx, y, cz, fluid, dx, dz)) continue;
+        // Le coin est du côté (dx, dz) de la case ; sinon c'est le bord d'arrivée, qui reste en haut.
+        if ((dx !== 0 ? k & 1 : k >> 1) !== (dx + dz > 0 ? 1 : 0)) return false;
+        far = true;
+      }
+    }
+    return far;
+  };
   const cornerHeightOf = (x: number, y: number, z: number, fluid: string): number => {
     // Elle touche le bloc à ses quatre coins : sa surface ne s'arrête pas à la hauteur de ses voisines.
     if ([0, 1, 2, 3].some((k) => gushes(x - (k & 1), y, z - (k >> 1), fluid) || drowned(x - (k & 1), y, z - (k >> 1), fluid))) return 1;
     if (lands(x, y, z, fluid)) return 1;
+    if (dips(x, y, z, fluid)) return 1 - JET_DROP;
+    if (arrives(x, y, z, fluid)) return 0;
     const lip = crossesLip(x, y, z, fluid) || arches(x, y, z, fluid);
     if (!lip && (spills(x, y, z, fluid) || brink(x, y, z, fluid))) return 0;
     // Les deux couches se rejoignent au plafond de la case du bas : ni marche ni fente. Au bord d'une chute, l'eau étalée dessous, sous une

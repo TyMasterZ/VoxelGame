@@ -99,7 +99,7 @@ Chaque cellule garde un volume fractionnaire (en mémoire chez l'hôte) ; le blo
 
 De l'eau alimentée dont la source est coupée devient finie. Seules les traces de moins d'un demi-niveau s'évaporent. Niveau de la mer (y = 24) : l'eau d'une case juste au-dessus d'un lac ou de la mer est absorbée ; un bassin creusé par un joueur à cette hauteur garde la sienne.
 
-Un bloc d'eau posé (`base:water`, sans source) s'étale en flaque : 16/16, puis 8 au centre et 2 sur les quatre côtés, puis 4, 2 et 1 dans les coins ; au bout d'environ 1 s il disparaît, centre d'abord. Posé en l'air, il tombe d'abord ; dans une cuve, il ajoute 16/16 à son volume.
+Un bloc d'eau posé (`base:water`, sans source) s'étale en flaque : 16/16, puis 8 au centre et 2 sur les quatre côtés, puis 4, 2 et 1 dans les coins ; au bout d'environ 1 s il disparaît, centre d'abord. Posé en l'air, il tombe d'abord ; dans une cuve, il ajoute 16/16 à son volume. Au bord d'un vide, les cases de la flaque sans appui (2 sur un côté, 1 dans un coin) tombent d'un bloc tous les 5 pas, se posent dessous et disparaissent à leur tour après environ 1 s ; si elles arrivent dans une cuve, leur part s'ajoute à son volume. Au-delà de 64 blocs de chute, ou si la partie est rechargée pendant la chute, cette eau disparaît.
 
 Une source isolée montre à la surface une petite bosse et des bulles, qui s'effacent vers 4 blocs d'eau au-dessus d'elle (rendu seul, sans effet sur la simulation).
 
