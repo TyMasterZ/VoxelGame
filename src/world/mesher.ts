@@ -5,7 +5,7 @@ import { createFluidMesher, type FluidMesh } from "./fluidMesh";
 import { FACES, Floats, Indices, srgbToLinear } from "./meshBuffers";
 import { FLUID_REACH, type World } from "./world";
 
-export { DRAIN_KEY, FOLLOW_KEY, HANG_HUB_KEY, HANG_KEY, HUB_KEY, RIM_TOP } from "./fluidMesh";
+export { DRAIN_KEY, FOLLOW_KEY, HANG_HUB_KEY, HANG_KEY, HANG_STILL_KEY, HUB_KEY, RIM_FOOT, RIM_TOP } from "./fluidMesh";
 export { FALLING, JET_DROP, WATER_TOP } from "./fluidSurface";
 
 export interface MeshData {

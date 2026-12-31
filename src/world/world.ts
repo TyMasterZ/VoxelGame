@@ -31,7 +31,7 @@ export const GHOST_MS = 500;
 export const DRAIN_MS = 250;
 /** La surface d'un fluide se dessine d'après des cases situées jusqu'à cette distance de côté, et jusqu'à `FLUID_DEPTH` couches de là. */
 export const FLUID_REACH = 3;
-const FLUID_DEPTH = 3;
+const FLUID_DEPTH = 4;
 /** Délai entre les deux blocs d'une chute d'un bloc d'eau : ils arrivent ensemble (même pas de calcul, ou même message). */
 const FALL_MS = 100;
 /** Au plus de cases animées en train de se vider ; au-delà elles disparaissent sans glisser. */

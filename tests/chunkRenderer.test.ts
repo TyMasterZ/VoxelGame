@@ -200,12 +200,16 @@ describe("surface des fluides", () => {
     t.world.setBlock(2, 6, 2, water);
     t.world.setBlock(2, 5, 2, water);
     t.settle(8, 8);
-    // Le front gagne une case : son bas, arrondi, descend d'un bloc depuis là où il était, le reste ne bouge pas.
+    // Le front gagne une case : son bas, arrondi, descend d'un bloc depuis là où il était ; celui de la case du dessus finit sa descente avec lui.
     t.world.setBlock(2, 4, 2, water);
     t.settle(8, 8);
     expect(glides().filter(([from, to]) => from !== to)).not.toHaveLength(0);
     for (const [from, to] of glides()) {
       if (from === to) continue;
+      if (to === 5) {
+        expect(from).toBeCloseTo(5.3);
+        continue;
+      }
       expect(from - to).toBeCloseTo(1);
       expect(to).toBeGreaterThanOrEqual(4);
       expect(to).toBeLessThan(4.5);

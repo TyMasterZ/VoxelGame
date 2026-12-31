@@ -77,7 +77,7 @@ describe("eau dessinée d'un chunk à l'autre", () => {
     }
   });
 
-  test("le chunk voisin est remaillé pour une eau à trois cases ou trois couches de lui, pas plus loin", () => {
+  test("le chunk voisin est remaillé pour une eau à trois cases ou quatre couches de lui, pas plus loin", () => {
     const t = make();
     const water = t.world.registry.fluidBlock("base:water", 8);
     const dirtied = (x: number, y: number, z: number) => {
@@ -87,7 +87,7 @@ describe("eau dessinée d'un chunk à l'autre", () => {
     };
     expect(dirtied(2, 8, 8)).toContain("-1,0,0");
     expect(dirtied(3, 8, 8)).not.toContain("-1,0,0");
-    expect(dirtied(8, 13, 8)).toContain("0,1,0");
-    expect(dirtied(8, 12, 8)).not.toContain("0,1,0");
+    expect(dirtied(8, 12, 8)).toContain("0,1,0");
+    expect(dirtied(8, 11, 8)).not.toContain("0,1,0");
   });
 });

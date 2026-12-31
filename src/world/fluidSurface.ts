@@ -83,7 +83,10 @@ export function createSurface(registry: BlockRegistry, blockAt: (x: number, y: n
    * Mémorisée par fluide : la même hauteur est demandée par chaque face et chaque cellule qui touchent ce coin.
    */
   const corners = new Map<string, Float64Array>();
+  /** Vrai si le coin est hors du chunk : il n'est pas mémorisé. */
+  const outside = (x: number, z: number): boolean => x < 0 || z < 0 || x > CHUNK_SIZE || z > CHUNK_SIZE;
   const cornerHeight = (x: number, y: number, z: number, fluid: string): number => {
+    if (outside(x, z)) return cornerHeightOf(x, y, z, fluid);
     let memo = corners.get(fluid);
     if (!memo) corners.set(fluid, (memo = new Float64Array(CHUNK_SIZE * 17 * 17).fill(NaN)));
     const at = (y * 17 + z) * 17 + x;
@@ -334,6 +337,7 @@ export function createSurface(registry: BlockRegistry, blockAt: (x: number, y: n
    * eau posée au-dessus garde le plafond (colonne, chute, passage d'une couche à l'autre), à moins qu'elle repose sur un sol : ni marche ni fente.
    */
   const drawnHeight = (x: number, y: number, z: number, fluid: string): number => {
+    if (outside(x, z)) return drawnHeightOf(x, y, z, fluid);
     let memo = drawn.get(fluid);
     if (!memo) drawn.set(fluid, (memo = new Float64Array(CHUNK_SIZE * 17 * 17).fill(NaN)));
     const at = (y * 17 + z) * 17 + x;

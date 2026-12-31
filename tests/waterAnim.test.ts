@@ -943,13 +943,17 @@ describe("rideau et nappe du pied", () => {
     play(t, 6000, (time) => {
       const triangles = detailed(t);
       const outside = triangles.filter((tri) => !onLedge(tri));
-      // Le pan du rideau a des normales relevées ; la nappe, des normales droites ou à plat.
-      const hung = (tri: Triangle) => tri.normals.some((n) => n[1] > 0.01 && n[1] < 0.999);
+      // Le pan du rideau a des normales relevées et le dessous de son front regarde vers le bas ; la nappe, des normales droites ou à plat.
+      const hung = (tri: Triangle) => tri.normals.some((n) => n[1] < 0 || (n[1] > 0.01 && n[1] < 0.999));
       // Sous le dessus du palier : les parois de la flaque, là-haut, ne sont pas la nappe.
       const foot = outside.filter((tri) => !hung(tri) && tri.points.every((p) => p[1] < 1.2));
       const curtain = outside.filter(hung);
       for (const tri of triangles.filter(flat)) {
-        if (tri.points[0]![1] < 1.001 && tri.normals[0]![1] < 0) continue;
+        // Le dessous du front du rideau, à toute hauteur, regarde vers le bas.
+        if (tri.normals.some((n) => n[1] < 0)) {
+          expect(up(tri), `dessous à l'envers à ${time}`).toBeLessThan(1e-9);
+          continue;
+        }
         expect(up(tri), `dessus à l'envers à ${time}`).toBeGreaterThan(-1e-9);
         if (tri.normals[0]![1] > 0.999) colors.add(tri.color);
       }

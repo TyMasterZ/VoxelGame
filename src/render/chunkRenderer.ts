@@ -5,7 +5,8 @@ import { IDENTITY, type ChunkRef, type Placement } from "../world/topology";
 import { HANG_KEY, meshChunk, type MeshData } from "../world/mesher";
 import type { AreaChunk } from "../world/meshJob";
 import type { World } from "../world/world";
-import { animate, morphed, SHADER_SECONDS, type FluidMotion, type FluidTop } from "./fluidFront";
+import { animate, morphed, remember, SHADER_SECONDS, type FluidMotion, type FluidTop } from "./fluidFront";
+import { seal, VEIL } from "./fluidSeal";
 import { PuddleSheet } from "./puddleSheet";
 import type { MeshPool } from "./meshPool";
 
@@ -203,14 +204,16 @@ export class ChunkRenderer {
           if (aTop > 0.5) {
             transformed.y = mix(aPrev, transformed.y, aSheet > 0.0 ? k : k * k * (3.0 - 2.0 * k));
             vec4 wp = modelMatrix * vec4(transformed, 1.0);
-            if (aTop < 1.5) {
+            if (aTop < 1.5 || abs(aTop - ${VEIL.toFixed(1)}) < 0.5) {
               // L'ondulation s'éteint aux hauteurs entières (plafond / fond de case) : là, la surface rejoint des sommets fixes et ne doit pas s'en écarter.
               float fr = fract(transformed.y + 0.0005);
               float calm = smoothstep(0.0, 0.08, min(fr, 1.0 - fr));
               transformed.y += calm * 0.02 * (sin(wp.x * 1.7 + uTime * 1.3 * pace) + sin(wp.z * 2.1 - uTime * 1.7 * pace + wp.x * 0.6));
             }
           }`,
-        );
+        )
+        // Une face provisoire disparaît quand ses sommets sont arrivés : ils passent tous derrière l'œil.
+        .replace("#include <project_vertex>", `#include <project_vertex>\nif (aTop > ${(VEIL - 0.5).toFixed(1)}) {\n  vFlow = vec3(0.0);\n  if (uTime >= aFlow.x) gl_Position = vec4(0.0, 0.0, -2.0, 1.0);\n}`);
       shader.fragmentShader = shader.fragmentShader.replace("#include <common>", `#include <common>\n${CURRENT_GLSL}`).replace("#include <color_fragment>", "#include <color_fragment>\ndiffuseColor = withCurrent(diffuseColor);")
         // La lave luit : sa couleur s'ajoute à la lumière reçue.
         .replace("#include <emissivemap_fragment>", "#include <emissivemap_fragment>\nif (vTrait < 0.0) totalEmissiveRadiance += 0.6 * diffuseColor.rgb;");
@@ -549,23 +552,31 @@ export class ChunkRenderer {
         posed.length > 0 ? (tops) => posed.forEach((p) => this.delayRises(p, tops, previous, cx, cy, cz, now)) : undefined,
       );
       motion = animated.motion;
-      const { aPrev, aBirth, aTop, aSheet, aSlide } = animated.attributes;
-      if (posed.length > 0) this.hidePuddles(posed, data.fluid, cx, cy, cz);
+      const blockOf = (x: number, y: number, z: number) => this.world.registry.get(this.world.getBlock(cx * CHUNK_SIZE + x, cy * CHUNK_SIZE + y, cz * CHUNK_SIZE + z));
+      const { fluid: surface, attributes, rims } = seal(data.fluid, animated.attributes, now, {
+        rims: (dx, dz) => this.motionOf(cx + dx, cy, cz + dz)?.rims,
+        open: (x, y, z) => blockOf(x, y, z).transparent,
+        wet: (x, y, z) => blockOf(x, y, z).fluid !== undefined,
+      });
+      motion.rims = rims;
+      remember(motion, animated.leads, data.fluid, attributes);
+      const { aPrev, aBirth, aTop, aSheet, aSlide } = attributes;
+      if (posed.length > 0) this.hidePuddles(posed, surface, cx, cy, cz);
       const fg = new THREE.BufferGeometry();
-      fg.setAttribute("position", new THREE.BufferAttribute(data.fluid.positions, 3));
-      fg.setAttribute("normal", new THREE.BufferAttribute(data.fluid.normals, 3));
-      fg.setAttribute("color", new THREE.BufferAttribute(data.fluid.colors, 4));
+      fg.setAttribute("position", new THREE.BufferAttribute(surface.positions, 3));
+      fg.setAttribute("normal", new THREE.BufferAttribute(surface.normals, 3));
+      fg.setAttribute("color", new THREE.BufferAttribute(surface.colors, 4));
       fg.setAttribute("aPrev", new THREE.BufferAttribute(aPrev, 1));
       fg.setAttribute("aBirth", new THREE.BufferAttribute(aBirth, 1));
       fg.setAttribute("aTop", new THREE.BufferAttribute(aTop, 1));
-      fg.setAttribute("aFlow", new THREE.BufferAttribute(data.fluid.flows, 3));
-      fg.setAttribute("aTrait", new THREE.BufferAttribute(data.fluid.traits, 1));
+      fg.setAttribute("aFlow", new THREE.BufferAttribute(surface.flows, 3));
+      fg.setAttribute("aTrait", new THREE.BufferAttribute(surface.traits, 1));
       fg.setAttribute("aSheet", new THREE.BufferAttribute(aSheet, 1));
       fg.setAttribute("aSlide", new THREE.BufferAttribute(aSlide, 2));
-      fg.setIndex(new THREE.BufferAttribute(data.fluid.indices, 1));
+      fg.setIndex(new THREE.BufferAttribute(surface.indices, 1));
       fg.computeBoundingSphere();
-      const clear = opaqueLast(data.fluid);
-      const total = data.fluid.indices.length;
+      const clear = opaqueLast(surface);
+      const total = surface.indices.length;
       if (clear > 0 && clear < total) {
         fg.addGroup(0, clear, 0);
         fg.addGroup(clear, total - clear, 1);

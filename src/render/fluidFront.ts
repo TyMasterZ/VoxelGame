@@ -4,7 +4,8 @@
  * loin de tout bord, part d'un point. Le calcul de l'eau n'y change rien.
  */
 import { CHUNK_SIZE } from "../world/chunk";
-import { DRAIN_KEY, FALLING, FOLLOW_KEY, HANG_HUB_KEY, HANG_KEY, HUB_KEY, RIM_TOP, type MeshData } from "../world/mesher";
+import { DRAIN_KEY, FALLING, FOLLOW_KEY, HANG_HUB_KEY, HANG_KEY, HANG_STILL_KEY, HUB_KEY, RIM_TOP, type MeshData } from "../world/mesher";
+import type { FluidRims } from "./fluidSeal";
 
 /** État d'animation d'un sommet de surface : on glisse de `prev` à `cur` depuis `birth` (secondes). */
 export interface FluidTop {
@@ -77,6 +78,8 @@ export interface FluidMotion {
   wet: ReadonlySet<number>;
   at: number;
   before: { edges: Edge[]; wet: ReadonlySet<number> };
+  /** Sommets à la limite du chunk, une fois soudés (voir `fluidSeal.ts`). */
+  rims?: FluidRims;
 }
 
 /** Attributs d'animation de chaque sommet, lus par le shader. */
@@ -92,6 +95,12 @@ export interface FluidAttributes {
 const RECENT = 0.2;
 /** Distance maximale (cases) entre un point du nouveau contour et l'ancien bord dont il part. */
 const REACH = 1.75;
+/** Poids d'un départ du mauvais côté, face à un départ plus lointain. */
+const AGAINST = 4;
+/** Écart (case) entre les départs de deux points voisins du contour au-delà duquel ils ne viennent pas de la même rive. */
+const TORN = 1;
+/** Pente la plus forte du contour au départ. */
+const STEEP = 0.5;
 const LAYER = 17 * 17;
 const NOWHERE: ReadonlySet<number> = new Set();
 /** Clé d'un point du contour, au 1/1024 de case. */
@@ -112,12 +121,14 @@ interface Start {
   z: number;
   h: number;
   birth: number;
+  /** Vrai si l'eau se retire jusqu'au point. */
+  ebbs?: boolean;
 }
 
 /**
  * Anime le maillage `fluid` d'un chunk : relie chaque sommet à ce que l'écran montrait. `previous` : le mouvement du maillage précédent ;
  * `existed` : le chunk était déjà affiché, même sans eau ; `beside(dx, dz)` : le mouvement d'un chunk voisin ; `adjust` : retouche des états avant
- * leur écriture.
+ * leur écriture. `leads` : l'état que suit chaque sommet.
  */
 export function animate(
   fluid: Fluid,
@@ -126,7 +137,7 @@ export function animate(
   beside: (dx: number, dz: number) => FluidMotion | undefined,
   now: number,
   adjust?: (tops: Map<number, FluidTop>) => void,
-): { motion: FluidMotion; attributes: FluidAttributes } {
+): { motion: FluidMotion; attributes: FluidAttributes; leads: readonly (FluidTop | undefined)[] } {
   const n = fluid.tops.length;
   const { positions, normals } = fluid;
   const attributes: FluidAttributes = {
@@ -135,6 +146,12 @@ export function animate(
     aTop: new Float32Array(n),
     aSheet: fluid.sheets.map((sheet) => (sheet === 1 ? SHEET_MORPH_SECONDS : 0)),
     aSlide: new Float32Array(n * 2),
+  };
+  /** Couche de la case à laquelle appartient la face du sommet ; pour un point du contour, celle du sol où il est, même s'il touche le plafond de sa case. */
+  const layerOf = (i: number): number => {
+    const own = Math.floor(fluid.cells[i >> 2]! / (CHUNK_SIZE * CHUNK_SIZE));
+    const y = positions[i * 3 + 1]!;
+    return fluid.tops[i]! >= RIM_TOP && y !== own + 1 ? Math.floor(y) : own;
   };
   const tops = new Map<number, FluidTop>();
   const wet: ReadonlySet<number> = new Set(fluid.wet);
@@ -164,26 +181,37 @@ export function animate(
 
   /** Le point le plus proche de (x, z) sur le bord affiché de la couche, parmi ceux qui regardent du même côté que lui (`facing`, unitaire, si c'est un bord). */
   const nearest = (x: number, z: number, layer: number, hot: number, facing?: readonly [number, number]): Start | undefined => {
-    let best: Start | undefined;
-    let least = Infinity;
+    const near: (Start & { distance: number; turned: number; out: number })[] = [];
+    /** Le bord le plus proche, où qu'il regarde : le point était-il dans l'eau (elle se retire jusqu'à lui) ou dehors (elle arrive) ? */
+    let closest = Infinity;
+    let inside = false;
     for (let dx = x < REACH ? -1 : 0; dx <= (x > CHUNK_SIZE - REACH ? 1 : 0); dx++)
       for (let dz = z < REACH ? -1 : 0; dz <= (z > CHUNK_SIZE - REACH ? 1 : 0); dz++) {
         const [ox, oz] = [dx * CHUNK_SIZE, dz * CHUNK_SIZE];
         for (const e of shownBeside(dx, dz)?.edges ?? []) {
           const turned = facing ? 1 - e.nx * facing[0] - e.nz * facing[1] : 0;
-          if (e.layer !== layer || e.hot !== hot || turned > 1) continue;
+          if (e.layer !== layer || e.hot !== hot) continue;
           const [ex, ez] = [e.bx - e.ax, e.bz - e.az];
           const length = ex * ex + ez * ez;
           const t = length > 0 ? Math.min(1, Math.max(0, ((x - ox - e.ax) * ex + (z - oz - e.az) * ez) / length)) : 0;
           const [px, pz] = [e.ax + ex * t + ox, e.az + ez * t + oz];
           const distance = Math.hypot(px - x, pz - z);
-          // À peu près aussi loin, le tronçon qui regarde du même côté l'emporte : une pointe suit la pointe.
-          const cost = distance * (1 + 2 * turned);
-          if (distance >= REACH || cost >= least) continue;
-          least = cost;
-          best = { x: px, z: pz, h: e.ah + (e.bh - e.ah) * t, birth: Math.max(e.a?.birth ?? 0, e.b?.birth ?? 0) };
+          if (distance >= REACH) continue;
+          if (distance < closest) [closest, inside] = [distance, (x - px) * e.nx + (z - pz) * e.nz < 0];
+          if (turned > 1) continue;
+          near.push({ x: px, z: pz, h: e.ah + (e.bh - e.ah) * t, birth: Math.max(e.a?.birth ?? 0, e.b?.birth ?? 0), distance, turned, out: facing ? (px - x) * facing[0] + (pz - z) * facing[1] : 0 });
         }
       }
+    let best: Start | undefined;
+    let least = Infinity;
+    for (const s of near) {
+      // À peu près aussi loin, le tronçon qui regarde du même côté l'emporte : une pointe suit la pointe. Une eau qui se retire part de sa rive, une
+      // eau qui avance de derrière : sinon deux points voisins viendraient de deux rives opposées.
+      const cost = s.distance * (1 + 2 * s.turned) + AGAINST * Math.max(0, inside ? -s.out : s.out);
+      if (cost >= least) continue;
+      least = cost;
+      best = { x: s.x, z: s.z, h: s.h, birth: s.birth, ebbs: inside };
+    }
     return best;
   };
   const wasWet = (x: number, layer: number, z: number, hot: number): boolean => {
@@ -246,7 +274,9 @@ export function animate(
   for (let i = 0; i < n; i++) {
     const k = fluid.tops[i]!;
     if (k < 0 || k >= FOLLOW_KEY) continue;
-    if (k >= HANG_KEY) curtains.add((k - HANG_KEY) * 2 + hotOf(i));
+    if (k >= HANG_STILL_KEY) curtains.add((k - HANG_STILL_KEY) * 2 + hotOf(i));
+    else if (k >= HANG_HUB_KEY) continue;
+    else if (k >= HANG_KEY) curtains.add((k - HANG_KEY) * 2 + hotOf(i));
     else {
       present.add(k * 2 + hotOf(i));
       if (fluid.flows[i * 3 + 2] === FALLING) curtains.add(k * 2 + hotOf(i));
@@ -257,12 +287,20 @@ export function animate(
   const facings = new Map<number, readonly [number, number]>();
   for (let i = 0; i < n; i++) {
     if (fluid.tops[i] !== RIM_TOP || normals[i * 3 + 1] !== 0) continue;
-    const key = rimKey(positions[i * 3]!, Math.floor(positions[i * 3 + 1]!), positions[i * 3 + 2]!) * 2 + hotOf(i);
+    const key = rimKey(positions[i * 3]!, layerOf(i), positions[i * 3 + 2]!) * 2 + hotOf(i);
     const known = facings.get(key) ?? [0, 0];
     facings.set(key, [known[0]! + normals[i * 3]!, known[1]! + normals[i * 3 + 2]!]);
   }
   for (const [key, [fx, fz]] of facings) facings.set(key, [fx / (Math.hypot(fx, fz) || 1), fz / (Math.hypot(fx, fz) || 1)]);
 
+  /** Vrai si une chute déjà affichée passait à ce coin. */
+  const fell = (x: number, layer: number, z: number, hot: number): boolean =>
+    [HANG_KEY, HANG_STILL_KEY].some((base) => {
+      const keyAt = (cx: number, cz: number): number => (layer * 17 + cz) * 17 + cx + base;
+      return previous?.tops.has(keyAt(x, z) * 2 + hot) || twin(x, z, keyAt, hot) !== undefined;
+    });
+  /** Points où l'eau se retire. */
+  const ebbing = new Set<FluidTop>();
   /** État d'un sommet jamais vu : (x, y, z) sa place, `k` sa clé. */
   const born = (i: number, k: number, x: number, y: number, z: number): FluidTop => {
     const sheet = fluid.sheets[i] === 1;
@@ -273,6 +311,7 @@ export function animate(
       if (!s) return false;
       top.from = [s.x - x, s.z - z];
       top.prev = s.h;
+      if (s.ebbs) ebbing.add(top);
       top.seconds = glideFor(s.birth, now, top.pace);
       return true;
     };
@@ -280,13 +319,19 @@ export function animate(
       const [cx, cz] = [Math.floor(x), Math.floor(z)];
       // Le milieu d'une case déjà mouillée, ou d'une colonne dont la case du dessus vient de se vider.
       const height = k >= RIM_TOP ? undefined : wasWet(cx, layer, cz, hot) ? heightAt(cx, layer, cz, hot) : !isWet(cx, layer + 1, cz, hot) && wasWet(cx, layer + 1, cz, hot) ? heightAt(cx, layer + 1, cz, hot) : undefined;
+      const facing = k >= RIM_TOP ? facings.get(rimKey(x, layer, z) * 2 + hot) : undefined;
+      // L'eau qui passe au-dessus d'une surface la couvre d'emblée et monte depuis elle : en glissant, elle laisserait la case du dessous ouverte.
+      const [ux, uz] = [Math.floor(x - 0.01 * (facing?.[0] ?? 0)), Math.floor(z - 0.01 * (facing?.[1] ?? 0))];
+      if (k >= RIM_TOP && y === layer + 1 && Number.isInteger(x) && Number.isInteger(z) && fell(x, layer, z, hot)) return top;
+      const covered = height === undefined && !wasWet(ux, layer, uz, hot) && wasWet(ux, layer - 1, uz, hot) && !isWet(ux, layer - 1, uz, hot) ? heightAt(ux, layer - 1, uz, hot) : undefined;
       if (height !== undefined) top.prev = height;
-      else if (!from(start(x, z, layer, hot, k >= RIM_TOP ? facings.get(rimKey(x, layer, z) * 2 + hot) : undefined))) top.prev = layer;
+      else if (covered !== undefined) top.prev = covered;
+      else if (!from(start(x, z, layer, hot, facing))) top.prev = layer;
       return top;
     }
     if (k >= HANG_KEY) {
       // Le dessous d'une chute part du dessous affiché un bloc plus haut, sinon du plafond ; sous une case déjà mouillée, il est déjà en place.
-      if (k < HANG_HUB_KEY ? previous?.tops.has((k - HANG_KEY) * 2 + hot) : previous?.wet.has((k - HANG_HUB_KEY) * 2 + hot)) return top;
+      if (k < HANG_HUB_KEY ? previous?.tops.has((k - HANG_KEY) * 2 + hot) || previous?.tops.has((k - HANG_KEY + HANG_STILL_KEY) * 2 + hot) : previous?.wet.has((k - HANG_HUB_KEY) * 2 + hot)) return top;
       const above = previous?.tops.get((k + (k >= HANG_HUB_KEY ? CHUNK_SIZE * CHUNK_SIZE : LAYER)) * 2 + hot);
       top.prev = above ? morphed(above, now) : layer + 1;
       return top;
@@ -300,6 +345,8 @@ export function animate(
     }
     // Une surface déjà au plafond (haut d'une chute qu'on coupe) y reste ; les autres montent depuis le fond de leur couche.
     if (sheet && fluid.full[i] === 1) return top;
+    // Au coin d'une chute déjà affichée, la surface qui s'y joint est en place.
+    if (sheet && y === layer + 1 && fell(x, layer, z, hot)) return top;
     top.prev = layer;
     if (!sheet) return top;
     // La surface qui passe à la couche au-dessus garde le rythme de celle du dessous, qu'elle couvre d'emblée : elle n'a pas de front.
@@ -308,8 +355,6 @@ export function animate(
     else if (!curtains.has(k * 2 + hot)) from(start(x, z, layer, hot));
     return top;
   };
-  /** Couche de la case à laquelle appartient la face du sommet ; pour un point du contour, celle du sol où il est. */
-  const layerOf = (i: number): number => (fluid.tops[i]! >= RIM_TOP ? Math.floor(positions[i * 3 + 1]!) : Math.floor(fluid.cells[i >> 2]! / (CHUNK_SIZE * CHUNK_SIZE)));
   /** Le sommet du haut d'une paroi, d'après celui du bas qui est dessous. */
   const headOf = (i: number): number => (i | 3) - (i & 3);
   /** Le sommet dont un pied de paroi suit le glissement : celui qui est au-dessus de lui dans sa face. */
@@ -343,6 +388,9 @@ export function animate(
     return (k >= RIM_TOP ? rimKey(positions[i * 3]!, layerOf(topOf(i)), positions[i * 3 + 2]!) : k) * 2 + hotOf(i);
   };
 
+  /** Bas de chute que d'autres cases prolongent : un sommet pour chaque clé. */
+  const settled = new Map<number, number>();
+
   for (let i = 0; i < n; i++) {
       const k = fluid.tops[i]!;
       if (k > RIM_TOP) continue; // un pied de paroi suit le haut
@@ -351,7 +399,11 @@ export function animate(
         continue;
       }
       const key = stateKey(i);
-      if (key === undefined || tops.has(key)) continue;
+      if (key === undefined || tops.has(key) || settled.has(key)) continue;
+      if (k >= HANG_STILL_KEY && k < FOLLOW_KEY) {
+        settled.set(key, i);
+        continue;
+      }
       const [x, y, z] = [positions[i * 3]!, positions[i * 3 + 1]!, positions[i * 3 + 2]!];
       const sheet = fluid.sheets[i] === 1;
       const layer = k >= RIM_TOP ? layerOf(i) : 0;
@@ -361,11 +413,57 @@ export function animate(
       if (!previous && !(sheet && existed)) tops.set(key, { prev: y, cur: y, birth: 0, pace: Math.abs(fluid.traits[i]!), sheet }); // premier maillage du chunk
       else if (!old) tops.set(key, born(i, k, x, y, z));
       else if (Math.abs(old.cur - y) < 1e-6) tops.set(key, old); // inchangé : l'animation en cours continue
-      // Une chute qui s'allonge d'un bloc : le bout de sa case d'avant devient une paroi droite, que le nouveau bout recouvre déjà.
-      else if (k >= HANG_KEY && k < FOLLOW_KEY && Number.isInteger(y)) tops.set(key, { ...old, prev: y, cur: y });
       // Repart de ce qui est réellement affiché.
       else tops.set(key, { prev: morphed(old, now), cur: y, birth: now, pace: Math.abs(fluid.traits[i]!), sheet, from: slid(old, now), ...(sheet ? { seconds: glideFor(old.birth, now, old.pace) } : {}) });
     }
+  // Deux points voisins du contour partis de deux rives opposées tendraient une lame entre elles : leurs départs se rapprochent, de proche en proche.
+  const pairs = new Map<number, readonly [FluidTop, FluidTop, number, number]>();
+  for (let i = 2; i < n; i += 4) {
+    if (fluid.tops[i] !== RIM_TOP || fluid.tops[i + 1] !== RIM_TOP || normals[i * 3 + 1] !== 0) continue;
+    const [a, b] = [tops.get(stateKey(i)!), tops.get(stateKey(i + 1)!)];
+    if (a && b && a !== b && a.birth === now && b.birth === now) pairs.set(i, [a, b, positions[i * 3 + 3]! - positions[i * 3]!, positions[i * 3 + 5]! - positions[i * 3 + 2]!]);
+  }
+  for (let round = 0, torn = true; torn && round < 12; round++) {
+    torn = false;
+    for (const [a, b, ex, ez] of pairs.values()) {
+      const [ax, az] = a.from ?? [0, 0];
+      const [bx, bz] = b.from ?? [0, 0];
+      // De même en hauteur au retrait : un point parti du bord d'une chute, à côté d'un point parti du sol, ferait une pointe.
+      const steep = !ebbing.has(a) || !ebbing.has(b) ? 0 : Math.abs(a.prev - b.prev) - STEEP * Math.hypot(ex + bx - ax, ez + bz - az) - 0.1;
+      if (steep > 0.01) {
+        torn = true;
+        if (a.prev > b.prev) a.prev -= steep;
+        else b.prev -= steep;
+      }
+      const apart = Math.hypot(ex + bx - ax, ez + bz - az) - Math.hypot(ex, ez);
+      if (apart <= TORN) continue;
+      torn = true;
+      const share = (0.5 * (apart - 0.9 * TORN)) / Math.hypot(bx - ax, bz - az);
+      a.from = [ax + (bx - ax) * share, az + (bz - az) * share];
+      b.from = [bx - (bx - ax) * share, bz - (bz - az) * share];
+    }
+  }
+  // Le bas d'une case de chute que d'autres prolongent finit de descendre à l'allure du nouveau bout, qui part du même endroit, puis ne bouge plus.
+  for (const [key, i] of settled) {
+    const y = positions[i * 3 + 1]!;
+    const hang = key - (HANG_STILL_KEY - HANG_KEY) * 2;
+    const top: FluidTop = { prev: y, cur: y, birth: now, pace: Math.abs(fluid.traits[i]!), sheet: true };
+    const known = previous?.tops.get(key);
+    const old = previous?.tops.get(hang);
+    const tip = tops.get(hang - LAYER * 2);
+    if (known) tops.set(key, known);
+    else if (old) {
+      top.prev = Math.max(y, morphed(old, now));
+      const end = tip && tip.birth === now ? Math.min(y, tip.cur) : y;
+      if (top.prev > y) top.seconds = ((tip?.seconds ?? SHEET_MORPH_SECONDS) * (top.prev - y)) / (top.prev - end);
+      tops.set(key, top);
+    } else {
+      // Une chute qui tombe dans une eau déjà là.
+      const above = previous?.tops.get(hang + LAYER * 2);
+      if (previous || existed) top.prev = above ? Math.max(y, morphed(above, now)) : y + 1;
+      tops.set(key, top);
+    }
+  }
   adjust?.(tops);
   for (let i = 0; i < n; i++) {
     const k = fluid.tops[i]!;
@@ -387,7 +485,7 @@ export function animate(
     if (k > RIM_TOP) level = false;
     if (!lead) continue;
     leads[i] = lead;
-    attributes.aTop[i] = k >= HANG_KEY && k < FOLLOW_KEY ? 2 : 1;
+    attributes.aTop[i] = k >= HANG_KEY && k < HANG_STILL_KEY ? 2 : 1;
     if (level) attributes.aPrev[i] = lead.prev;
     attributes.aBirth[i] = lead.birth;
     if (lead.seconds !== undefined) attributes.aSheet[i] = lead.seconds;
@@ -410,5 +508,32 @@ export function animate(
       ...(leads[a] ? { a: leads[a] } : {}), ...(leads[b] ? { b: leads[b] } : {}),
     });
   }
-  return { motion: { tops, edges, wet, at: now, before }, attributes };
+  return { motion: { tops, edges, wet, at: now, before }, attributes, leads };
+}
+
+/**
+ * Accorde le mouvement mémorisé à ce que l'écran montre une fois les sommets soudés (`fluidSeal.ts`) : le maillage suivant repart de là. Un état peut
+ * être partagé avec un chunk voisin : il est remplacé, jamais modifié.
+ */
+export function remember(motion: FluidMotion, leads: readonly (FluidTop | undefined)[], fluid: Fluid, attributes: FluidAttributes): void {
+  const { aPrev, aBirth, aSheet, aSlide } = attributes;
+  const shown = new Map<FluidTop, FluidTop>();
+  leads.forEach((lead, i) => {
+    const k = fluid.tops[i]!;
+    // Seulement les sommets qui ont leur propre état et une seule place : coins, milieux et contour.
+    if (!lead || fluid.sheets[i] !== 1 || k < 0 || (k >= HANG_KEY && k < HUB_KEY) || k > RIM_TOP || shown.has(lead)) return;
+    const from = [aSlide[i * 2]!, aSlide[i * 2 + 1]!] as const;
+    const same = (a: number, b: number): boolean => Math.abs(a - b) < 1e-4;
+    if (same(lead.prev, aPrev[i]!) && Math.abs(lead.birth - aBirth[i]!) < 2e-3 && same(lead.seconds ?? SHEET_MORPH_SECONDS, aSheet[i]!) && same(lead.from?.[0] ?? 0, from[0]) && same(lead.from?.[1] ?? 0, from[1])) return;
+    shown.set(lead, { ...lead, prev: aPrev[i]!, birth: aBirth[i]!, seconds: aSheet[i]!, from });
+  });
+  if (shown.size === 0) return;
+  for (const [key, top] of motion.tops) {
+    const now = shown.get(top);
+    if (now) motion.tops.set(key, now);
+  }
+  for (const e of motion.edges) {
+    if (e.a) e.a = shown.get(e.a) ?? e.a;
+    if (e.b) e.b = shown.get(e.b) ?? e.b;
+  }
 }

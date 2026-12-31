@@ -1080,11 +1080,17 @@ export class PuddleSheet {
       const head = Math.max(lowest, f.y + h - drop);
       const upper = Math.max(under, head + (lowest - head) * smooth(fading));
       // Dès le départ il couvre la flanc de la flaque, jusqu'au dessus de l'appui.
-      const bottom = Math.min(upper, Math.max(under, Math.min(front + lag, f.y)));
+      // Quand la nappe du pied s'ouvre, il descend jusqu'au sol à travers elle.
+      const bottom = Math.min(upper, Math.max(fading > 0 ? floor.y : under, Math.min(front + lag, f.y)));
       for (const [out, y, lean] of [[0, upper, 0], [0.7 * film, upper - 0.3 * film, 0.45], [film, upper - film, 0.45], [film, bottom, 0.45]] as const) {
         const up = Math.sqrt(1 - lean * lean);
         this.vertex(x + nx * out, Math.max(bottom, y), z + nz * out, nx * lean, up, nz * lean, 1);
       }
+      // Le dessous de son front, jusqu'à la paroi du bloc ; une fois au pied, la nappe le ferme.
+      const since = floor.dry ? f.landed.get(floor.y) : undefined;
+      const spread = since === undefined ? 0 : 1.5 * smooth(clamp((now - since) / SPILL.spread));
+      const closed = bottom <= under + 1e-4 && (since === undefined || spread > 2 * film);
+      for (const out of [film, closed ? film : 0]) this.vertex(x + nx * out, bottom, z + nz * out, 0, -1, 0, 0.8);
       return { x, z, nx, nz, upper, bottom };
     };
     const end = (column: ReturnType<typeof strip>, tx: number, tz: number): void => {
@@ -1093,7 +1099,7 @@ export class PuddleSheet {
     };
     /** Relie les colonnes écrites depuis `first`. */
     const join = (first: number): void => {
-      for (let a = first; a + 4 < this.vertices; a += 4) for (let row = 0; row < 3; row++) this.quad(a + row, a + row + 4, a + row + 5, a + row + 1);
+      for (let a = first; a + 6 < this.vertices; a += 6) for (const row of [0, 1, 2, 4]) this.quad(a + row, a + row + 6, a + row + 7, a + row + 1);
     };
     for (const e of f.edges) {
       const points = f.profiles.get(e);
@@ -1115,7 +1121,7 @@ export class PuddleSheet {
         if (t - previous < 1e-4) continue;
         previous = t;
         column = strip(e.ax + rx * t, e.az + rz * t, e.nx, e.nz, heightAt(t), f.floors.get(e.cell)!);
-        if (this.vertices === first + 4) end(column, -rx, -rz);
+        if (this.vertices === first + 6) end(column, -rx, -rz);
       }
       join(first);
       end(column!, rx, rz);
@@ -1136,9 +1142,9 @@ export class PuddleSheet {
       }
       join(first);
     }
-    // Les bouts libres sont bouchés au-dessus de l'appui, sinon on verrait sous la flaque.
+    // Les bouts libres sont bouchés jusqu'en bas : sinon on verrait sous la flaque, et entre le rideau et la paroi du bloc.
     for (const c of ends.values()) {
-      const base = Math.max(f.y, c.bottom);
+      const base = c.bottom;
       if (c.upper < base + 0.005) continue;
       const length = Math.hypot(c.tx, c.tz) || 1;
       const put = (out: number, y: number): number => this.vertex(c.x + c.nx * out, Math.max(base, y), c.z + c.nz * out, (0.45 * c.tx) / length, 0.89, (0.45 * c.tz) / length, 1);
