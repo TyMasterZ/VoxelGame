@@ -1,7 +1,9 @@
-import { AIR, type BlockRegistry } from "./blocks";
+import { AIR, FLUID_LEVELS, type BlockRegistry } from "./blocks";
 import { atlasCols, atlasRows, tileUv } from "./atlasLayout";
 import { CHUNK_SIZE, type Chunk } from "./chunk";
+import type { Fall } from "./falls";
 import { createFluidMesher, type FluidMesh } from "./fluidMesh";
+import { createStreams } from "./fluidStreams";
 import { FACES, Floats, Indices, srgbToLinear } from "./meshBuffers";
 import { FLUID_REACH, type World } from "./world";
 
@@ -17,6 +19,8 @@ export interface MeshData {
   faceCount: number;
   /** Surfaces des fluides (maillage translucide à part) ; absent si le chunk n'en contient pas. */
   fluid?: FluidMesh;
+  /** Chutes minces (voir `fluidStreams.ts`), maillées et animées à part de l'eau ; absent s'il n'y en a pas. */
+  streams?: FluidMesh;
   /** Cases (`blockIndex`) des sources d'eau qui bouillonnent ; absent s'il n'y en a pas. */
   springs?: Uint16Array;
 }
@@ -131,7 +135,18 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
     return id === UNREAD ? (pad[i] = shown(x, y, z)) : id;
   };
 
-  const fluids = createFluidMesher(registry, blockAt, (dx, dz) => world.editsIn(baseX + dx * CHUNK_SIZE, baseY, baseZ + dz * CHUNK_SIZE) > 0);
+  // Chutes qui ne remplissent pas leurs cases, dans le chunk et ses voisins.
+  const falls = new Map<number, Fall>();
+  const cellKey = (x: number, y: number, z: number): number => ((y + 64) * 256 + z + 64) * 256 + x + 64;
+  if (solid) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
+    const c = world.canon(baseX + dx * CHUNK_SIZE, baseZ + dz * CHUNK_SIZE);
+    if (!c || !world.contains(baseY + dy * CHUNK_SIZE)) continue;
+    for (const [i, fall] of world.streams.list(c.x / CHUNK_SIZE, chunk.cy + dy, c.z / CHUNK_SIZE))
+      falls.set(cellKey(dx * CHUNK_SIZE + (i % CHUNK_SIZE), dy * CHUNK_SIZE + Math.floor(i / (CHUNK_SIZE * CHUNK_SIZE)), dz * CHUNK_SIZE + (Math.floor(i / CHUNK_SIZE) % CHUNK_SIZE)), fall);
+  }
+  const streams = falls.size > 0 ? createStreams(registry, blockAt, (x, y, z) => falls.get(cellKey(x, y, z)) ?? 0) : undefined;
+  const fluids = createFluidMesher(registry, streams?.calm ?? blockAt, (dx, dz) => world.editsIn(baseX + dx * CHUNK_SIZE, baseY, baseZ + dz * CHUNK_SIZE) > 0, streams);
+  const thin = streams && createFluidMesher(registry, streams.thin, () => false, streams, fluids);
 
   if (solid) for (let y = 0; y < CHUNK_SIZE; y++) {
     for (let z = 0; z < CHUNK_SIZE; z++) {
@@ -142,7 +157,9 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
         if (id === AIR) continue;
         const fl = registry.get(id).fluid;
         if (fl) {
-          fluids.cell(x, y, z, fl);
+          const calm = streams ? registry.get(streams.calm(x, y, z)).fluid : fl;
+          if (calm) fluids.cell(x, y, z, calm);
+          if (streams?.passes(x, y, z)) thin!.cell(x, y, z, { fluid: fl.fluid, level: FLUID_LEVELS });
           continue;
         }
         const look = lookOf(id);
@@ -176,6 +193,7 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
     }
   }
 
+  const streamed = thin?.finish().fluid;
   return {
     positions: positions.done(),
     normals: normals.done(),
@@ -184,5 +202,6 @@ export function meshChunk(world: World, chunk: Chunk, registry: BlockRegistry = 
     indices: indices.done(),
     faceCount,
     ...fluids.finish(),
+    ...(streamed ? { streams: streamed } : {}),
   };
 }

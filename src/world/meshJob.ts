@@ -16,6 +16,8 @@ export interface AreaChunk {
   cy: number;
   cz: number;
   edits: [number, number][];
+  /** Chutes qui ne remplissent pas leurs cases (voir `falls.ts`). */
+  falls: [number, number][];
 }
 
 /**
@@ -55,6 +57,7 @@ export function createMeshJob(setup: MeshSetup): (req: MeshRequest) => MeshData 
         if (a.edits.length > 0) edited.add(key);
         else edited.delete(key);
       }
+      world.streams.replace(key, a.falls);
       touched.delete(key);
       touched.set(key, [a.cx, a.cy, a.cz]);
     }

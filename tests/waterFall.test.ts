@@ -579,7 +579,8 @@ describe("maillage d'une chute", () => {
     const t = make((x, y) => y === -1 || (x <= 2 && y >= 0 && y < 5));
     t.set(1, 5, 4, t.source);
     t.run();
-    const f = faces(t);
+    // À deux cases de la source, la chute n'est pas pleine : elle a son propre maillage.
+    const f = meshChunk(t.world, t.world.getChunk(0, 0, 0)).streams!;
     // Face est de la colonne de chute (x = 3 → plan x = 4), case z = 4 : une bande par bloc, sans trou de 0 à 5.
     const spans: [number, number][] = [];
     for (let q = 0; q < f.tops.length; q += 4) {

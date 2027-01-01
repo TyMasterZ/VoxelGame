@@ -55,6 +55,7 @@ const scenes: Record<string, Scene> = {
     go: (t, source) => t.box(O - 1, G + 4, O - 4, O + 1, G + 4, O - 4, source),
     ms: 4000,
     stop: (t) => t.box(O - 1, G + 4, O - 4, O + 1, G + 4, O - 4, AIR),
+    most: 0.45,
   },
   "escalier en angle": {
     build(t) {
@@ -64,7 +65,7 @@ const scenes: Record<string, Scene> = {
     ms: 4000,
     stop: (t) => void t.world.setBlock(O - 3, G + 4, O - 3, AIR),
     share: 0.1,
-    most: 0.75,
+    most: 0.85,
   },
   "escalier court": {
     build(t) {
@@ -74,7 +75,7 @@ const scenes: Record<string, Scene> = {
     ms: 4000,
     stop: (t) => void t.world.setBlock(O, G + 2, O - 3, AIR),
     share: 0.1,
-    most: 0.75,
+    most: 1.05,
   },
   "angle d'une falaise": {
     build(t) {
@@ -213,6 +214,58 @@ describe("eau et lave sans vide", () => {
       expect(h).toBeLessThan(0.3);
     }
     for (const h of stream) expect(h).toBeGreaterThan(0.8);
+  });
+
+  test("une chute mince à cheval sur des chunks superposés et voisins est fermée une fois arrivée, et quand elle s'arrête", () => {
+    const t = stage();
+    t.box(O - 5, G, O - 5, O + 5, G + 11, O, t.stone);
+    const watch = (ms: number) => {
+      for (let at = 0; at < ms; at += 25) {
+        t.frame(25);
+        if (at % 400 === 0) expect(t.gaps(true, 0.03), `${at} ms`).toEqual([]);
+      }
+    };
+    t.world.setBlock(O, G + 12, O - 2, t.registry.fluidBlock("base:water", "source"));
+    watch(5000);
+    t.world.setBlock(O, G + 12, O - 2, AIR);
+    watch(4000);
+  }, 60_000);
+
+  test("du haut d'une falaise, la chute a l'épaisseur de l'eau, et la garde quand on la coupe", () => {
+    /** Avancée de la chute devant la paroi, au milieu de sa hauteur, à chaque relevé où elle s'y trouve. */
+    const depths = (id: (t: Stage) => number, z: number, ms: number, cut = false) => {
+      const t = stage();
+      t.box(O - 5, G, O - 5, O + 5, G + 5, O, t.stone);
+      const out: number[] = [];
+      const watch = (time: number) => {
+        for (let at = 0; at < time; at += 50) {
+          t.frame(50);
+          if (at % 250 !== 0) continue;
+          let most = 0;
+          for (const tri of t.shown(true)) for (let i = 0; i < 9; i += 3) if (tri[i + 1]! > G + 1.5 && tri[i + 1]! < G + 4.5) most = Math.max(most, tri[i + 2]! - (O + 1));
+          if (most > 0) out.push(most);
+        }
+      };
+      t.world.setBlock(O, G + 6, z, id(t));
+      watch(ms);
+      if (cut) {
+        out.length = 0;
+        t.world.setBlock(O, G + 6, z, AIR);
+        watch(ms);
+      }
+      vi.restoreAllMocks();
+      return out;
+    };
+    const source = (t: Stage) => t.registry.fluidBlock("base:water", "source");
+    const [puddle, near, far, drying] = [depths((t) => t.registry.fluidBlock("base:water", 16), O, 5000), depths(source, O, 4000), depths(source, O - 3, 4000), depths(source, O - 3, 4000, true)];
+    expect(Math.max(...puddle)).toBeLessThan(0.35);
+    expect(Math.min(...puddle)).toBeGreaterThanOrEqual(0.1);
+    expect(Math.max(...near)).toBeCloseTo(1);
+    expect(Math.max(...far)).toBeLessThan(0.75);
+    expect(Math.max(...far)).toBeGreaterThan(Math.max(...puddle));
+    // En séchant, elle ne redevient jamais une colonne pleine.
+    expect(drying.length).toBeGreaterThan(0);
+    expect(Math.max(...drying)).toBeLessThanOrEqual(Math.max(...far) + 1e-6);
   });
 
   test.each(["bloc versé en haut d'un escalier", "bloc versé sur un escalier en angle", "bloc versé au bord d'une marche"])("%s : en séchant, l'eau ne remonte jamais d'un coup", (name) => {

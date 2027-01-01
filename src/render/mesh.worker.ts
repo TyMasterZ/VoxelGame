@@ -23,7 +23,7 @@ ctx.onmessage = (e) => {
     // Les tableaux sont transférés (pas copiés) : chacun a son propre tampon.
     for (const a of [data.positions, data.normals, data.colors, data.uvs, data.indices]) transfer.push(a.buffer);
     if (data.springs) transfer.push(data.springs.buffer);
-    if (data.fluid) for (const a of [data.fluid.positions, data.fluid.normals, data.fluid.colors, data.fluid.indices, data.fluid.tops, data.fluid.flows, data.fluid.traits, data.fluid.sheets, data.fluid.full, data.fluid.cells, data.fluid.wet, data.fluid.brief]) transfer.push(a.buffer);
+    for (const f of [data.fluid, data.streams]) if (f) for (const a of [f.positions, f.normals, f.colors, f.pulls, f.leans, f.indices, f.tops, f.flows, f.traits, f.sheets, f.full, f.cells, f.wet, f.brief]) transfer.push(a.buffer);
     reply = { seq, data };
   } catch (err) {
     reply = { seq, error: err instanceof Error ? err.message : String(err) };

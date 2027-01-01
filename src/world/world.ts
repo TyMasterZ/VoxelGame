@@ -1,6 +1,7 @@
 import { AIR, FLUID_LEVELS, type BlockRegistry } from "./blocks";
 import { blockIndex, CHUNK_SIZE, Chunk, chunkKey, WORLD_MAX_Y, WORLD_MIN_Y } from "./chunk";
 import { EditLog } from "./editLog";
+import { Falls } from "./falls";
 import { UP_Y, type UpIndex } from "./frames";
 import type { Topology } from "./topology";
 import type { WorldProfile } from "./profile";
@@ -66,6 +67,8 @@ export class World {
   private rises = new Map<number, number>();
   /** Cases où un bloc d'eau vient de descendre d'un bloc, dessinées en glissant depuis la case quittée : clé → fin. */
   private falls = new Map<number, number>();
+  /** Volume des chutes, pour le dessin. */
+  readonly streams = new Falls(this);
   /** Horloge des fantômes (ms) ; remplaçable dans les tests. */
   ghostClock: () => number = () => Date.now();
   private changeListeners: ((x: number, y: number, z: number, previous: number, next: number) => void)[] = [];
@@ -142,6 +145,7 @@ export class World {
   unloadChunk(cx: number, cy: number, cz: number): void {
     if (isNear(cx, cy, cz)) this.chunks.delete(nearKey(cx, cy, cz));
     else this.far.delete(chunkKey(cx, cy, cz));
+    this.streams.forget(chunkKey(cx, cy, cz));
     const last = this.last;
     if (last !== null && last.cx === cx && last.cy === cy && last.cz === cz) this.last = null;
   }
@@ -223,6 +227,7 @@ export class World {
 
     const wet = this.registry.get(previous).fluid || this.registry.get(id).fluid || this.nearFluid(x, y, z);
     this.markDirtyAround(x, y, z, wet ? FLUID_REACH : 1);
+    if (wet) this.streams.changed(x, y, z, (fx, fy, fz) => this.markDirtyAround(fx, fy, fz, FLUID_REACH));
     this.onChange?.(x, y, z, previous, id);
     for (const fn of this.changeListeners) fn(x, y, z, previous, id);
     return true;
@@ -530,6 +535,7 @@ export class World {
       return;
     }
     this.revision++;
+    for (const below of this.streams.refresh(cx, cy, cz)) this.dirty.add(below);
     // À remailler même s'il n'est pas chargé ici : le maillage peut se faire ailleurs (Worker), à partir du journal.
     this.dirty.add(key);
     for (const [dx, dy, dz] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]] as const) {

@@ -6,7 +6,7 @@ import { HANG_KEY, meshChunk, type MeshData } from "../world/mesher";
 import type { AreaChunk } from "../world/meshJob";
 import type { World } from "../world/world";
 import { animate, morphed, remember, SHADER_SECONDS, type FluidMotion, type FluidTop } from "./fluidFront";
-import { seal, VEIL } from "./fluidSeal";
+import { seal, type SealAround, VEIL } from "./fluidSeal";
 import { PuddleSheet } from "./puddleSheet";
 import type { MeshPool } from "./meshPool";
 
@@ -31,8 +31,11 @@ interface Entry {
   mesh: THREE.Mesh | null;
   /** Surface des fluides du chunk (translucide), s'il en contient. */
   fluid?: THREE.Mesh;
-  /** Mouvement de l'eau affichée, pour enchaîner sur le maillage suivant. */
+  /** Chutes minces du chunk, s'il en contient. */
+  stream?: THREE.Mesh;
+  /** Mouvement de l'eau affichée, puis celui des chutes minces, pour enchaîner sur le maillage suivant. */
   motion?: FluidMotion;
+  streamMotion?: FluidMotion;
   /** Sources d'eau qui bouillonnent (`blockIndex`). */
   springs?: Uint16Array;
   /** Placement actuel dans le repère du joueur (tore : change quand le joueur s'approche d'un bord). */
@@ -383,7 +386,7 @@ export class ChunkRenderer {
           if (keys.has(key)) continue; // petit tore : un même chunk de plusieurs côtés
           keys.add(key);
           // Les cases qui se vident passent après le journal : le Worker les dessine à leur place.
-          chunks.push({ cx, cy, cz, edits: [...this.world.chunkEdits(key), ...this.world.drainingCells(key)] });
+          chunks.push({ cx, cy, cz, edits: [...this.world.chunkEdits(key), ...this.world.drainingCells(key)], falls: this.world.streams.list(cx, cy, cz) });
         }
     }
     return { chunks, keys };
@@ -496,7 +499,7 @@ export class ChunkRenderer {
   private setPlacement(e: Entry, place: Placement): void {
     e.place = place;
     if (e.mesh) this.place(e.mesh, e.cx, e.cy, e.cz, place);
-    if (e.fluid) this.place(e.fluid, e.cx, e.cy, e.cz, place);
+    for (const mesh of [e.fluid, e.stream]) if (mesh) this.place(mesh, e.cx, e.cy, e.cz, place);
   }
 
   /** Matrice du maillage : placement (rotation de quarts de tour + translation) appliqué à l'origine du chunk. */
@@ -529,8 +532,6 @@ export class ChunkRenderer {
     const old = this.entries.get(key);
     const previous = old?.motion?.tops;
     if (old) this.dispose(key, old);
-    let fluid: THREE.Mesh | undefined;
-    let motion: FluidMotion | undefined;
     const posed = this.puddles.filter((p) => p.size > 0);
     for (const p of posed) {
       p.applied(cx, cy, cz, performance.now() / 1000);
@@ -540,55 +541,18 @@ export class ChunkRenderer {
           if (previous?.has(corner)) previous.set(corner, { prev: y, cur: y, birth: 0, pace: 1, sheet: true });
         }
     }
-    if (data.fluid) {
-      const now = performance.now() / 1000;
-      for (const p of posed) this.calm(p, data.fluid, cx, cy, cz);
-      const animated = animate(
-        data.fluid,
-        old?.motion,
-        old !== undefined,
-        (dx, dz) => this.motionOf(cx + dx, cy, cz + dz),
-        now,
-        posed.length > 0 ? (tops) => posed.forEach((p) => this.delayRises(p, tops, previous, cx, cy, cz, now)) : undefined,
-      );
-      motion = animated.motion;
-      const blockOf = (x: number, y: number, z: number) => this.world.registry.get(this.world.getBlock(cx * CHUNK_SIZE + x, cy * CHUNK_SIZE + y, cz * CHUNK_SIZE + z));
-      const { fluid: surface, attributes, rims } = seal(data.fluid, animated.attributes, now, {
-        rims: (dx, dz) => this.motionOf(cx + dx, cy, cz + dz)?.rims,
-        open: (x, y, z) => blockOf(x, y, z).transparent,
-        wet: (x, y, z) => blockOf(x, y, z).fluid !== undefined,
-      });
-      motion.rims = rims;
-      remember(motion, animated.leads, data.fluid, attributes);
-      const { aPrev, aBirth, aTop, aSheet, aSlide } = attributes;
-      if (posed.length > 0) this.hidePuddles(posed, surface, cx, cy, cz);
-      const fg = new THREE.BufferGeometry();
-      fg.setAttribute("position", new THREE.BufferAttribute(surface.positions, 3));
-      fg.setAttribute("normal", new THREE.BufferAttribute(surface.normals, 3));
-      fg.setAttribute("color", new THREE.BufferAttribute(surface.colors, 4));
-      fg.setAttribute("aPrev", new THREE.BufferAttribute(aPrev, 1));
-      fg.setAttribute("aBirth", new THREE.BufferAttribute(aBirth, 1));
-      fg.setAttribute("aTop", new THREE.BufferAttribute(aTop, 1));
-      fg.setAttribute("aFlow", new THREE.BufferAttribute(surface.flows, 3));
-      fg.setAttribute("aTrait", new THREE.BufferAttribute(surface.traits, 1));
-      fg.setAttribute("aSheet", new THREE.BufferAttribute(aSheet, 1));
-      fg.setAttribute("aSlide", new THREE.BufferAttribute(aSlide, 2));
-      fg.setIndex(new THREE.BufferAttribute(surface.indices, 1));
-      fg.computeBoundingSphere();
-      const clear = opaqueLast(surface);
-      const total = surface.indices.length;
-      if (clear > 0 && clear < total) {
-        fg.addGroup(0, clear, 0);
-        fg.addGroup(clear, total - clear, 1);
-      }
-      fluid = new THREE.Mesh(fg, clear === total ? this.fluidMaterials[0] : clear === 0 ? this.fluidMaterials[1] : this.fluidMaterials);
-      fluid.matrixAutoUpdate = false;
-      fluid.renderOrder = 1;
-      this.place(fluid, cx, cy, cz, place);
-      this.scene.add(fluid);
+    const now = performance.now() / 1000;
+    if (data.fluid) for (const p of posed) this.calm(p, data.fluid, cx, cy, cz);
+    const water = data.fluid && this.flowing(data.fluid, "motion", old, posed, cx, cy, cz, now, posed.length > 0 ? (tops) => posed.forEach((p) => this.delayRises(p, tops, previous, cx, cy, cz, now)) : undefined);
+    const thin = data.streams && this.flowing(data.streams, "streamMotion", old, posed, cx, cy, cz, now, undefined, (dy) => (dy === 0 ? water?.motion : this.motionOf(cx, cy + 1, cz))?.rims);
+    for (const mesh of [water?.mesh, thin?.mesh]) {
+      if (!mesh) continue;
+      this.place(mesh, cx, cy, cz, place);
+      this.scene.add(mesh);
     }
+    const flows = { ...(water ? { fluid: water.mesh, motion: water.motion } : {}), ...(thin ? { stream: thin.mesh, streamMotion: thin.motion } : {}) };
     if (data.faceCount === 0) {
-      this.store(key, { cx, cy, cz, mesh: null, ...(fluid ? { fluid } : {}), ...(motion ? { motion } : {}), place }, data.springs);
+      this.store(key, { cx, cy, cz, mesh: null, ...flows, place }, data.springs);
       return;
     }
 
@@ -604,7 +568,55 @@ export class ChunkRenderer {
     mesh.matrixAutoUpdate = false;
     this.place(mesh, cx, cy, cz, place);
     this.scene.add(mesh);
-    this.store(key, { cx, cy, cz, mesh, ...(fluid ? { fluid } : {}), ...(motion ? { motion } : {}), place }, data.springs);
+    this.store(key, { cx, cy, cz, mesh, ...flows, place }, data.springs);
+  }
+
+  /** Anime et ferme un maillage de fluide, à la suite de celui qu'il remplace (`which` : l'eau, ou les chutes minces). */
+  private flowing(data: NonNullable<MeshData["fluid"]>, which: "motion" | "streamMotion", old: Entry | undefined, posed: readonly PuddleSheet[], cx: number, cy: number, cz: number, now: number, adjust?: (tops: Map<number, FluidTop>) => void, lips?: SealAround["lips"]): { mesh: THREE.Mesh; motion: FluidMotion } {
+    const { attributes: moving, motion, leads } = animate(data, old?.[which], old !== undefined, (dx, dz) => this.motionOf(cx + dx, cy, cz + dz, which), now, adjust);
+    const blockOf = (x: number, y: number, z: number) => this.world.registry.get(this.world.getBlock(cx * CHUNK_SIZE + x, cy * CHUNK_SIZE + y, cz * CHUNK_SIZE + z));
+    const { fluid: surface, attributes, rims } = seal(data, moving, now, {
+      rims: (dx, dz, dy = 0) => this.motionOf(cx + dx, cy + dy, cz + dz, which)?.rims,
+      open: (x, y, z) => blockOf(x, y, z).transparent,
+      wet: (x, y, z) => blockOf(x, y, z).fluid !== undefined,
+      ...(lips ? { lips } : {}),
+    });
+    motion.rims = rims;
+    remember(motion, leads, data, attributes);
+    const { aPrev, aBirth, aTop, aSheet, aSlide } = attributes;
+    if (posed.length > 0) this.hidePuddles(posed, surface, cx, cy, cz);
+    // L'animation et la soudure ont travaillé sur des colonnes pleines ; une chute mince se serre maintenant contre sa paroi.
+    const { positions, pulls, leans } = surface;
+    for (let i = 0; i < aTop.length; i++) {
+      const above = aTop[i]! > 0 ? Math.min(1, Math.max(0, aPrev[i]! - positions[i * 3 + 1]!)) : 0;
+      for (const a of [0, 1]) {
+        aSlide[i * 2 + a]! += leans[i * 2 + a]! * above;
+        positions[i * 3 + a * 2]! += pulls[i * 2 + a]!;
+      }
+    }
+    const fg = new THREE.BufferGeometry();
+    fg.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+    fg.setAttribute("normal", new THREE.BufferAttribute(surface.normals, 3));
+    fg.setAttribute("color", new THREE.BufferAttribute(surface.colors, 4));
+    fg.setAttribute("aPrev", new THREE.BufferAttribute(aPrev, 1));
+    fg.setAttribute("aBirth", new THREE.BufferAttribute(aBirth, 1));
+    fg.setAttribute("aTop", new THREE.BufferAttribute(aTop, 1));
+    fg.setAttribute("aFlow", new THREE.BufferAttribute(surface.flows, 3));
+    fg.setAttribute("aTrait", new THREE.BufferAttribute(surface.traits, 1));
+    fg.setAttribute("aSheet", new THREE.BufferAttribute(aSheet, 1));
+    fg.setAttribute("aSlide", new THREE.BufferAttribute(aSlide, 2));
+    fg.setIndex(new THREE.BufferAttribute(surface.indices, 1));
+    fg.computeBoundingSphere();
+    const clear = opaqueLast(surface);
+    const total = surface.indices.length;
+    if (clear > 0 && clear < total) {
+      fg.addGroup(0, clear, 0);
+      fg.addGroup(clear, total - clear, 1);
+    }
+    const mesh = new THREE.Mesh(fg, clear === total ? this.fluidMaterials[0] : clear === 0 ? this.fluidMaterials[1] : this.fluidMaterials);
+    mesh.matrixAutoUpdate = false;
+    mesh.renderOrder = 1;
+    return { mesh, motion };
   }
 
   /** Sous un bloc qui tombe dans de l'eau, la surface garde sa hauteur jusqu'à son entrée. */
@@ -654,9 +666,9 @@ export class ChunkRenderer {
   }
 
   /** Mouvement de l'eau affichée d'un chunk (coordonnées quelconques), s'il y en a. */
-  private motionOf(cx: number, cy: number, cz: number): FluidMotion | undefined {
+  private motionOf(cx: number, cy: number, cz: number, which: "motion" | "streamMotion" = "motion"): FluidMotion | undefined {
     const ref = this.world.topology ? this.world.topology.chunk(cx, cz) : { cx, cz };
-    return ref ? this.entries.get(renderKey(ref.cx, cy, ref.cz))?.motion : undefined;
+    return ref ? this.entries.get(renderKey(ref.cx, cy, ref.cz))?.[which] : undefined;
   }
 
   private dispose(key: Key, e: Entry): void {
@@ -664,9 +676,10 @@ export class ChunkRenderer {
       this.scene.remove(e.mesh);
       e.mesh.geometry.dispose();
     }
-    if (e.fluid) {
-      this.scene.remove(e.fluid);
-      e.fluid.geometry.dispose();
+    for (const mesh of [e.fluid, e.stream]) {
+      if (!mesh) continue;
+      this.scene.remove(mesh);
+      mesh.geometry.dispose();
     }
     this.entries.delete(key);
     this.springEntries.delete(key);
