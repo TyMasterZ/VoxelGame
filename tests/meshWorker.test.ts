@@ -33,7 +33,7 @@ function areaOf(world: World, cx: number, cy: number, cz: number): AreaChunk[] {
         const key = chunkKey(ref.cx, cy + dy, ref.cz);
         if (seen.has(key)) continue;
         seen.add(key);
-        out.push({ cx: ref.cx, cy: cy + dy, cz: ref.cz, edits: world.chunkEdits(key) });
+        out.push({ cx: ref.cx, cy: cy + dy, cz: ref.cz, edits: world.chunkEdits(key), falls: world.streams.list(ref.cx, cy + dy, ref.cz) });
       }
   return out;
 }
@@ -145,6 +145,22 @@ describe("travail de maillage du Worker", () => {
     const data = job({ seq: 1, cx: 0, cy: 5, cz: 0, area });
     expect(data.fluid).toBeDefined();
     expect(data).toEqual(meshChunk(world, world.getChunk(0, 5, 0)));
+  });
+
+  test("une chute mince est dessinée de même par le Worker, d'un chunk à l'autre", () => {
+    const world = gameWorld();
+    const job = createMeshJob(setupOf(world));
+    const water = (level: number) => world.registry.fluidBlock("base:water", level);
+    // Du bord d'une dalle, à la limite de deux chunks, sur deux couches de chunks : tout en bas, le bord est hors de portée du Worker.
+    world.setBlock(15, 99, 3, world.registry.require("base:stone"));
+    world.setBlock(15, 100, 3, water(8));
+    world.setBlock(16, 100, 3, water(6));
+    for (let y = 99; y > 67; y--) world.setBlock(16, y, 3, water(16));
+    for (const [cx, cy, cz] of [[1, 6, 0], [1, 5, 0], [1, 4, 0], [0, 6, 0]] as const) {
+      const data = job({ seq: 1, cx, cy, cz, area: areaOf(world, cx, cy, cz) });
+      expect(data.streams !== undefined, `${cx},${cy},${cz}`).toBe(cx === 1);
+      expect(data).toEqual(meshChunk(world, world.getChunk(cx, cy, cz)));
+    }
   });
 
   test("une modification annulée côté jeu disparaît aussi dans le Worker", () => {

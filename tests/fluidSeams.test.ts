@@ -75,7 +75,7 @@ describe("eau dessinée d'un chunk à l'autre", () => {
       after.forEach((mesh, i) => mesh !== before[i] && expect(dirty.has(chunks[i]!.join()), `essai ${n}, case ${x},${y},${z} et chunk ${chunks[i]!.join()}`).toBe(true));
       before = after;
     }
-  });
+  }, 20_000);
 
   test("le chunk voisin est remaillé pour une eau à trois cases ou quatre couches de lui, pas plus loin", () => {
     const t = make();

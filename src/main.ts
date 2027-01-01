@@ -48,6 +48,7 @@ async function createWorld(seed: number, active: ActiveMods, profile: WorldProfi
   world.profile = profile;
   world.topology = topology;
   world.openSources = openSources ?? null;
+  world.wild = profile.kind !== "test";
   world.terrain = terrain;
   let game: Game;
   if (topology instanceof Torus) {

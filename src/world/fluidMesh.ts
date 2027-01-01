@@ -6,6 +6,7 @@ import { FLUID_LEVELS, type BlockRegistry, type FluidDef } from "./blocks";
 import { blockIndex, CHUNK_SIZE } from "./chunk";
 import { CORNERS, DRY, NONE, outline, OUTLINE_SIDES, SOON, WET, type OutlinePiece, type OutlinePoint } from "./fluidOutline";
 import { createSurface, EDGE_HEIGHT, FALLING, RIM_HEIGHT, type ShownFluid, WATER_TOP } from "./fluidSurface";
+import { NO_PULL, type Pull, type Streams } from "./fluidStreams";
 import { FACES, Floats, Indices, srgbToLinear } from "./meshBuffers";
 import { isSpring, type SpringCell } from "./springs";
 import { sheetProfile } from "./water/sheet";
@@ -19,6 +20,12 @@ export interface FluidMesh {
   colors: Float32Array;
   indices: Uint32Array;
   faceCount: number;
+  /** Présent pour les chutes minces : un haut nouveau y est celui d'une chute déjà là. */
+  thin?: true;
+  /** Par sommet : son déplacement (x, z) vers la paroi d'une chute mince, à ajouter une fois le reste calculé : les autres places sont sans lui. */
+  pulls: Float32Array;
+  /** Par sommet : ce déplacement change de tant (x, z) par bloc au-dessus de lui ; un sommet qui descend suit ainsi l'arête de la chute. */
+  leans: Float32Array;
   /** Par sommet : ce qui l'anime, une clé stable d'un maillage à l'autre (coin de surface, ou une des clés ci-dessous), ou -1 s'il est fixe. */
   tops: Float32Array;
   /** Par sommet : courant (x, z ; longueur 0 à 1) et écume (0 à 1), ou `FALLING` sur la paroi d'une chute. */
@@ -56,19 +63,34 @@ export const RIM_FOOT = RIM_TOP + 1;
 /** Angle libre d'une colonne d'eau : son rayon, et le nombre de facettes de son arrondi (case). */
 const PILLAR_RADIUS = 0.3;
 const PILLAR_FACETS = 4;
+/** Part la plus grande de l'épaisseur d'une chute que prend un arrondi. */
+const ROUNDNESS = 0.4;
 /** Bas et haut d'une chute : retrait de ses angles libres, et des angles partagés avec une colonne plus longue ou plus courte d'un bloc. */
 const TIP = 0.3;
 const STAGGER = 0.5;
 
+/** De combien le dernier film d'une eau qui sèche finit sous la surface du sol, qui le cache (case). */
+const SUNK = 0.01;
+
+/** Coins d'une case, rangés par z puis x. */
+const CORNERS_ZX = [[0, 0], [1, 0], [0, 1], [1, 1]] as const;
+
 const AROUND = [[1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1], [0, -1], [1, -1]] as const;
 
-/** `beside(dx, dz)` : vrai si de l'eau a pu couler dans le chunk voisin de ce côté ; les autres ne sont pas lus. */
-export function createFluidMesher(registry: BlockRegistry, blockAt: (x: number, y: number, z: number) => number, beside: (dx: number, dz: number) => boolean) {
+/**
+ * `beside(dx, dz)` : vrai si de l'eau a pu couler dans le chunk voisin de ce côté ; les autres ne sont pas lus. `streams` : les chutes minces des
+ * environs, s'il y en a ; elles ont leur propre maillage, et `blockAt` est ce que voit celui-ci. `water` : pour ce maillage-là, celui de l'eau d'où
+ * elles partent.
+ */
+export function createFluidMesher(registry: BlockRegistry, blockAt: (x: number, y: number, z: number) => number, beside: (dx: number, dz: number) => boolean, streams?: Streams, water?: { settled(x: number, y: number, z: number, fluid: string): number }) {
+  const thin = water !== undefined;
   const surface = createSurface(registry, blockAt);
-  const { fluidAt, vacant, posed, cornerHeight, crossing, drawnHeight, draining, cornerFlow } = surface;
+  const { fluidAt, vacant, posed, cornerHeight, crossing, drawnHeight, slack, draining, cornerFlow } = surface;
   const positions = new Floats(384);
   const normals = new Floats(384);
   const colors = new Floats(512);
+  const pulls = new Floats(256);
+  const leans = new Floats(256);
   const indices = new Indices(192);
   const tops = new Floats(128);
   const flows = new Floats(384);
@@ -100,8 +122,37 @@ export function createFluidMesher(registry: BlockRegistry, blockAt: (x: number, 
     return look;
   };
 
-  const vertex = (x: number, y: number, z: number, normal: readonly [number, number, number], shade: number, key: number, flow: readonly [number, number, number], def: FluidDef, brim = false): void => {
-    positions.push3(x, y, z);
+  /** Hauteur affichée d'un coin (x, z) placé en y : au bord d'une marche, il descend à l'épaisseur de l'eau. */
+  const settled = (x: number, y: number, z: number, fluid: string): number => (Number.isInteger(y) && Number.isInteger(x) && Number.isInteger(z) ? y - slack(x, y, z, fluid) : y);
+
+  /**
+   * Déplacement du point (x, z) d'une chute mince à la hauteur `y`, entre ceux des deux coins de case qui l'encadrent sur la même arête. Au-dessus
+   * d'une chute coupée il n'y a plus rien à suivre : celui de son dernier coin vaut encore.
+   */
+  const along = (x: number, y: number, z: number): Pull => {
+    if (!streams) return NO_PULL;
+    const low = Math.floor(y);
+    const [a, b] = [streams.pull(x, low, z), y > low && (streams.touches(x, low, z) || streams.touches(x, low + 1, z)) ? streams.pull(x, low + 1, z) : undefined];
+    return !b ? a : [a[0] + (b[0] - a[0]) * (y - low), a[1] + (b[1] - a[1]) * (y - low)];
+  };
+
+  /** `edge` : le coin (x, y, z) de la chute mince que suit le sommet, s'il n'est pas à cette place même. */
+  const vertex = (x: number, y: number, z: number, normal: readonly [number, number, number], shade: number, key: number, flow: readonly [number, number, number], def: FluidDef, brim = false, edge?: readonly [number, number, number]): void => {
+    const [ex, ey, ez] = edge ?? [x, y, z];
+    const layer = Math.floor(ey);
+    const lips = streams !== undefined && Number.isInteger(ex) && Number.isInteger(ez) && [0, 1, 2, 3].some((k) => streams.lip(ex - (k & 1), layer, ez - (k >> 1)));
+    const brink = lips && ey === layer;
+    // L'eau ne suit que le bord d'où part la chute, et la chute y est à la hauteur de l'eau ; ailleurs, chacune est à sa place.
+    const shown = thin ? (brink ? water.settled(ex, ey, ez, def.name) : y) : settled(x, y, z, def.name);
+    const follows = lips || (thin && Number.isInteger(ex) && Number.isInteger(ez));
+    const own = follows ? along(ex, thin ? ey : layer, ez) : NO_PULL;
+    const over = follows && thin && streams!.touches(ex, layer, ez) ? along(ex, ey + 1, ez) : own;
+    pulls.push(own[0]);
+    pulls.push(own[1]);
+    leans.push(over[0] - own[0]);
+    leans.push(over[1] - own[1]);
+    brim &&= shown === y;
+    positions.push3(x, shown, z);
     normals.push3(...normal);
     const { r, g, b, trait } = lookOf(def);
     colors.push3(r * shade, g * shade, b * shade);
@@ -184,21 +235,28 @@ export function createFluidMesher(registry: BlockRegistry, blockAt: (x: number, 
   const whole = (x: number, y: number, z: number, fluid: string): boolean =>
     same(x, y, z, fluid) && !same(x, y + 1, z, fluid) && !((posed(x, y, z) || sloped(x, y, z, fluid)) && contour(x, y, z, fluid) !== undefined);
   /**
-   * Côté (sx, sz) du coin où deux pentes voisines se rejoignent au-dessus d'une nappe, vu de la case vide (x, y, z) entre elles, ou undefined. La
-   * nappe monte jusqu'à ce coin : sans ce pan d'angle, il resterait un creux entre les deux pentes, au coin de chaque marche. Pas d'une couche de
-   * chunks à l'autre, dont les coins ne se mémorisent pas ensemble.
+   * Côté (sx, sz) du coin où une pente touche l'angle de la nappe du dessous, vu de la case vide (x, y, z) au-dessus de cette nappe, ou undefined :
+   * entre deux pentes voisines, ou entre une pente et la berge. La nappe monte jusqu'à ce coin : sans ce pan d'angle, la pente finirait sur le côté
+   * par une paroi verticale.
    */
   const ridge = (x: number, y: number, z: number, fluid: string): readonly [number, number] | undefined => {
-    if (y < 1 || y >= CHUNK_SIZE || !vacant(x, y, z) || !same(x, y - 1, z, fluid)) return undefined;
-    const found = ([[1, 1], [1, -1], [-1, 1], [-1, -1]] as const).filter(([sx, sz]) => {
-      if (!same(x + sx, y, z, fluid) || !same(x, y, z + sz, fluid) || !same(x + sx, y, z + sz, fluid)) return false;
-      const [cx, cz] = [x + (sx + 1) / 2, z + (sz + 1) / 2];
-      const ends = [[cx, cz - sz], [cx - sx, cz]] as const;
-      return drawnHeight(cx, y, cz, fluid) > 0.5 && ends.every(([ex, ez]) => drawnHeight(ex, y, ez, fluid) < 1e-3 && drawnHeight(ex, y - 1, ez, fluid) > 1 - 1e-3);
-    });
-    const [side] = found;
-    if (found.length !== 1 || !side) return undefined;
-    return whole(x, y - 1, z, fluid) && whole(x + side[0], y, z, fluid) && whole(x, y, z + side[1], fluid) ? side : undefined;
+    if (!vacant(x, y, z) || !same(x, y - 1, z, fluid)) return undefined;
+    const raised = CORNERS.filter(([cx, cz]) => drawnHeight(x + cx, y, z + cz, fluid) > 1e-3);
+    if (raised.length !== 1) return undefined;
+    const [cx, cz] = raised[0]!;
+    const [sx, sz] = [2 * cx - 1, 2 * cz - 1];
+    if (vacant(x + sx, y, z + sz)) return undefined;
+    let slopes = 0;
+    for (const [dx, dz, ex, ez] of [[sx, 0, cx, 1 - cz], [0, sz, 1 - cx, cz]] as const) {
+      if (same(x + dx, y, z + dz, fluid)) {
+        if (!whole(x + dx, y, z + dz, fluid) || drawnHeight(x + ex, y - 1, z + ez, fluid) < 1 - 1e-3) return undefined;
+        slopes++;
+      } else {
+        const bank = registry.get(blockAt(x + dx, y, z + dz));
+        if (bank.transparent || bank.fluid) return undefined;
+      }
+    }
+    return slopes > 0 && whole(x, y - 1, z, fluid) ? [sx, sz] : undefined;
   };
 
   /** Case sèche au bord de l'eau de la couche y : posée, ou une couche au-dessus d'un sol. */
@@ -217,7 +275,7 @@ export function createFluidMesher(registry: BlockRegistry, blockAt: (x: number, 
       if (foot === y) return RIM_HEIGHT;
       return foot >= 0 && touched(cx, foot, cz) ? drawnHeight(x + cx, foot, z + cz, def.name) - 1 : 0;
     };
-    const h = [heightOf(0, 0), heightOf(1, 0), heightOf(0, 1), heightOf(1, 1)];
+    const h = CORNERS_ZX.map(([cx, cz]) => settled(x + cx, y + heightOf(cx, cz), z + cz, def.name) - y);
     const flow = [cornerFlow(x, y, z, def.name), cornerFlow(x + 1, y, z, def.name), cornerFlow(x, y, z + 1, def.name), cornerFlow(x + 1, y, z + 1, def.name)];
     const mix = (px: number, pz: number, of: (i: number) => number): number => (of(0) * (1 - px) + of(1) * px) * (1 - pz) + (of(2) * (1 - px) + of(3) * px) * pz;
     /** Vrai si le point est sur un côté que la case partage avec le haut de la marche. */
@@ -277,7 +335,7 @@ export function createFluidMesher(registry: BlockRegistry, blockAt: (x: number, 
             // Là où le bord de cette eau passe par le coin, elle y est à la hauteur d'un bord.
             const rims = contour(nx, foot, nz, def.name)?.flatMap(({ points }) => points.filter((p) => !p.corner)) ?? [];
             const [h0, h1] = [low!, high!].map(([cx, cz]) => {
-              const h = drawnHeight(x + cx!, foot, z + cz!, def.name);
+              const h = settled(x + cx!, foot + drawnHeight(x + cx!, foot, z + cz!, def.name), z + cz!, def.name) - foot;
               return rims.some((p) => p.x === cx! - sx && p.z === cz! - sz) ? Math.min(RIM_HEIGHT, h) : h;
             }) as [number, number];
             base = (p) => foot + h0 + (h1 - h0) * (sx !== 0 ? p.z : p.x);
@@ -344,12 +402,18 @@ export function createFluidMesher(registry: BlockRegistry, blockAt: (x: number, 
   /** Une case qui se vide : l'eau qui reste à côté se retire d'elle-même ; la dernière bande s'amincit jusqu'à la ligne de ses centres, et disparaît. */
   const drained = (x: number, y: number, z: number, def: FluidDef): void => {
     const floating = !posed(x, y, z);
-    if (floating ? same(x, y - 1, z, def.name) : !isolated(x, y, z, def.name)) return;
+    // Sur une pente, elle finit sur la marche du dessous, pas en l'air.
+    const step = floating && posed(x, y - 1, z);
+    if (floating ? same(x, y - 1, z, def.name) || (step && !isolated(x, y - 1, z, def.name)) : !isolated(x, y, z, def.name)) return;
+    // Son pied, sur la marche, se vide avec elle : un seul film pour les deux.
+    if (!floating && draining(x, y + 1, z, def.name)) return;
     const gone = (dx: number, dz: number): boolean => draining(x + dx, y, z + dz, def.name);
     const value = (dx: number, dz: number): number => (gone(dx, dz) ? WET : vacant(x + dx, y, z + dz) ? DRY : NONE);
     const beside = AROUND.map(([dx, dz]) => gone(dx, dz));
     // Une eau large (plusieurs cases qui se vident en même temps) descend sur place.
     const wide = floating || [1, 3, 5, 7].some((i) => beside[i - 1] && beside[i] && beside[(i + 1) % 8]);
+    // Une eau qui descend sur place passe juste sous le sol : rien n'y reste affiché.
+    const drop = (step ? 1 : 0) + (step || (wide && !floating) ? SUNK : 0);
     const ways = AROUND.filter((_, i) => beside[i] && (i % 2 === 0 || (!beside[i - 1] && !beside[(i + 1) % 8])));
     /** Où finit un point de la case. */
     const end = (p: OutlinePoint): readonly [number, number] => {
@@ -371,7 +435,7 @@ export function createFluidMesher(registry: BlockRegistry, blockAt: (x: number, 
       const put = (p: OutlinePoint, thick: boolean): void => {
         const [ex, ez] = to(p);
         const top = thick || p.corner ? EDGE_HEIGHT : RIM_HEIGHT;
-        vertex(cx + p.x, y + top, cz + p.z, UP, 1, DRAIN_KEY, [ex - p.x, -top, ez - p.z], def);
+        vertex(cx + p.x, y + top, cz + p.z, UP, 1, DRAIN_KEY, [ex - p.x, -top - drop, ez - p.z], def);
       };
       for (let i = 0; i < last; i += 2) {
         put(hub, true);
@@ -397,6 +461,7 @@ export function createFluidMesher(registry: BlockRegistry, blockAt: (x: number, 
    * aucun bloc ne le touche, dans la couche du dessus comme dans celle du dessous : une colonne s'élargit d'elle-même là où elle rejoint de l'eau.
    */
   const radius = (x: number, plane: number, z: number, sx: number, sz: number, fluid: string): number => {
+    if (streams && [plane - 1, plane].some((y) => streams.lip(x, y, z) || [[sx, 0], [0, sz], [sx, sz]].some(([dx, dz]) => (thin ? streams.full : streams.passes)(x + dx!, y, z + dz!)))) return 0;
     for (const y of [plane - 1, plane]) {
       const own = same(x, y, z, fluid);
       if (same(x + sx, y, z, fluid) || same(x, y, z + sz, fluid) || same(x + sx, y, z + sz, fluid)) return 0;
@@ -411,7 +476,9 @@ export function createFluidMesher(registry: BlockRegistry, blockAt: (x: number, 
     // De même vers le haut, pour une colonne voisine coupée un ou deux blocs plus bas.
     for (const [nx, nz] of [[x + sx, z], [x, z + sz]] as const)
       for (const cy of [plane - 2, plane - 3]) if (same(nx, cy, nz, fluid) && severed(nx, cy, nz, fluid)) return 0;
-    return PILLAR_RADIUS;
+    if (!thin) return PILLAR_RADIUS;
+    const [a, b, c, d] = CORNERS_ZX.map(([cx, cz]) => along(x + cx, plane, z + cz)) as [Pull, Pull, Pull, Pull];
+    return Math.min(PILLAR_RADIUS, ROUNDNESS * (1 + Math.min(b[0] - a[0], d[0] - c[0], c[1] - a[1], d[1] - b[1])));
   };
   /** De combien de cases pleines la colonne (x, z) dépasse la case y dans le sens `way` (0, 1 ou 2), ou -1 si elle ne va pas jusqu'à elle. */
   const beyond = (x: number, y: number, z: number, way: number, fluid: string): number => {
@@ -462,7 +529,7 @@ export function createFluidMesher(registry: BlockRegistry, blockAt: (x: number, 
   const cell = (x: number, y: number, z: number, fl: ShownFluid): void => {
     if (fl.source && fl.fluid === WATER && isSpring(x, y, z, springCell)) springs.push(blockIndex(x, y, z));
     const def = registry.fluidDef(fl.fluid)!;
-    if (fl.level === 0) return drained(x, y, z, def);
+    if (fl.level === 0) return streams?.passes(x, y - 1, z) ? undefined : drained(x, y, z, def);
     const owner = blockIndex(x, y, z);
     const aboveSame = fluidAt(x, y + 1, z)?.fluid === fl.fluid;
     const belowSame = fluidAt(x, y - 1, z)?.fluid === fl.fluid;
@@ -496,7 +563,7 @@ export function createFluidMesher(registry: BlockRegistry, blockAt: (x: number, 
     const tip = pillar && hangs && vacant(x, y - 1, z);
     // Au-dessus d'un sol ou d'une eau, son bas doit être fermé jusqu'à son arrivée.
     const landing = pillar && last && !tip;
-    const cut = pillar && severed(x, y, z, fl.fluid);
+    const cut = pillar && !thin && severed(x, y, z, fl.fluid);
     const reaches = CORNERS.map(([cx, cz]) => (tip || cut ? reach(x, y, z, 2 * cx - 1, 2 * cz - 1, cut ? 1 : -1, fl.fluid) : 0));
     const peak = def.sheet && !aboveSame ? ridge(x, y + 1, z, fl.fluid) : undefined;
     const peaks = (cx: number, cz: number): boolean => peak !== undefined && cx === (peak[0] + 1) / 2 && cz === (peak[1] + 1) / 2;
@@ -509,8 +576,11 @@ export function createFluidMesher(registry: BlockRegistry, blockAt: (x: number, 
       if (cy) {
         // Sommet de paroi au plafond d'une cellule sous du fluide : il suit le coin de surface voisin au lieu de sauter.
         if (aboveSame) return [1, fixed ? -1 : FOLLOW_KEY + corner];
+        // Le haut d'une chute mince coupée descend à plat et d'un bloc : des coins partagés avec des voisines d'une autre hauteur feraient des pointes.
+        if (thin) return [1, HUB_KEY + owner];
         if (peaks(cx, cz)) {
-          const over = cornerKey(x + cx, y + 1, z + cz, fl.fluid);
+          // D'une couche de chunks à l'autre, les deux coins ne s'animent pas ensemble : il est fixe.
+          const over = y + 1 < CHUNK_SIZE ? cornerKey(x + cx, y + 1, z + cz, fl.fluid) : { corner: -1, fixed: true };
           return [1 + drawnHeight(x + cx, y + 1, z + cz, fl.fluid), over.fixed ? -1 : over.corner];
         }
         const height = drawnHeight(x + cx, y, z + cz, fl.fluid);
@@ -545,18 +615,21 @@ export function createFluidMesher(registry: BlockRegistry, blockAt: (x: number, 
       const ring = CORNERS.flatMap(([cx, cz], i) => {
         const r = radii[i]![cy]!;
         const [top, key] = place(cx, cy, cz, false);
-        return Array.from({ length: r > 0 ? PILLAR_FACETS + 1 : 1 }, (_, f) => ({ ...bend(i, r, f), top, key, cx, cz }));
+        const edge = [x + cx, y + top, z + cz] as const;
+        return Array.from({ length: r > 0 ? PILLAR_FACETS + 1 : 1 }, (_, f) => ({ ...bend(i, r, f), top, key, cx, cz, edge }));
       });
       if (!cy) ring.reverse();
       const n = ring.length;
       // Le milieu garde l'avance que ses angles libres perdent.
-      const base = CORNERS.reduce((sum, [cx, cz], i) => sum + place(cx, cy, cz, false)[0] + ((cy ? cut : tip) && reaches[i]! === -TIP ? (cy ? TIP : -TIP) : 0), 0) / 4;
+      const base = CORNERS.reduce((sum, [cx, cz], i) => sum + settled(x + cx, y + place(cx, cy, cz, false)[0], z + cz, fl.fluid) - y + ((cy ? cut : tip) && reaches[i]! === -TIP ? (cy ? TIP : -TIP) : 0), 0) / 4;
+      const middle = CORNERS.map(([cx, cz]) => along(x + cx, y + place(cx, cy, cz, false)[0], z + cz)).reduce<[number, number]>((sum, p) => [sum[0] + p[0] / 4, sum[1] + p[1] / 4], [0, 0]);
       const put = (i: number): void => {
         const p = ring[i % n]!;
-        vertex(p.px, y + p.top, p.pz, normal, shade, p.key, cy ? flowOf(p.cx, p.cz) : fallFlow, def, cy === 1 && cornerHeight(x + p.cx, y, z + p.cz, fl.fluid) === 1);
+        vertex(p.px, y + p.top, p.pz, normal, shade, p.key, cy ? flowOf(p.cx, p.cz) : fallFlow, def, cy === 1 && cornerHeight(x + p.cx, y, z + p.cz, fl.fluid) === 1, p.edge);
       };
       for (let i = 0; i < n; i += 2) {
         vertex(x + 0.5, y + base, z + 0.5, normal, shade, cy ? HUB_KEY + owner : hangs ? HANG_HUB_KEY + owner : -1, cy ? flowOf(0, 0) : fallFlow, def);
+        if (thin) pulls.a.set(middle, pulls.n - 2);
         put(i);
         put(i + 1);
         put(Math.min(i + 2, n));
@@ -567,10 +640,12 @@ export function createFluidMesher(registry: BlockRegistry, blockAt: (x: number, 
     for (const { dir, corners, shade } of FACES) {
       const [dx, dy, dz] = dir;
       // Entre deux colonnes coupées à des hauteurs voisines, le haut de la plus courte monte déjà jusqu'à la plus longue.
-      if (pillar && dy === 0 && fl.level === FLUID_LEVELS && joinsCut(x, y, z, dx, dz, fl.fluid)) continue;
+      if (pillar && !thin && dy === 0 && fl.level === FLUID_LEVELS && joinsCut(x, y, z, dx, dz, fl.fluid)) continue;
       if ((outlined && (dy >= 0 || foot < y)) || (stepped && dy === 0 && vacant(x + dx, y, z + dz))) continue;
       const nd = registry.get(blockAt(x + dx, y + dy, z + dz));
-      const sameSide = same(x + dx, y + dy, z + dz, fl.fluid);
+      const sameSide = same(x + dx, y + dy, z + dz, fl.fluid) && !(thin && dy === 0 && streams!.lip(x + dx, y, z + dz));
+      // La chute mince prolonge son bord.
+      if (!thin && dy < 0 && streams?.lip(x, y, z) && streams.passes(x, y - 1, z)) continue;
       // Un pan d'angle couvre déjà ce côté.
       if (def.sheet && dy === 0 && !aboveSame && !sameSide) {
         const side = ridge(x + dx, y, z + dz, fl.fluid);
@@ -601,7 +676,7 @@ export function createFluidMesher(registry: BlockRegistry, blockAt: (x: number, 
         if (dy === 0 && !cy && !exposed && key >= FOLLOW_KEY && posed(x + dx, y, z + dz)) key = -1;
         // Les parois s'arrêtent à l'arrondi de leurs angles.
         const r = dy === 0 ? radii[cornerIndex(cx, cz)]![cy]! : 0;
-        vertex(x + cx + (dx === 0 ? r * (1 - 2 * cx) : 0), y + top, z + cz + (dz === 0 ? r * (1 - 2 * cz) : 0), dir, shade, key, dy === 1 ? flowOf(cx, cz) : dy === 0 ? fallFlow : STILL, def, cy === 1 && cornerHeight(x + cx, y, z + cz, fl.fluid) === 1);
+        vertex(x + cx + (dx === 0 ? r * (1 - 2 * cx) : 0), y + top, z + cz + (dz === 0 ? r * (1 - 2 * cz) : 0), dir, shade, key, dy === 1 ? flowOf(cx, cz) : dy === 0 ? fallFlow : STILL, def, cy === 1 && cornerHeight(x + cx, y, z + cz, fl.fluid) === 1, [x + cx, y + top, z + cz]);
       }
       // Dessus d'une nappe : coupé par la diagonale la plus haute, pour que les bords descendent pareil de tous les côtés, sans replat en l'air.
       const at = (corner: number): number => positions.a[(base + corner) * 3 + 1]!;
@@ -620,7 +695,8 @@ export function createFluidMesher(registry: BlockRegistry, blockAt: (x: number, 
       for (const [cx, cy, cz] of corners) {
         const [sx, sz] = [dx !== 0 ? -dx : 2 * cx - 1, dz !== 0 ? -dz : 2 * cz - 1];
         const key = cy ? HANG_KEY + (layer * 17 + z + cz) * 17 + x + cx : -1;
-        vertex(x + cx, layer - (cy && falls ? reach(x + dx, layer, z + dz, sx, sz, -1, fl.fluid) : 0), z + cz, [dx, 0, dz], shade, key, fallFlow, def);
+        const height = layer - (cy && falls ? reach(x + dx, layer, z + dz, sx, sz, -1, fl.fluid) : 0);
+        vertex(x + cx, height, z + cz, [dx, 0, dz], shade, key, fallFlow, def);
       }
       brief.push(cells.length);
       face(owner);
@@ -634,7 +710,7 @@ export function createFluidMesher(registry: BlockRegistry, blockAt: (x: number, 
         for (const [at, cy] of [[f, 0], [f + 1, 0], [f + 1, 1], [f, 1]] as const) {
           const { px, pz, nx, nz } = bend(i, (cy ? high : low)!, at);
           const [top, key] = cy ? head : foot;
-          vertex(px, y + top, pz, [nx, 0, nz], 0.8 + 0.1 * nz * Math.abs(nz), key, fallFlow, def);
+          vertex(px, y + top, pz, [nx, 0, nz], 0.8 + 0.1 * nz * Math.abs(nz), key, fallFlow, def, false, [x + cx, y + top, z + cz]);
         }
         face(owner);
       }
@@ -655,7 +731,7 @@ export function createFluidMesher(registry: BlockRegistry, blockAt: (x: number, 
       ...(cells.length > 0
         ? {
             fluid: {
-              positions: positions.done(), normals: normals.done(), colors: colors.done(), indices: indices.done(), faceCount: cells.length, tops: tops.done(), flows: flows.done(),
+              positions: positions.done(), normals: normals.done(), colors: colors.done(), pulls: pulls.done(), leans: leans.done(), indices: indices.done(), faceCount: cells.length, ...(thin ? { thin } : {}), tops: tops.done(), flows: flows.done(),
               traits: traits.done(), sheets: sheets.done(), full: full.done(), cells: Uint16Array.from(cells), wet: Uint16Array.from(wet), brief: Uint32Array.from(brief),
             },
           }
@@ -663,5 +739,5 @@ export function createFluidMesher(registry: BlockRegistry, blockAt: (x: number, 
     };
   };
 
-  return { cell, finish };
+  return { cell, finish, settled };
 }

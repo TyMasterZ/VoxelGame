@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest";
 import { AIR, createDefaultRegistry, FLUID_LEVELS } from "../src/world/blocks";
 import { CHUNK_SIZE } from "../src/world/chunk";
 import { FluidEngine } from "../src/world/fluidEngine";
-import { RIM_HEIGHT } from "../src/world/fluidSurface";
+import { EDGE_HEIGHT, RIM_HEIGHT, SLOPE_START } from "../src/world/fluidSurface";
 import { HANG_KEY, FOLLOW_KEY, meshChunk } from "../src/world/mesher";
 import { Torus } from "../src/world/torus";
 import { isFed } from "../src/world/water/terrain";
@@ -476,7 +476,7 @@ describe("maillage d'une chute", () => {
     for (const h of heights) expect(h).toBeLessThanOrEqual(2 / FLUID_LEVELS + 1e-6);
   });
 
-  test("couloir qui débouche sur le vide : l'eau garde sa hauteur jusqu'au bord, puis penche au-dessus de la chute", () => {
+  test("couloir qui débouche sur le vide : la pente commence sur la case avant le bord, et finit au-dessus de la chute", () => {
     // Couloir d'une ou deux cases de large, source à 1, 3 ou 5 cases du bord (x = 8).
     for (const width of [1, 2]) for (const far of [1, 3, 5]) {
       const t = make((x, y, z) => y === 0 || (y > 0 && y <= 6 && x < 8 && (y < 6 || z < 8 || z >= 8 + width)));
@@ -491,8 +491,8 @@ describe("maillage d'une chute", () => {
       };
       for (const z of [8, 9]) {
         const name = `largeur ${width}, source à ${far}, z = ${z}`;
-        expect(at(8, z), name).toBeGreaterThan(0.25); // au bord
-        expect(at(8, z), name).toBeLessThanOrEqual(at(7, z)); // sans remonter
+        expect(at(8, z), name).toBeGreaterThan(SLOPE_START * EDGE_HEIGHT); // au bord
+        expect(at(8, z), name).toBeLessThan(at(7, z));
         expect(at(9, z), name).toBe(0); // au-dessus de la chute
       }
     }
@@ -504,6 +504,7 @@ describe("maillage d'une chute", () => {
     for (const z of [7, 9]) t.set(1, 10, z, t.stone);
     t.run();
     const f = meshChunk(t.world, t.world.getChunk(0, 0, 0)).fluid!;
+    const heights = new Map<string, number>();
     let checked = 0;
     for (let i = 0; i < f.positions.length / 3; i++) {
       const [x, z] = [f.positions[i * 3]!, f.positions[i * 3 + 2]!];
@@ -514,7 +515,13 @@ describe("maillage d'une chute", () => {
       const fallen = [[-1, -1], [0, -1], [-1, 0], [0, 0]].some(([dx, dz]) => t.level(x + dx!, layer, z + dz!) === FLUID_LEVELS && t.level(x + dx!, layer + 1, z + dz!) > 0);
       if (!fallen) continue;
       checked++;
-      expect(f.positions[i * 3 + 1], `${x},${layer},${z}`).toBe(layer + 1);
+      // L'épaisseur de la pente suit la quantité d'eau, mais toutes les faces qui touchent ce coin y ont la même hauteur.
+      const name = `${x},${layer},${z}`;
+      const y = f.positions[i * 3 + 1]!;
+      expect(y, name).toBeGreaterThan(layer);
+      expect(y, name).toBeLessThanOrEqual(layer + 1);
+      expect(heights.get(name) ?? y, name).toBe(y);
+      heights.set(name, y);
     }
     expect(checked).toBeGreaterThan(0);
   });
@@ -572,7 +579,8 @@ describe("maillage d'une chute", () => {
     const t = make((x, y) => y === -1 || (x <= 2 && y >= 0 && y < 5));
     t.set(1, 5, 4, t.source);
     t.run();
-    const f = faces(t);
+    // À deux cases de la source, la chute n'est pas pleine : elle a son propre maillage.
+    const f = meshChunk(t.world, t.world.getChunk(0, 0, 0)).streams!;
     // Face est de la colonne de chute (x = 3 → plan x = 4), case z = 4 : une bande par bloc, sans trou de 0 à 5.
     const spans: [number, number][] = [];
     for (let q = 0; q < f.tops.length; q += 4) {

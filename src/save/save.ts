@@ -32,6 +32,8 @@ export function createSave(world: World, game: Game, seed: number, mods: ModRef[
 }
 
 const isInt = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && Math.abs(v) < 2 ** 30;
+/** Graine d'un monde : tout entier signé de 32 bits. Une limite plus basse refuserait des parties que le jeu crée lui-même. */
+const isSeed = (v: unknown): v is number => typeof v === "number" && v === (v | 0);
 const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 const isPos = (v: unknown): v is number => isNum(v) && Math.abs(v) <= 1_000_000;
 const isAngle = (v: unknown): v is number => isNum(v) && Math.abs(v) <= 1e4;
@@ -42,7 +44,7 @@ const isRec = (v: unknown): v is Record<string, unknown> => typeof v === "object
 
 /** Valide une sauvegarde lue du disque / importée (donnée non fiable). */
 export function parseSave(raw: unknown): SaveData | null {
-  if (!isRec(raw) || (raw.version !== 1 && raw.version !== SAVE_VERSION) || !isInt(raw.seed) || !isNum(raw.savedAt)) return null;
+  if (!isRec(raw) || (raw.version !== 1 && raw.version !== SAVE_VERSION) || !isSeed(raw.seed) || !isNum(raw.savedAt)) return null;
   const p = raw.player;
   if (!isRec(p) || !isPos(p.x) || !isPos(p.y) || !isPos(p.z) || !isAngle(p.yaw) || !isAngle(p.pitch)) return null;
   if (!Array.isArray(raw.mods) || raw.mods.length > MAX_SAVED_MODS) return null;

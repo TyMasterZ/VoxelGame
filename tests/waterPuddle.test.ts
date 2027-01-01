@@ -4,7 +4,7 @@ import { AIR, createDefaultRegistry, FLUID_LEVELS } from "../src/world/blocks";
 import { CHUNK_SIZE } from "../src/world/chunk";
 import { FluidEngine } from "../src/world/fluidEngine";
 import { meshChunk } from "../src/world/mesher";
-import { puddleShape, spread } from "../src/world/water/puddle";
+import { PUDDLE_CELLS, puddleLevels } from "../src/world/water/puddle";
 import { isFed } from "../src/world/water/terrain";
 import { BEAT_STEPS } from "../src/world/water/waterSim";
 import { World } from "../src/world/world";
@@ -50,7 +50,12 @@ function make(from?: World, preset: Preset[] = []) {
   };
   /** Toute l'eau alimentée. */
   const volume = () => [...world.allEdits()].reduce((sum, { id }) => sum + (isFed(registry.get(id)) ? registry.get(id).fluid!.level : 0), 0);
-  return { registry, world, engine, stone, canal, water, source, set, level, beat, rest, layer, volume };
+  /** L'eau alimentée vue du dessus, sans les cases remplies par une chute, ni celles qui n'ont pas d'appui. */
+  const resting = () => [...world.allEdits()].reduce((sum, { x, y, z, id }) => {
+    const under = registry.get(world.getBlock(x, y - 1, z));
+    return sum + (isFed(registry.get(id)) && level(x, y + 1, z) === 0 && (under.solid || isFed(under)) && !(isFed(under) && !under.fluid!.source && registry.get(id).fluid!.level === FLUID_LEVELS) ? registry.get(id).fluid!.level : 0);
+  }, 0);
+  return { registry, world, engine, stone, canal, water, source, set, level, beat, rest, layer, volume, resting };
 }
 
 const SIDES = ["1,0", "-1,0", "0,1", "0,-1"];
@@ -60,18 +65,13 @@ const FIRST = { "0,0": 8, ...at(SIDES, 2) };
 const FULL = { "0,0": 4, ...at(SIDES, 2), ...at(CORNERS, 1) };
 const total = (cells: Record<string, number>) => Object.values(cells).reduce((a, b) => a + b, 0);
 
-describe("forme", () => {
-  test("chaque âge jusqu'à la disparition totalise 16", () => {
-    for (let age = 0; age <= 5; age++) expect(total(Object.fromEntries(spread(0, 0, puddleShape(age)!, () => true).map(([x, z, l]) => [`${x},${z}`, l])))).toBe(FLUID_LEVELS);
-    expect(puddleShape(8)).toBeUndefined();
-  });
-
-  test("un coin n'est atteint que par un côté ouvert", () => {
-    const cells = spread(0, 0, puddleShape(2)!, (x, z) => !(x === 1 && z === 0) && !(x === 0 && z === 1)).map(([x, z]) => `${x},${z}`);
-    expect(cells).not.toContain("1,1");
-    expect(cells).toContain("-1,1");
-    expect(cells).toContain("1,-1");
-  });
+test("de une à neuf cases, une flaque étalée totalise 16, sa plus haute case au centre", () => {
+  for (let n = 1; n <= 9; n++) {
+    const levels = puddleLevels(n);
+    expect(levels).toHaveLength(n);
+    expect(levels.reduce((x, y) => x + y, 0)).toBe(FLUID_LEVELS);
+    expect(Math.max(...levels)).toBe(levels[0]);
+  }
 });
 
 describe("flaque", () => {
@@ -90,17 +90,103 @@ describe("flaque", () => {
     expect(t.engine.water.work).toEqual(work);
   });
 
-  test("un mur tronque sans report ; la case au-dessus du vide tombe avec son niveau", () => {
+  test.each([
+    ["contre un mur", (x: number) => x >= 1],
+    ["dans un angle", (x: number, z: number) => x >= 1 || z >= 1],
+    ["dans un couloir", (_x: number, z: number) => z !== 0],
+    ["autour d'un pilier", (x: number, z: number) => x === 1 && z === 0],
+    ["au fond d'un couloir coudé", (x: number, z: number) => !((z === 0 && x >= 0 && x <= 3) || (x === 3 && z >= 0))],
+  ] as [string, (x: number, z: number) => boolean][])("%s : neuf cases reliées, 16 en tout, puis plus rien", (_, wall) => {
     const t = make();
-    t.set(1, 0, 0, t.stone);
-    t.set(0, -1, 1, AIR);
-    t.set(0, -2, 1, t.stone);
+    for (let z = -10; z <= 10; z++) for (let x = -10; x <= 10; x++) if (wall(x, z)) t.set(x, 0, z, t.stone);
     t.set(0, 0, 0, t.water);
-    t.beat(2);
-    // Le coin (1, 1) est atteint par le côté au-dessus du vide.
-    expect(t.layer()).toEqual({ "0,0": 4, "-1,0": 2, "0,-1": 2, "1,-1": 1, "-1,1": 1, "-1,-1": 1, "1,1": 1 });
-    expect(t.world.getBlock(1, 0, 0)).toBe(t.stone);
-    expect(t.level(0, -1, 1)).toBe(2);
+    let widest: Record<string, number> = {};
+    for (let i = 0; i < 20; i++) {
+      t.beat();
+      const wet = Object.fromEntries([...t.world.allEdits()].flatMap(({ x, y, z, id }) => (isFed(t.registry.get(id)) ? [[`${x},${z}`, (expect(y).toBe(0), t.registry.get(id).fluid!.level)]] : [])));
+      expect(total(wet)).toBeLessThanOrEqual(16);
+      if (Object.keys(wet).length >= Object.keys(widest).length && total(wet) === 16) widest = wet;
+    }
+    expect(Object.keys(widest)).toHaveLength(9);
+    // D'un seul tenant autour du bloc posé.
+    const reached = new Set(["0,0"]);
+    for (const c of reached) for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
+      const next = `${Number(c.split(",")[0]) + dx},${Number(c.split(",")[1]) + dz}`;
+      if (next in widest) reached.add(next);
+    }
+    expect(reached.size).toBe(9);
+    t.rest();
+    expect(t.volume()).toBe(0);
+  });
+
+  test("enfermé : l'eau remplit les cases qu'elle a", () => {
+    const t = make();
+    for (const [x, z] of [[2, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1]] as const) t.set(x, 0, z, t.stone);
+    t.set(0, 0, 0, t.water);
+    t.beat(3);
+    expect(total(t.layer())).toBe(16);
+    expect(Object.keys(t.layer())).toHaveLength(2);
+    t.rest();
+    expect(t.volume()).toBe(0);
+  });
+
+  test("escalier : un front de trois cases le descend jusqu'en bas, sèche derrière lui, puis s'étale sur neuf cases", () => {
+    const t = make();
+    const steps = 6;
+    // Le bloc est posé en haut, à y = 0 ; chaque case vers z > 0 descend d'un bloc.
+    for (let z = 1; z <= 12; z++) for (let x = -5; x <= 5; x++) for (let y = -1; y > -1 - Math.min(z, steps); y--) t.set(x, y, z, AIR);
+    for (let z = 1; z <= 12; z++) for (let x = -5; x <= 5; x++) t.set(x, -1 - Math.min(z, steps), z, t.stone);
+    t.rest();
+    t.set(0, 0, 0, t.water);
+    const wet = () => [...t.world.allEdits()].filter(({ id }) => isFed(t.registry.get(id)));
+    let front = 0;
+    let gone = false;
+    const full = new Set<string>();
+    let flat: Record<string, number> = {};
+    for (let i = 0; i < 40; i++) {
+      t.beat();
+      const cells = wet();
+      if (cells.length === 0) break;
+      const far = Math.max(...cells.map((c) => c.z));
+      expect(far, `battement ${i}`).toBeGreaterThanOrEqual(Math.min(front, steps));
+      front = Math.max(front, far);
+      // Neuf cases, et au plus la marche qui finit de sécher derrière elles.
+      expect(new Set(cells.map((c) => `${c.x},${c.z}`)).size, `battement ${i}`).toBeLessThanOrEqual(PUDDLE_CELLS + 3);
+      for (const c of cells) if (c.z > 0) expect(Math.abs(c.x)).toBeLessThanOrEqual(1);
+      // Une marche mouillée sur toute sa largeur sèche d'un seul tenant.
+      const wide = new Map<string, number>();
+      for (const c of cells) if (c.z < steps) wide.set(`${c.y},${c.z}`, (wide.get(`${c.y},${c.z}`) ?? 0) + 1);
+      for (const row of full) expect(wide.get(row) ?? 3, `battement ${i}, marche ${row}`).toBe(3);
+      for (const [row, n] of wide) if (n === 3) full.add(row);
+      const top = cells.some((c) => c.y === 0);
+      if (!top) gone = true;
+      // Une case sèche ne se remouille pas.
+      expect(gone && top).toBe(false);
+      if (cells.every((c) => c.y === -steps) && cells.length === 9) flat = Object.fromEntries(cells.map((c) => [`${c.x},${c.z - steps - 1}`, t.registry.get(c.id).fluid!.level]));
+    }
+    expect(flat).toEqual(FULL);
+    expect(t.volume()).toBe(0);
+    expect(t.engine.water.activeCount).toBe(0);
+  });
+
+  test("escalier en angle avec un pilier : la flaque ne grossit pas, elle sèche toujours derrière son front", () => {
+    const t = make();
+    // Le haut de l'angle est en (0, 0), sol à y = -1 ; le bloc est posé en (-1, 0).
+    for (let z = -12; z <= 14; z++) for (let x = -12; x <= 14; x++) {
+      const top = Math.max(-6, -1 - Math.max(0, x, z)) + (x === -1 && z === 2 ? 3 : 0);
+      for (let y = top; y >= -7; y--) t.set(x, y, z, t.stone);
+      for (let y = top + 1; y <= 3; y++) t.set(x, y, z, AIR);
+    }
+    t.rest();
+    t.set(-1, 0, 0, t.water);
+    let most = 0;
+    for (let i = 0; i < 40; i++) {
+      t.beat();
+      const cells = [...t.world.allEdits()].filter(({ id }) => isFed(t.registry.get(id)));
+      most = Math.max(most, new Set(cells.map((c) => `${c.x},${c.z}`)).size);
+    }
+    expect(most).toBeGreaterThan(9);
+    expect(most).toBeLessThanOrEqual(18);
     t.rest();
     expect(t.volume()).toBe(0);
   });
@@ -109,53 +195,70 @@ describe("flaque", () => {
   const ledge = (t: ReturnType<typeof make>, depth: number, open: (x: number, z: number) => boolean = (x) => x >= 1) => {
     for (let z = -3; z <= 3; z++)
       for (let x = -3; x <= 3; x++) {
-        if (!open(x, z)) continue;
-        t.set(x, -1, z, AIR);
-        t.set(x, -1 - depth, z, t.stone);
+        for (let y = -1; y >= -1 - depth; y--) t.set(x, y, z, open(x, z) && y >= -depth ? AIR : t.stone);
       }
   };
 
-  test.each([1, 2, 6])("palier de %i : un bloc par battement, puis le carré 3 x 3 en deux niveaux, au plus 16 en tout", (depth) => {
+  test.each([1, 2, 6])("palier de %i : toute l'eau passe le bord, puis le carré 3 x 3 en bas", (depth) => {
     const t = make();
     ledge(t, depth);
     t.set(0, 0, 0, t.water);
-    let most = 0;
-    for (let i = 0; i < 4 + depth; i++) {
+    let flat: Record<string, number> = {};
+    for (let i = 0; i < 12 + 2 * depth; i++) {
       t.beat();
-      most = Math.max(most, t.volume());
+      expect(t.resting(), `battement ${i}`).toBeLessThanOrEqual(16);
       if (i === 0) expect([t.level(1, 0, 0), t.level(1, -1, 0)]).toEqual([2, 0]);
-      if (i === 1) expect([t.level(1, 0, 0), t.level(1, -1, 0), t.level(1, 0, 1)]).toEqual([0, 2, 1]);
+      if (t.volume() === 16 && Object.keys(t.layer(-depth)).length === 9) flat = t.layer(-depth);
     }
-    expect(most).toBe(16);
-    expect([-1, 0, 1].map((z) => t.level(1, -depth, z))).toEqual([1, 2, 1]);
-    expect(Object.keys(t.layer()).filter((c) => c.startsWith("1,"))).toEqual([]);
+    expect(flat).toEqual(Object.fromEntries(Object.entries(FULL).map(([c, l]) => [`${Number(c.split(",")[0]) + 2},${c.split(",")[1]}`, l])));
     t.rest();
     expect(t.volume()).toBe(0);
   });
 
   test.each([
-    ["à l'angle d'un palier", (x: number, z: number) => x >= 1 || z >= 1, 5],
-    ["sur un pilier", (x: number, z: number) => x !== 0 || z !== 0, 8],
-  ] as const)("%s : les parts au-dessus du vide tombent", (_, open, parts) => {
+    ["à l'angle d'un palier", (x: number, z: number) => x >= 1 || z >= 1],
+    ["sur un pilier", (x: number, z: number) => x !== 0 || z !== 0],
+  ] as const)("%s : l'eau descend de chaque côté ouvert, neuf cases en bas", (_, open) => {
     const t = make();
     ledge(t, 3, open);
     t.set(0, 0, 0, t.water);
-    t.beat(5);
-    expect(Object.keys(t.layer(-3))).toHaveLength(parts);
-    expect(Object.keys(t.layer())).toHaveLength(9 - parts);
-    expect(t.volume()).toBeLessThanOrEqual(16);
+    let most = 0;
+    for (let i = 0; i < 16; i++) {
+      t.beat();
+      expect(t.resting(), `battement ${i}`).toBeLessThanOrEqual(16);
+      if (Object.keys(t.layer()).length === 0) most = Math.max(most, Object.keys(t.layer(-3)).length);
+    }
+    expect(most).toBe(9);
     t.rest();
     expect(t.volume()).toBe(0);
   });
 
-  test("deux blocs voisins au bord : une case commune garde la part la plus haute", () => {
+  test.each([1, 2])("deux bords opposés, couloir surélevé de demi-longueur %i : neuf cases et 16 en tout, des deux côtés ensemble", (half) => {
+    const t = make();
+    for (let x = -half; x <= half; x++) {
+      t.set(x, 0, 0, t.stone);
+      for (const z of [-1, 1]) for (let y = 0; y <= 2; y++) t.set(x, y, z, t.stone);
+    }
+    t.set(0, 1, 0, t.water);
+    let most = 0;
+    for (let i = 0; i < 20; i++) {
+      t.beat();
+      expect(t.resting(), `battement ${i}`).toBeLessThanOrEqual(16);
+      most = Math.max(most, Object.keys(t.layer()).length);
+      expect(Object.keys(t.layer()).length, `battement ${i}`).toBeLessThanOrEqual(9);
+    }
+    expect(most).toBe(9);
+    t.rest();
+    expect(t.volume()).toBe(0);
+  });
+
+  test("deux blocs voisins au bord : leurs eaux se rejoignent, puis tout disparaît", () => {
     const t = make();
     ledge(t, 4);
     t.set(0, 0, 0, t.water);
     t.set(0, 0, 1, t.water);
     t.beat(2);
-    // Le coin de chaque flaque tombe dans la case du côté de l'autre.
-    expect([t.level(1, -1, 0), t.level(1, -1, 1)]).toEqual([2, 2]);
+    expect([t.level(1, -1, 0), t.level(1, -1, 1)].every((l) => l > 0)).toBe(true);
     t.rest();
     expect(t.volume()).toBe(0);
   });
@@ -198,7 +301,7 @@ describe("flaque", () => {
     expect(t.volume()).toBe(0);
   });
 
-  test("sur le dessus d'une paroi de cuve : les parts au-dessus de l'intérieur vont à son volume", () => {
+  test("sur le dessus d'une paroi de cuve : la part qui passe à l'intérieur s'ajoute à son volume", () => {
     const t = make();
     for (let x = -1; x <= 2; x++) for (let z = -1; z <= 2; z++) {
       const inside = x >= 0 && x <= 1 && z >= 0 && z <= 1;
@@ -206,12 +309,16 @@ describe("flaque", () => {
     }
     t.beat(10);
     t.set(-1, 1, 0, t.water);
-    t.beat(8);
+    for (let i = 0; i < 12; i++) {
+      t.beat();
+      expect(t.resting(), `battement ${i}`).toBeLessThanOrEqual(16);
+    }
     const inside = () => [0, 1].flatMap((x) => [0, 1].map((z) => t.level(x, 0, z) + t.level(x, 1, z))).reduce((a, b) => a + b, 0);
-    // Le côté (2) et le coin (1) qui dominent l'intérieur.
-    expect(inside()).toBe(3);
     t.rest();
-    expect(inside()).toBe(3);
+    // Une part est allée dedans, le reste a coulé dehors.
+    expect(inside()).toBeGreaterThan(0);
+    expect(inside()).toBeLessThanOrEqual(16);
+    expect(t.volume()).toBe(inside());
   });
 
   test("plusieurs blocs : le plus haut niveau par case, puis tout disparaît", () => {

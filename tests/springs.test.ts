@@ -195,6 +195,38 @@ describe("résurgence dans le rendu", () => {
     clock.mockRestore();
   });
 
+  test("eau du relief : aucune source ne bouillonne, ni celle qu'on pose contre elle ; une source posée à l'écart, si", () => {
+    let now = 1000;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+    const registry = createDefaultRegistry();
+    const [stone, source] = [registry.require("base:stone"), registry.require("base:water_source")];
+    const world = new World(registry, (chunk) => {
+      if (chunk.cy !== 0) return;
+      for (let z = 0; z < CHUNK_SIZE; z++) for (let x = 0; x < CHUNK_SIZE; x++) chunk.set(x, 0, z, stone);
+      if (chunk.cx === 0 && chunk.cz === 0) chunk.set(3, 1, 3, source); // le bout d'une rivière
+    });
+    const scene = new THREE.Scene();
+    const chunks = new ChunkRenderer(scene, world, { viewDistance: 2, meshBudget: 10_000 });
+    const bumps = new SpringBumps(scene, world, chunks);
+    const shown = () => {
+      for (let i = 0; i < 20; i++) {
+        now += 300;
+        chunks.update(6, 2, 4);
+        bumps.update(6, 2, 4);
+      }
+      return visible(scene).length;
+    };
+    expect(shown()).toBe(1); // monde de test
+    world.wild = true;
+    expect(shown()).toBe(0);
+    world.setBlock(4, 1, 3, source);
+    expect(shown()).toBe(0);
+    world.setBlock(9, 1, 9, source);
+    expect(shown()).toBe(1);
+    bumps.dispose();
+    clock.mockRestore();
+  });
+
   test("tore : la source est placée de l'autre côté du raccord, près du joueur", () => {
     const t = setup();
     t.world.topology = new Torus(8);
