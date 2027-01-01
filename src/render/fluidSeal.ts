@@ -4,7 +4,7 @@
  * jusqu'au sol par une paroi provisoire.
  */
 import { CHUNK_SIZE } from "../world/chunk";
-import { DRAIN_KEY, FOLLOW_KEY, HANG_KEY, HANG_STILL_KEY, RIM_FOOT, type MeshData } from "../world/mesher";
+import { DRAIN_KEY, FOLLOW_KEY, HANG_KEY, HANG_STILL_KEY, RIM_FOOT, type MeshData, HUB_KEY, RIM_TOP } from "../world/mesher";
 import type { FluidAttributes } from "./fluidFront";
 
 type Fluid = NonNullable<MeshData["fluid"]>;
@@ -72,6 +72,14 @@ export function seal(fluid: Fluid, attributes: FluidAttributes, now: number, aro
     const cell = fluid.cells[i >> 2]!;
     return positions[i * 3 + 1] === Math.floor(cell / 256) + 1 && !falls.has(cell + 256);
   };
+  /** Vrai en haut d'une chute mince coupée : il descend d'un bloc, sans suivre la colonne d'à côté. */
+  const lone = (i: number): boolean => fluid.thin === true && fluid.tops[i]! >= HUB_KEY && fluid.tops[i]! < RIM_TOP;
+  /** Sa place, à part de celles des autres colonnes : sa case, et où il est dans elle. */
+  const ownPlace = (i: number): number => {
+    const cell = fluid.cells[i >> 2]!;
+    const [x, z] = [positions[i * 3]! - (cell % CHUNK_SIZE), positions[i * 3 + 2]! - (Math.floor(cell / CHUNK_SIZE) % CHUNK_SIZE)].map((v) => Math.round(v * GRAIN)) as [number, number];
+    return -1 - ((cell * 1024 + z) * 1024 + x);
+  };
   /** Le même sommet, tel qu'un chunk voisin l'affiche, ou tel que l'eau le montre au départ d'une chute mince. */
   const beyond = (i: number): Rim | undefined => {
     if (hung(i)) {
@@ -82,6 +90,7 @@ export function seal(fluid: Fluid, attributes: FluidAttributes, now: number, aro
     // Le haut d'une chute suit le bas de celle du chunk du dessus, qui n'est pas encore arrivé.
     const over = positions[i * 3 + 1] === CHUNK_SIZE ? around.rims(0, 0, 1)?.get(placeOf(i, 0, 0, 1)) : undefined;
     if (over) return over;
+    if (lone(i)) return undefined;
     const [ox, oz] = [outward(positions[i * 3]!), outward(positions[i * 3 + 2]!)];
     for (const [dx, dz] of [[ox, 0], [0, oz], [ox, oz]] as const) {
       const rim = dx === 0 && dz === 0 ? undefined : around.rims(dx, dz)?.get(placeOf(i, dx, dz));
@@ -94,7 +103,7 @@ export function seal(fluid: Fluid, attributes: FluidAttributes, now: number, aro
   /** Note, pour les chunks voisins, ce que celui-ci montre à sa limite : une face cachée n'y compte pas. */
   const keep = (): FluidRims => {
     for (let i = 0; i < n; i++) {
-      if (fluid.sheets[i] !== 1 || hidden(i >> 2) || (!leads && positions[i * 3 + 1] !== 0 && outward(positions[i * 3]!) === 0 && outward(positions[i * 3 + 2]!) === 0)) continue;
+      if (fluid.sheets[i] !== 1 || hidden(i >> 2) || lone(i) || (!leads && positions[i * 3 + 1] !== 0 && outward(positions[i * 3]!) === 0 && outward(positions[i * 3 + 2]!) === 0)) continue;
       rims.set(placeOf(i), { rise: aPrev[i]! - positions[i * 3 + 1]!, birth: aBirth[i]!, top: aTop[i]!, seconds: aSheet[i]!, slide: [aSlide[i * 2]!, aSlide[i * 2 + 1]!] });
     }
     return rims;
@@ -125,7 +134,7 @@ export function seal(fluid: Fluid, attributes: FluidAttributes, now: number, aro
   /** Un point du contour ou un coin mène, puis un sommet qui ne fait que glisser, puis un sommet fixe. */
   const rank = (i: number): number => (!moves(i) ? 0 : Math.abs(aPrev[i]! - positions[i * 3 + 1]!) > STILL ? 2 : 1);
   for (let i = 0; i < n; i++) {
-    const key = placeOf(i);
+    const key = lone(i) ? ownPlace(i) : placeOf(i);
     let place = places.get(key);
     if (place === undefined) {
       places.set(key, (place = leader.length));
@@ -257,7 +266,7 @@ export function seal(fluid: Fluid, attributes: FluidAttributes, now: number, aro
     }) !== undefined;
   const veils: [a: number, b: number, floor: number][] = [];
   for (const [i, j] of alone) {
-    if ((!moves(i) && !moves(j)) || continued(i, j)) continue;
+    if ((!moves(i) && !moves(j)) || (!lone(i) && continued(i, j))) continue;
     const [ex, ez] = span(i, j);
     const length = Math.hypot(ex, ez) || 1;
     const away = (k: number): number => (moves(k) ? Math.abs((aSlide[k * 2]! * ez - aSlide[k * 2 + 1]! * ex) / length) : 0);
@@ -267,6 +276,8 @@ export function seal(fluid: Fluid, attributes: FluidAttributes, now: number, aro
     const cell = fluid.cells[i >> 2]!;
     const layer = Math.floor(cell / 256) - (lowest.get(cell)! < Math.floor(cell / 256) - 1 + STILL ? 1 : 0);
     let floor = Math.min(layer, Math.floor(Math.min(positions[i * 3 + 1]!, positions[j * 3 + 1]!, aPrev[i]!, aPrev[j]!) + STILL));
+    // Entre deux colonnes d'une chute mince, seul ce qui dépasse est à découvert.
+    if (lone(i)) floor = positions[i * 3 + 1]!;
     // Contre la face d'un bloc, elle ne part que du dessus de ce bloc : dessinées au même endroit, les deux se mêleraient.
     const out = against(i, j);
     const top = Math.max(positions[i * 3 + 1]!, positions[j * 3 + 1]!, moves(i) ? aPrev[i]! : 0, moves(j) ? aPrev[j]! : 0);

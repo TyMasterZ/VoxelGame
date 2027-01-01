@@ -20,6 +20,8 @@ export interface FluidMesh {
   colors: Float32Array;
   indices: Uint32Array;
   faceCount: number;
+  /** Présent pour les chutes minces : un haut nouveau y est celui d'une chute déjà là. */
+  thin?: true;
   /** Par sommet : son déplacement (x, z) vers la paroi d'une chute mince, à ajouter une fois le reste calculé : les autres places sont sans lui. */
   pulls: Float32Array;
   /** Par sommet : ce déplacement change de tant (x, z) par bloc au-dessus de lui ; un sommet qui descend suit ainsi l'arête de la chute. */
@@ -123,12 +125,15 @@ export function createFluidMesher(registry: BlockRegistry, blockAt: (x: number, 
   /** Hauteur affichée d'un coin (x, z) placé en y : au bord d'une marche, il descend à l'épaisseur de l'eau. */
   const settled = (x: number, y: number, z: number, fluid: string): number => (Number.isInteger(y) && Number.isInteger(x) && Number.isInteger(z) ? y - slack(x, y, z, fluid) : y);
 
-  /** Déplacement du point (x, z) d'une chute mince à la hauteur `y`, entre ceux des deux coins de case qui l'encadrent sur la même arête. */
+  /**
+   * Déplacement du point (x, z) d'une chute mince à la hauteur `y`, entre ceux des deux coins de case qui l'encadrent sur la même arête. Au-dessus
+   * d'une chute coupée il n'y a plus rien à suivre : celui de son dernier coin vaut encore.
+   */
   const along = (x: number, y: number, z: number): Pull => {
     if (!streams) return NO_PULL;
     const low = Math.floor(y);
-    const [a, b] = [streams.pull(x, low, z), y === low ? NO_PULL : streams.pull(x, low + 1, z)];
-    return y === low ? a : [a[0] + (b[0] - a[0]) * (y - low), a[1] + (b[1] - a[1]) * (y - low)];
+    const [a, b] = [streams.pull(x, low, z), y > low && (streams.touches(x, low, z) || streams.touches(x, low + 1, z)) ? streams.pull(x, low + 1, z) : undefined];
+    return !b ? a : [a[0] + (b[0] - a[0]) * (y - low), a[1] + (b[1] - a[1]) * (y - low)];
   };
 
   /** `edge` : le coin (x, y, z) de la chute mince que suit le sommet, s'il n'est pas à cette place même. */
@@ -141,7 +146,7 @@ export function createFluidMesher(registry: BlockRegistry, blockAt: (x: number, 
     const shown = thin ? (brink ? water.settled(ex, ey, ez, def.name) : y) : settled(x, y, z, def.name);
     const follows = lips || (thin && Number.isInteger(ex) && Number.isInteger(ez));
     const own = follows ? along(ex, thin ? ey : layer, ez) : NO_PULL;
-    const over = follows && thin ? along(ex, ey + 1, ez) : own;
+    const over = follows && thin && streams!.touches(ex, layer, ez) ? along(ex, ey + 1, ez) : own;
     pulls.push(own[0]);
     pulls.push(own[1]);
     leans.push(over[0] - own[0]);
@@ -558,7 +563,6 @@ export function createFluidMesher(registry: BlockRegistry, blockAt: (x: number, 
     const tip = pillar && hangs && vacant(x, y - 1, z);
     // Au-dessus d'un sol ou d'une eau, son bas doit être fermé jusqu'à son arrivée.
     const landing = pillar && last && !tip;
-    // Le haut d'une chute mince descend à plat : il est trop fin pour pencher.
     const cut = pillar && !thin && severed(x, y, z, fl.fluid);
     const reaches = CORNERS.map(([cx, cz]) => (tip || cut ? reach(x, y, z, 2 * cx - 1, 2 * cz - 1, cut ? 1 : -1, fl.fluid) : 0));
     const peak = def.sheet && !aboveSame ? ridge(x, y + 1, z, fl.fluid) : undefined;
@@ -572,6 +576,8 @@ export function createFluidMesher(registry: BlockRegistry, blockAt: (x: number, 
       if (cy) {
         // Sommet de paroi au plafond d'une cellule sous du fluide : il suit le coin de surface voisin au lieu de sauter.
         if (aboveSame) return [1, fixed ? -1 : FOLLOW_KEY + corner];
+        // Le haut d'une chute mince coupée descend à plat et d'un bloc : des coins partagés avec des voisines d'une autre hauteur feraient des pointes.
+        if (thin) return [1, HUB_KEY + owner];
         if (peaks(cx, cz)) {
           // D'une couche de chunks à l'autre, les deux coins ne s'animent pas ensemble : il est fixe.
           const over = y + 1 < CHUNK_SIZE ? cornerKey(x + cx, y + 1, z + cz, fl.fluid) : { corner: -1, fixed: true };
@@ -725,7 +731,7 @@ export function createFluidMesher(registry: BlockRegistry, blockAt: (x: number, 
       ...(cells.length > 0
         ? {
             fluid: {
-              positions: positions.done(), normals: normals.done(), colors: colors.done(), pulls: pulls.done(), leans: leans.done(), indices: indices.done(), faceCount: cells.length, tops: tops.done(), flows: flows.done(),
+              positions: positions.done(), normals: normals.done(), colors: colors.done(), pulls: pulls.done(), leans: leans.done(), indices: indices.done(), faceCount: cells.length, ...(thin ? { thin } : {}), tops: tops.done(), flows: flows.done(),
               traits: traits.done(), sheets: sheets.done(), full: full.done(), cells: Uint16Array.from(cells), wet: Uint16Array.from(wet), brief: Uint32Array.from(brief),
             },
           }

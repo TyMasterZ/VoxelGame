@@ -324,7 +324,9 @@ export function animate(
       return true;
     };
     if (k >= HUB_KEY) {
-      const [cx, cz] = [Math.floor(x), Math.floor(z)];
+      // La case du milieu se lit dans sa clé, que portent aussi les coins du haut d'une chute mince.
+      const cell = k >= RIM_TOP ? undefined : k - HUB_KEY;
+      const [cx, cz] = cell === undefined ? [Math.floor(x), Math.floor(z)] : [cell % CHUNK_SIZE, Math.floor(cell / CHUNK_SIZE) % CHUNK_SIZE];
       // Le milieu d'une case déjà mouillée, ou d'une colonne dont la case du dessus vient de se vider.
       const height = k >= RIM_TOP ? undefined : wasWet(cx, layer, cz, hot) ? heightAt(cx, layer, cz, hot) : !isWet(cx, layer + 1, cz, hot) && wasWet(cx, layer + 1, cz, hot) ? heightAt(cx, layer + 1, cz, hot) : undefined;
       const facing = k >= RIM_TOP ? facings.get(rimKey(x, layer, z) * 2 + hot) : undefined;
@@ -333,6 +335,8 @@ export function animate(
       if (k >= RIM_TOP && y === layer + 1 && Number.isInteger(x) && Number.isInteger(z) && fell(x, layer, z, hot)) return top;
       const covered = height === undefined && !wasWet(ux, layer, uz, hot) && wasWet(ux, layer - 1, uz, hot) && !isWet(ux, layer - 1, uz, hot) ? heightAt(ux, layer - 1, uz, hot) : undefined;
       if (height !== undefined) top.prev = height;
+      // Une chute déjà là, qu'on vient de couper à son bord.
+      else if (cell !== undefined && fluid.thin) return top;
       else if (covered !== undefined) top.prev = covered;
       else if (!from(start(x, z, layer, hot, facing))) top.prev = layer;
       return top;

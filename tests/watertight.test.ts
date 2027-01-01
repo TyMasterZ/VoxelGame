@@ -231,6 +231,27 @@ describe("eau et lave sans vide", () => {
     watch(4000);
   }, 60_000);
 
+  test("le haut d'une chute mince qui sèche descend à plat, même à côté d'une colonne plus haute", () => {
+    const t = stage();
+    t.box(O - 5, G, O - 5, O + 5, G + 5, O, t.stone);
+    t.world.setBlock(O, G + 6, O - 3, t.registry.fluidBlock("base:water", "source"));
+    for (let at = 0; at < 5000; at += 50) t.frame(50);
+    t.world.setBlock(O, G + 6, O - 3, AIR);
+    const heights = new Set<number>();
+    for (let at = 0; at < 3000; at += 50) {
+      t.frame(50);
+      for (const tri of t.shown()) {
+        const ys = [tri[1]!, tri[4]!, tri[7]!];
+        // Dessus de la chute : ni ses parois, verticales, ni les nappes du haut et du pied.
+        const upright = Math.abs((tri[3]! - tri[0]!) * (tri[8]! - tri[2]!) - (tri[5]! - tri[2]!) * (tri[6]! - tri[0]!)) < 1e-4;
+        if (upright || Math.min(...ys) < G + 1.2 || Math.max(...ys) > G + 5.5 || Math.min(tri[2]!, tri[5]!, tri[8]!) < O + 0.99) continue;
+        expect(Math.max(...ys) - Math.min(...ys), `${at} ms`).toBeLessThan(0.01);
+        heights.add(Math.round(ys[0]! * 10));
+      }
+    }
+    expect(heights.size).toBeGreaterThan(5);
+  });
+
   test("du haut d'une falaise, la chute a l'épaisseur de l'eau, et la garde quand on la coupe", () => {
     /** Avancée de la chute devant la paroi, au milieu de sa hauteur, à chaque relevé où elle s'y trouve. */
     const depths = (id: (t: Stage) => number, z: number, ms: number, cut = false) => {
@@ -240,9 +261,9 @@ describe("eau et lave sans vide", () => {
       const watch = (time: number) => {
         for (let at = 0; at < time; at += 50) {
           t.frame(50);
-          if (at % 250 !== 0) continue;
+          if (at % 100 !== 0) continue; // entre les battements aussi : rien ne s'évase pendant un mouvement
           let most = 0;
-          for (const tri of t.shown(true)) for (let i = 0; i < 9; i += 3) if (tri[i + 1]! > G + 1.5 && tri[i + 1]! < G + 4.5) most = Math.max(most, tri[i + 2]! - (O + 1));
+          for (const tri of t.shown()) for (let i = 0; i < 9; i += 3) if (tri[i + 1]! > G + 1.5 && tri[i + 1]! < G + 4.5) most = Math.max(most, tri[i + 2]! - (O + 1));
           if (most > 0) out.push(most);
         }
       };

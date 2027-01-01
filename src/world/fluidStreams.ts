@@ -26,6 +26,8 @@ export interface Streams {
   passes(x: number, y: number, z: number): boolean;
   /** Vrai pour une chute pleine. */
   full(x: number, y: number, z: number): boolean;
+  /** Vrai si une chute mince ou son bord touche le coin (x, z) dans la couche y. */
+  touches(x: number, y: number, z: number): boolean;
   /** Où va le coin (x, z) au plafond de la couche y - 1. */
   pull(x: number, y: number, z: number): Pull;
 }
@@ -135,6 +137,8 @@ export function createStreams(registry: BlockRegistry, blockAt: Read, fallAt: (x
     return role?.role === "reste" ? null : role;
   };
 
+  const touches = (x: number, y: number, z: number): boolean => [0, 1, 2, 3].some((k) => drawn(x - (k & 1), y, z - (k >> 1)) !== null);
+
   const pulls = new Map<number, Pull>();
   const pull = (x: number, y: number, z: number): Pull => {
     const key = keyOf(x, y, z);
@@ -187,5 +191,5 @@ export function createStreams(registry: BlockRegistry, blockAt: Read, fallAt: (x
     return move;
   };
 
-  return { calm: remembered(calm), thin: remembered(thin), lip, passes, full, pull };
+  return { calm: remembered(calm), thin: remembered(thin), lip, passes, full, touches, pull };
 }
